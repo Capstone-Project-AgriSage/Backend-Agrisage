@@ -51,8 +51,8 @@ Credit-tier administration and customer `/credit`, `/credit/limit`, `/credit/act
 Farmer `/api/me/credit` remains outside this staff-management task.
 
 Create request: fullName, password (existing 8–128 character policy), phoneNumber?, email?, address?, notes?,
-customerType (REGISTERED only), customerGroupId?, allowCreditPurchase?, creditTierId?, creditLimit?,
-creditChangeReason?. Update uses the same editable fields without password/customerType. Identity creation is
+customerType (REGISTERED only), customerGroupId?, allowCreditPurchase?, creditTierId?, creditLimit? (0 to 500,000,000 VND, as in
+FLOW_3 §4.3), creditChangeReason?. Update uses the same editable fields without password/customerType. Identity creation is
 explicit through the REGISTERED endpoint; it hashes the provided password without issuing tokens or recording login.
 At least one valid email or Vietnamese mobile number is required, matching Auth; contact uniqueness is global.
 No client aggregate, actor, role, store id or transaction status is accepted by these DTOs.

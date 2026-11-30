@@ -168,7 +168,7 @@ Needs the migration `CustomerGroupDefaultCreditTier` (task F0.2, design §35.20)
 | POST | `/api/credit-tiers/{id}/activate`, `/deactivate` | Manage | — |
 
 `CreditTierResponse`: `id, code, name, description, defaultCreditLimit, defaultPaymentTermDays, isActive,
-profileCount, groups [{id, code, name}]`. Code unique per store; values ≥ 0. Changing a tier never changes
+profileCount, groups [{id, code, name}]`. Code unique per store; values ≥ 0; `defaultCreditLimit` at most 500,000,000 VND. Changing a tier never changes
 existing profiles' limits (the profile is authoritative, design §44) nor confirmed orders' terms (snapshot).
 Deactivating a tier that is still the default tier of a group → 422 (unlink it first).
 
@@ -195,6 +195,10 @@ Deactivating a tier that is still the default tier of a group → 422 (unlink it
 | GET | `/api/customers/{farmerProfileId}/credit/history` | Operate | — | `200 CreditLimitHistoryResponse[]` |
 | GET | `/api/customers/{farmerProfileId}/credit/reservations` | Operate | query: `activeOnly` | `200 CreditReservationResponse[]` |
 | GET | `/api/me/credit` | FARMER | — | `200 CreditSummaryResponse` without `note`/`approvedBy` |
+
+`creditLimit` is money from 0 to 500,000,000 VND with at most two decimals (decision 2026-12-01), the same for a tier's
+`defaultCreditLimit` and the customer form. Above it → `400` with `errors.creditLimit` = "The credit limit must be
+between 0 and 500,000,000 VND, with at most two decimals." Limits stored before keep their value until changed.
 
 `CreditSummaryResponse`:
 
