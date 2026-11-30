@@ -31,10 +31,21 @@ public sealed class DeliveryService(
     private static readonly OrderStatus[] DeliverableOrderStatuses =
         [OrderStatus.Confirmed, OrderStatus.Preparing, OrderStatus.ReadyForFulfillment, OrderStatus.PartiallyFulfilled];
 
+    private static readonly TimeSpan ScheduleClockTolerance = TimeSpan.FromMinutes(5);
+
     public async Task<DeliveryResponse> CreateAsync(CreateDeliveryRequest request, CancellationToken cancellationToken)
     {
         var actor = await access.OperatorAsync(cancellationToken);
         var now = clock.UtcNow;
+        // An appointment is for later (FLOW_2 §7): a time already gone is a typing mistake. A few minutes of clock drift
+        // between the browser and the server are tolerated.
+        if (request.ScheduledAt is { } scheduledAt && scheduledAt < now - ScheduleClockTolerance)
+        {
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["scheduledAt"] = ["The delivery appointment cannot be in the past."],
+            });
+        }
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         await locks.LockOrderAsync(request.OrderId, cancellationToken);
