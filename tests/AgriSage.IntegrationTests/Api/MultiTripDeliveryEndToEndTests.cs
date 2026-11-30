@@ -50,8 +50,19 @@ public sealed class MultiTripDeliveryEndToEndTests(StaffHttpTests.StaffApiFactor
         // Two notes (trips): 8 and 2. More than what is left is refused.
         Assert.False((await owner.PostAsJsonAsync("/api/deliveries",
             new { orderId, items = new[] { new { orderItemId, plannedQuantity = 11L } } }, token)).IsSuccessStatusCode);
-        var tripOne = await OkAsync(await owner.PostAsJsonAsync("/api/deliveries",
-            new { orderId, items = new[] { new { orderItemId, plannedQuantity = 8L } } }, token), token);
+        // An appointment already gone is refused and saves nothing (FLOW_2 §7); a later one is kept.
+        var past = await owner.PostAsJsonAsync("/api/deliveries", new
+        {
+            orderId, items = new[] { new { orderItemId, plannedQuantity = 8L } }, scheduledAt = DateTimeOffset.UtcNow.AddHours(-2),
+        }, token);
+        Assert.Equal(HttpStatusCode.BadRequest, past.StatusCode);
+        Assert.Contains("scheduledAt", await past.Content.ReadAsStringAsync(token), StringComparison.OrdinalIgnoreCase);
+        var appointment = DateTimeOffset.UtcNow.AddDays(1);
+        var tripOne = await OkAsync(await owner.PostAsJsonAsync("/api/deliveries", new
+        {
+            orderId, items = new[] { new { orderItemId, plannedQuantity = 8L } }, scheduledAt = appointment,
+        }, token), token);
+        Assert.Equal(appointment.UtcDateTime, tripOne.GetProperty("scheduledAt").GetDateTimeOffset().UtcDateTime, TimeSpan.FromSeconds(1));
         var tripTwo = await OkAsync(await owner.PostAsJsonAsync("/api/deliveries",
             new { orderId, items = new[] { new { orderItemId, plannedQuantity = 2L } } }, token), token);
         var tripOneId = tripOne.GetProperty("id").GetGuid();
