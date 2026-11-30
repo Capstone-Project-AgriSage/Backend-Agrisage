@@ -10,6 +10,13 @@ namespace AgriSage.Domain.Features.Credit.Entities;
 // inside the same transaction and passes them in (database design §XIX).
 public sealed class FarmerCreditProfile : SoftDeletableEntity, IHasConcurrencyVersion
 {
+    /// <summary>
+    /// The most credit a store may grant one Farmer, in VND, and the most a credit tier may give by default (decision
+    /// 2026-12-01). Request validation refuses a higher limit, so a mistyped amount (a few extra zeros) is never saved.
+    /// Limits already stored above it are kept until someone changes them.
+    /// </summary>
+    public const decimal MaxCreditLimit = 500_000_000m;
+
     private readonly List<CreditLimitHistory> _limitHistories = [];
 
     private FarmerCreditProfile()

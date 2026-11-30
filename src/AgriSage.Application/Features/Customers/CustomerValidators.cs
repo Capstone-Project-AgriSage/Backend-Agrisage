@@ -1,6 +1,7 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Validators;
 using AgriSage.Application.Features.Auth.Validators;
+using AgriSage.Application.Features.Credit;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Orders.Enums;
 using FluentValidation;
@@ -21,8 +22,7 @@ public class CustomerRequestValidator : AbstractValidator<CustomerRequest>
         RuleFor(r => r.Notes).MaximumLength(1000);
         RuleFor(r => r.CustomerGroupId).NotEqual(Guid.Empty);
         RuleFor(r => r.CreditTierId).NotEqual(Guid.Empty);
-        RuleFor(r => r.CreditLimit).Must(v => v is null || (v >= 0 && v <= 9999999999999999.99m && decimal.Round(v.Value, 2) == v))
-            .WithMessage("Credit limit must be nonnegative money with at most two decimals.");
+        RuleFor(r => r.CreditLimit).Must(v => v is null || CreditMoney.Valid(v.Value)).WithMessage(CreditMoney.Message);
         RuleFor(r => r.CreditChangeReason).MaximumLength(1000);
         RuleFor(r => r).Must(r => r.AllowCreditPurchase != false || (r.CreditLimit is null && r.CreditTierId is null))
             .WithName("creditLimit").WithMessage("Credit settings cannot be changed while disabling credit purchases.");

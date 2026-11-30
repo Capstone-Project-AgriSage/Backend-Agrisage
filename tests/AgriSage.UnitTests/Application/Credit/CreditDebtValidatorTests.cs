@@ -1,12 +1,34 @@
 using AgriSage.Application.Features.Credit;
+using AgriSage.Application.Features.Customers;
 using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Payments;
 using AgriSage.Application.Features.Reports;
+using AgriSage.Domain.Features.Credit.Entities;
 
 namespace AgriSage.UnitTests.Application.Credit;
 
 public sealed class CreditDebtValidatorTests
 {
+    // Decision 2026-12-01: a credit limit is at most 500,000,000 VND wherever it is set (a Farmer's credit, a tier's
+    // default, the customer form), so a few mistyped zeros are refused instead of saved.
+    [Theory]
+    [InlineData(0, true)] [InlineData(500000000, true)] [InlineData(500000000.01, false)] [InlineData(5000000000, false)]
+    public void Credit_limits_stop_at_the_maximum_wherever_they_are_set(decimal limit, bool valid)
+    {
+        Assert.Equal(500_000_000m, FarmerCreditProfile.MaxCreditLimit);
+        Assert.Equal(valid, new CreateCustomerCreditRequestValidator().Validate(new CreateCustomerCreditRequest(CreditLimit: limit)).IsValid);
+        Assert.Equal(valid, new CustomerCreditLimitRequestValidator().Validate(new CustomerCreditLimitRequest(limit, "Vụ mới")).IsValid);
+        Assert.Equal(valid, new CreditTierRequestValidator().Validate(new CreditTierRequest("REGULAR", "Regular", limit, 30)).IsValid);
+        Assert.Equal(valid, new UpdateCreditTierRequestValidator().Validate(new UpdateCreditTierRequest("Regular", limit, 30)).IsValid);
+        Assert.Equal(valid, new UpdateCustomerRequestValidator().Validate(new UpdateCustomerRequest { FullName = "A", Email = "a@example.test", CreditLimit = limit }).IsValid);
+    }
+    [Fact]
+    public void An_amount_over_the_maximum_is_explained_with_the_maximum()
+    {
+        var error = Assert.Single(new CustomerCreditLimitRequestValidator().Validate(new CustomerCreditLimitRequest(5_000_000_000m, "Typo")).Errors);
+        Assert.Equal("CreditLimit", error.PropertyName);
+        Assert.Equal("The credit limit must be between 0 and 500,000,000 VND, with at most two decimals.", error.ErrorMessage);
+    }
     [Theory]
     [InlineData(-1, false)] [InlineData(0, true)] [InlineData(1.001, false)] [InlineData(20000000, true)]
     public void Eligibility_money_is_non_negative_and_exact(decimal amount, bool valid) =>

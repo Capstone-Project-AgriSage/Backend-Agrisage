@@ -1,17 +1,25 @@
+using System.Globalization;
+using AgriSage.Domain.Features.Credit.Entities;
 using FluentValidation;
 
 namespace AgriSage.Application.Features.Credit;
 
+// A credit limit (a Farmer's own, or a tier's default) is money from 0 to FarmerCreditProfile.MaxCreditLimit with at most
+// two decimals. The same rule and message serve every request that sets one, the customer form included.
 internal static class CreditMoney
 {
-    internal static bool Valid(decimal value) => value >= 0 && value <= 9999999999999999.99m && decimal.Round(value, 2) == value;
+    internal static bool Valid(decimal value) =>
+        value >= 0 && value <= FarmerCreditProfile.MaxCreditLimit && decimal.Round(value, 2) == value;
+
+    internal static readonly string Message = string.Create(CultureInfo.InvariantCulture,
+        $"The credit limit must be between 0 and {FarmerCreditProfile.MaxCreditLimit:#,0} VND, with at most two decimals.");
 }
 public sealed class CreateCustomerCreditRequestValidator : AbstractValidator<CreateCustomerCreditRequest>
 {
     public CreateCustomerCreditRequestValidator()
     {
         RuleFor(r => r.CreditTierId).NotEqual(Guid.Empty);
-        RuleFor(r => r.CreditLimit).Must(v => v is null || CreditMoney.Valid(v.Value));
+        RuleFor(r => r.CreditLimit).Must(v => v is null || CreditMoney.Valid(v.Value)).WithMessage(CreditMoney.Message);
         RuleFor(r => r.Note).MaximumLength(1000);
     }
 }
@@ -20,7 +28,7 @@ public sealed class CustomerCreditLimitRequestValidator : AbstractValidator<Cust
     public CustomerCreditLimitRequestValidator()
     {
         RuleFor(r => r.CreditTierId).NotEqual(Guid.Empty);
-        RuleFor(r => r.CreditLimit).Must(CreditMoney.Valid);
+        RuleFor(r => r.CreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.Reason).NotEmpty().MaximumLength(1000);
     }
 }
@@ -35,7 +43,7 @@ public sealed class CreditTierRequestValidator : AbstractValidator<CreditTierReq
         RuleFor(r => r.Code).NotEmpty().MaximumLength(30);
         RuleFor(r => r.Name).NotEmpty().MaximumLength(100);
         RuleFor(r => r.Description).MaximumLength(500);
-        RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid);
+        RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.DefaultPaymentTermDays).GreaterThanOrEqualTo(0);
     }
 }
@@ -45,7 +53,7 @@ public sealed class UpdateCreditTierRequestValidator : AbstractValidator<UpdateC
     {
         RuleFor(r => r.Name).NotEmpty().MaximumLength(100);
         RuleFor(r => r.Description).MaximumLength(500);
-        RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid);
+        RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.DefaultPaymentTermDays).GreaterThanOrEqualTo(0);
     }
 }

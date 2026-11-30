@@ -24,7 +24,7 @@ Use this summary for navigation. For exact schema implications, open the relevan
 19. A Delivery may have multiple attempts and partial success.
 20. Delivery incidents record exact affected lot/quantity/reason/resolution.
 21. Successful delivery requires at least one proof image.
-22. Store Owner/Sales Staff can change credit limit; keep history and audit.
+22. Store Owner/Sales Staff can change credit limit; keep history and audit. A credit limit (a Farmer's own or a tier's default) is at most 500,000,000 VND; a higher one is refused, limits stored before keep their value until changed.
 23. Credit Tier may default payment terms; confirmed Credit Order snapshots term days. The debt term follows the customer type: a Customer Group may carry a default Credit Tier, a new Credit Profile takes its tier from the group, and a group change moves the profile to the new group's tier (limit unchanged, history kept; design §35.20). No crop-season terms. **Since 2026-11-03 (rules 67–74) a credit order also joins a crop season and the due date of its debt follows the season; the tier term applies to debt without a season and to deliveries after the season due date.**
 24. No interest/penalty in MVP; overdue status/day count/alerts/reports only.
 25. Upfront prepayment is consumed against successful fulfillment chronologically.
