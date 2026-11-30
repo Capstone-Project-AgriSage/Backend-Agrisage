@@ -293,7 +293,8 @@ GET /api/orders/{id}/fefo-suggestions
 - Lô được **giữ theo FEFO tự động**; nhân viên **không chọn lô ở bước này** (chọn lô thực tế ở M6).
 - Sản phẩm bị ngừng bán sau khi tạo đơn: xác nhận trả `422` (`can no longer be sold`) kèm dòng sai → cho xoá dòng đó hoặc huỷ đơn.
 - Sau khi xác nhận: `GET /api/orders/{id}/reservation` cho biết hàng đang giữ ở lô nào.
-- *Bắt đầu chuẩn bị* (`POST …/start-preparing`) và *Sẵn sàng giao* (`POST …/mark-ready`) là **bước tuỳ chọn**; bỏ qua vẫn giao được. Hiển thị chúng như nút phụ nếu cửa hàng muốn theo dõi soạn hàng.
+- *Bắt đầu chuẩn bị* (`POST …/start-preparing`) và *Sẵn sàng giao* (`POST …/mark-ready`) là **bước tuỳ chọn ở API**; bỏ qua vẫn giao được (bán nhanh tại quầy, client khác).
+- **Web quản lý (từ 30/11/2026) bắt bấm theo thứ tự**: Thu tiền (đơn mua đứt) → Xác nhận → Bắt đầu chuẩn bị → Sẵn sàng giao → Giao hàng tại quầy / Lập phiếu giao. Chi tiết đơn có thanh bước và **một** nút chính cho bước kế tiếp; nút của bước sau chỉ hiện khi tới lượt.
 
 Tham khảo thiết kế: chưa có màn tương ứng; thêm hộp thoại/ngăn xác nhận trong chi tiết đơn của `OrdersPage`.
 
@@ -408,7 +409,7 @@ Tham khảo thiết kế: nút "Hủy đơn" ở bảng đơn — giữ, nhưng 
 | Đã hủy | `CANCELLED` | huỷ cả đơn |
 | Hủy một phần | `PARTIALLY_CANCELLED` | đã giao một phần rồi huỷ phần còn lại |
 
-**Nút hành động theo trạng thái — hiển thị đúng bảng này, đừng tự suy ra bước kế tiếp:**
+**Nút hành động theo trạng thái — hiển thị đúng bảng này, đừng tự suy ra bước kế tiếp.** Bảng dưới là những gì **API cho phép**; web quản lý chỉ hiện nút của bước kế tiếp theo thứ tự ở trên (`CONFIRMED` → *Bắt đầu chuẩn bị*, `PREPARING` → *Sẵn sàng giao*, `READY_FOR_FULFILLMENT` / `PARTIALLY_FULFILLED` → *Giao hàng tại quầy* hoặc *Lập phiếu giao*):
 
 | `status` | Nút hiển thị | API |
 |---|---|---|
