@@ -209,6 +209,8 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
     public DbSet<AuthChallenge> AuthChallenges => Set<AuthChallenge>();
     public DbSet<NotificationOutbox> NotificationOutbox => Set<NotificationOutbox>();
     public DbSet<DebtSmsOutbox> DebtSmsOutbox => Set<DebtSmsOutbox>();
+
+    public DbSet<SimulatedSmsEntry> SimulatedSmsEntries => Set<SimulatedSmsEntry>();
     public DbSet<RealtimeOutboxMessage> RealtimeOutbox => Set<RealtimeOutboxMessage>();
 
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();

@@ -354,6 +354,8 @@ public static class PermissionEndpointMap
         ["MeCart.RemoveItem"] = "MY_CART.DELETE",
         ["MeCart.Clear"] = "MY_CART.DELETE",
         ["AuditLogs.List"] = "AUDIT.READ",
+        // "Tin nhắn hệ thống": the simulated SMS the system sent, codes included (Admin only).
+        ["SystemMessages.List"] = "SYSTEM_MESSAGES.READ",
         ["AuditLogs.Get"] = "AUDIT.READ",
         ["Permissions.Catalog"] = "PERMISSIONS.DELEGATE",
         ["Permissions.Roles"] = "PERMISSIONS.MANAGE_ROLES",

@@ -33,6 +33,7 @@ public static class PermissionCatalog
         new(new Guid("cb30e359-0710-4c8a-b2ab-7ea248e5d442"), "SEASONAL_RULES.READ", "INVENTORY", "Xem quy tắc mùa vụ", true, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("cb30e359-0710-4c8a-b2ab-7ea248e5d443"), "SEASONAL_RULES.MANAGE", "INVENTORY", "Quản lý quy tắc mùa vụ", true, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("47034f4b-8d3f-d668-6b16-41c7a8a9f1ce"), "AUDIT.READ", "AUDIT", "Xem", false, ["ADMIN", "STORE_OWNER"]),
+        new(new Guid("521edc97-d1a8-4629-95fd-2f2d5a0f2efe"), "SYSTEM_MESSAGES.READ", "SYSTEM_MESSAGES", "Xem", false, ["ADMIN"]),
         new(new Guid("f02cca7a-535e-1c66-cf85-d55480285eef"), "BANK_PAYMENTS.CONFIRM", "BANK_PAYMENTS", "Xác nhận", false, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("93a4693e-bf02-0652-69b3-27a3ae43aec5"), "BANK_PAYMENTS.RECORD", "BANK_PAYMENTS", "Record", true, ["ADMIN", "SALES_STAFF", "STORE_OWNER"]),
         new(new Guid("cd122a99-61bd-683f-491a-19e1ca097e7a"), "BANK_PAYMENTS.REJECT", "BANK_PAYMENTS", "Từ chối", false, ["ADMIN", "STORE_OWNER"]),

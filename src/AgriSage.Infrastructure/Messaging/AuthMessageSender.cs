@@ -17,7 +17,7 @@ namespace AgriSage.Infrastructure.Messaging;
 // daily limit) are transport policy for real SMS and are optional collaborators so the sender can be built by hand.
 public sealed class AuthMessageSender(HttpClient http, IOptions<MessageDeliveryOptions> options,
     SmsDailyBudget? budget = null, IDateTimeProvider? clock = null, ILogger<AuthMessageSender>? logger = null,
-    SimulatedSmsOutbox? outbox = null)
+    SimulatedSmsOutbox? outbox = null, ISimulatedSmsStore? store = null)
     : IAuthMessageSender, ISmsTextSender
 {
     bool ISmsTextSender.IsConfigured => SmsConfigured(options.Value);
@@ -72,8 +72,10 @@ public sealed class AuthMessageSender(HttpClient http, IOptions<MessageDeliveryO
         {
             // Nothing leaves the machine and nothing is charged, so neither cost guard applies: the message goes to the
             // in-memory outbox (and the log) that a development-only page shows.
-            outbox?.Add(new SimulatedSmsMessage(clock?.UtcNow ?? TimeProvider.System.GetUtcNow(), destination,
-                purpose, code, text));
+            var simulated = new SimulatedSmsMessage(clock?.UtcNow ?? TimeProvider.System.GetUtcNow(), destination, purpose, code, text);
+            outbox?.Add(simulated);
+            // Kept for the Admin page "Tin nhắn hệ thống" (a deployed demo server has no outbox page).
+            if (store is not null) await store.SaveAsync(simulated, cancellationToken);
             logger?.LogWarning("SIMULATED SMS to {Destination} (not sent): {Text}", destination, text);
             return;
         }
