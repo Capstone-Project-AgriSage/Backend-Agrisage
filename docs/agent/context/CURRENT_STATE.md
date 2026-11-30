@@ -56,6 +56,8 @@ setup documentation
   EF migration history confirms no pending migrations. Jobs default to disabled until configuration.
   Contract/configuration: `docs/reference/api-flows/AUTH_NOTIFICATIONS_OPERATIONS.md`.
   Google login and dynamic permissions remain deferred for this release at the user's request.
+  Since 2026-11-30 the Farmer clients require a verified phone before use, and a deployed demo server may run simulated SMS
+  (kept in `simulated_sms_messages`, read by the Admin under "Tin nhắn hệ thống"; AUTH_NOTIFICATIONS_OPERATIONS.md).
 
 - Done — AGRI-7 Solution & core configuration: `AgriSage.sln` (.NET 10), 4 src + 2 test projects,
   project references, central package versions (`Directory.Packages.props`), `Program.cs`,

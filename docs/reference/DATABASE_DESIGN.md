@@ -6690,6 +6690,31 @@ inventory_seasonal_suggestion_items (new; children of a run)
 Never automatic: a run creates no stock movement, seasonal rule, store product or goods receipt.
 ```
 
+## 35.27 Simulated SMS kept for the Admin (new table simulated_sms_messages) — migration SimulatedSmsMessages
+
+```text
+2026-11-30, lead decisions: the farmer clients require a verified phone, and a deployed demo server runs the simulated SMS
+provider (MessageDelivery:AllowSimulatedSmsOutsideDevelopment) so nothing is charged; the Admin reads the messages the
+system "sent", codes included (AUTH_NOTIFICATIONS_OPERATIONS.md). One new table; no existing table or column changes.
+
+simulated_sms_messages (new; append-only: written by the simulated SMS provider, never updated or deleted; no soft delete,
+no version)
+  id uuid PK
+  destination varchar(20) NOT NULL   the phone number the message was for
+  purpose varchar(50) NOT NULL       PhoneVerification | PasswordReset | DebtReminder (the sender's purpose name)
+  code varchar(10) NULL              the 6-digit code a verification or reset message carries
+  text varchar(1000) NOT NULL        the message as a real SMS would have carried it
+  sent_at timestamptz NOT NULL
+  created_at, updated_at
+  Index (sent_at DESC).
+
+Written in its own unit of work (a rolled-back request still keeps the message it "sent"). Real SMS providers write nothing
+here. Nothing reads it but the Admin page; it changes no challenge, debt or notification.
+
+Permissions (permissions, role_permissions): new code SYSTEM_MESSAGES.READ (module SYSTEM_MESSAGES, "Xem", not delegable),
+granted to ADMIN only.
+```
+
 ## 35.26 Live delivery location (table 41; new table delivery_location_points) — migration DeliveryLocationTracking
 
 ```text

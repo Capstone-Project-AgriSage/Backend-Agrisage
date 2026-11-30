@@ -30,6 +30,7 @@ Fill a copy of [`staging.env.example`](staging.env.example) in the host's secret
 | `PayOS__ClientId`, `__ApiKey`, `__ChecksumKey`, `__ReturnUrl`, `__CancelUrl` | for online payment | Real payOS: there is no sandbox. Register the webhook `https://<api>/api/payments/payos/webhook` |
 | `MessageDelivery__*` | for e-mail / SMS codes | Same keys as `appsettings.Local.example.json` |
 | `AiService__BaseUrl`, `__ApiKey` | for photo diagnosis | The Python AI service must also be hosted, otherwise diagnosis fails |
+| `MessageDelivery__SmsProvider`, `MessageDelivery__AllowSimulatedSmsOutsideDevelopment` | for a demo without real SMS | `Simulated` + `true`: no SMS is sent; every message (codes, debt reminders) is kept in `simulated_sms_messages` and the Admin reads it under "Tin nhắn hệ thống". The farmer clients require a verified phone, so without SMS (real or simulated) farmers cannot get in |
 | `Redis__Url` (or `REDIS_URL`) | no | Catalog cache; without it the API reads the database |
 | `Logging__LogLevel__Microsoft.EntityFrameworkCore` | recommended | `Warning`: at `Information` every SQL command is logged |
 

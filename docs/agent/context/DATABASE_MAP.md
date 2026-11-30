@@ -124,6 +124,10 @@ Use it to locate the correct domain, then open the exact authoritative table sec
 - `delivery_location_points` — the driver's positions during an IN_PROGRESS delivery attempt (latitude, longitude,
   accuracy, recorded time), one route per attempt. Append-only; it changes nothing else.
 
+### Added after the baseline (simulated SMS kept for the Admin, 2026-11-30) — see `DATABASE_DESIGN.md` §35.27
+- `simulated_sms_messages` — every SMS the simulated provider "sent" (phone, purpose, code, text, time), read by the Admin in
+  "Tin nhắn hệ thống". Append-only; real SMS writes nothing here.
+
 ## Global DB Conventions
 
 ```text
