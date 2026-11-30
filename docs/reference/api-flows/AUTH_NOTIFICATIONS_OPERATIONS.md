@@ -42,8 +42,11 @@ Email uses configured SMTP with TLS. SMS uses a configured HTTPS gateway and can
 Missing delivery configuration returns 503; it never returns a token or silently reports delivery.
 Anonymous reset requests always acknowledge with 202 even if a configured provider fails; failures
 are audited, the unsent challenge is invalidated, and no account-existence signal is returned.
-All anonymous and challenge endpoints use the existing auth rate limiter. No account is forced to
-verify contact just to use existing workflows in this release.
+All anonymous and challenge endpoints use the existing auth rate limiter. The API does not force anyone to verify a
+contact. Since 2026-11-30 (lead decision) the Farmer clients do: the farmer web and the Android app keep a signed-in
+Farmer whose account has a phone number and `phoneVerified = false` on the phone verification screen (request a code,
+confirm it, or sign out) until the phone is verified; this covers new and existing accounts, also those a store
+created. Staff clients and the API itself are unchanged.
 
 SMS providers (`MessageDelivery:SmsProvider`): `Generic` (default) posts `{to, message}` with a Bearer key to an
 HTTPS gateway. `AndroidGateway` uses the open-source "SMS Gateway for Android" app on a phone, which sends through its
@@ -56,10 +59,23 @@ the same "delivery unavailable" outcome as a provider failure and is logged with
 
 `Simulated` is for demos and tests that must not cost money: no SMS leaves the machine, the allow-list and the daily limit
 do not apply, and each message (destination, purpose, the 6-digit code, the text) goes to an in-memory outbox (the last 50,
-empty again when the API restarts) and to the log. It is allowed only in the Development environment; the API refuses to
-start with it anywhere else. Two anonymous routes exist only in this mode and answer 404 otherwise:
-`GET /api/dev/sms-outbox` (JSON, newest first) and `GET /api/dev/sms-outbox/view` (a self-refreshing page that looks like a
-phone's inbox, for a second screen). It replaces SMS only: email is unchanged and still needs SMTP.
+empty again when the API restarts) and to the log. It is allowed in the Development environment; anywhere else (a deployed demo server) only with
+`MessageDelivery:AllowSimulatedSmsOutsideDevelopment = true` (2026-11-30, lead decision), otherwise the API refuses to start;
+the API logs a warning at startup whenever simulated SMS runs outside Development. Two anonymous routes exist only in
+Development with this mode and answer 404 otherwise, also on a deployed server: `GET /api/dev/sms-outbox` (JSON, newest
+first) and `GET /api/dev/sms-outbox/view` (a self-refreshing page that looks like a phone's inbox, for a second screen).
+It replaces SMS only: email is unchanged and still needs SMTP.
+
+Every simulated SMS (phone verification and password reset codes, debt reminders) is also kept in
+`simulated_sms_messages` (DATABASE_DESIGN §35.27), so it survives restarts. A failed write is logged and never fails the
+send. The Admin reads it in the management web, "Tin nhắn hệ thống":
+
+| Method | Route | Authorization / response |
+|---|---|---|
+| GET | /api/admin/system-messages | `SYSTEM_MESSAGES.READ` (ADMIN only); `page`, `pageSize` (≤ 100), `phone` (part of the number); newest first; `PagedResult` of `{ id, sentAt, destination, purpose, code, text }`, `purpose` = `PhoneVerification`, `PasswordReset` or `DebtReminder`, `code` null for a debt reminder |
+
+The codes it shows let the reader confirm a phone or reset a password of that account: the permission is for the
+Admin only and is not delegable. Real SMS (Generic, AndroidGateway) writes nothing to this table.
 
 An SMS carries a 6-digit code for both phone verification and password reset (2026-10-14, lead decision); an email still
 carries the long token. For an SMS reset the code is only valid together with the phone number (`identifier`), is checked
