@@ -162,7 +162,7 @@ set on store products (`/api/store-products`, field `minStockLevelBase`).
 | 5 | Write off expired / damaged goods | `POST /api/inventory/adjustments` | ADJUSTMENT_OUT at average cost |
 | 6 | Stocktake: create, count, a sale happens meanwhile, refresh stale lines, complete | `/api/stocktakes…` | ADJUSTMENT_IN / OUT for the differences |
 | 7 | Stock card of one product and the period report | `GET /api/inventory/stock-card`, `GET /api/reports/inventory-movement` | opening + every movement = closing |
-| 8 | A farmer returns goods: request → approve → receive → inspect → settle | `/api/returns…` | RETURN_IN into the original lot, debt reduced first |
+| 8 | A farmer returns goods: request → approve → receive (customer brings them, or a driver collects them: §6a) → inspect → settle | `/api/returns…`, `/api/return-pickups…` | RETURN_IN into the original lot, debt reduced first |
 | 9 | Refund the paid remainder; refund a cancelled order | `/api/returns/{id}/refunds…`, `/api/orders/{id}/refunds…` | refunds COMPLETED, payment (PARTIALLY_)REFUNDED |
 
 ---
@@ -434,6 +434,81 @@ totalReturnAmount, totalRefundAmount, requestedAt`.
 **What the store paid is not for the farmer.** On the `/api/me/returns` routes and on
 `GET /api/me/orders/{id}/returnable`, `originalCogsUnitCost` and `returnInventoryCostValue` are always `null`
 (`FarmerReturnView`); the staff routes return them as above.
+
+---
+
+## 6a. F4.4b — Return pickup by delivery staff (2026-12-01, user decision)
+
+The receive step of a sales return has two ways (`receiveMethod`):
+
+- `CUSTOMER_DROP_OFF`: the customer brings the goods; staff confirm with `POST /api/returns/{id}/receive` (unchanged).
+- `STORE_PICKUP`: staff send a delivery staff member. The driver collects the goods and confirms with a photo
+  (`PICKED_UP`), brings them back, and staff confirm with `POST /api/returns/{id}/receive`. RECEIVED still means
+  "the goods are at the store".
+
+A Farmer's request (`POST /api/me/returns`) starts as `STORE_PICKUP`: when the customer brings goods to the counter,
+staff create the request there (`CUSTOMER_DROP_OFF`). Either can be switched while REQUESTED or APPROVED. A pickup
+changes no stock, debt or money (they change only at complete-inspection). Schema: DATABASE_DESIGN §35.28.
+Returns of an exchange have no pickup.
+
+| Method | Route | Permission | Body | Response |
+|---|---|---|---|---|
+| PUT | `/api/returns/{id}/receive-method` | `RETURN_PICKUPS.ASSIGN` | `{ receiveMethod }` | `200 SalesReturnResponse` |
+| POST | `/api/returns/{id}/pickup` | `RETURN_PICKUPS.ASSIGN` | `AssignReturnPickupRequest` | `200 SalesReturnResponse` |
+| PUT | `/api/returns/{id}/pickup` | `RETURN_PICKUPS.ASSIGN` | `AssignReturnPickupRequest` | `200 SalesReturnResponse` |
+| POST | `/api/returns/{id}/pickup/cancel` | `RETURN_PICKUPS.ASSIGN` | `{ reason }` | `200 SalesReturnResponse` |
+| GET | `/api/return-pickups` | `RETURN_PICKUPS.READ` | query: `status`, paging | `200 PagedResult<ReturnPickupListItem>` |
+| GET | `/api/return-pickups/{id}` | `RETURN_PICKUPS.READ` | — | `200 ReturnPickupDetailResponse` |
+| POST | `/api/return-pickups/{id}/picked-up` | `RETURN_PICKUPS.COMPLETE` | `{ proofImageUrl, note? }` | `200 ReturnPickupDetailResponse` |
+| POST | `/api/return-pickups/{id}/fail` | `RETURN_PICKUPS.COMPLETE` | `{ reason }` | `200 ReturnPickupDetailResponse` |
+
+`AssignReturnPickupRequest`: `{ assignedToUserId, contactName, contactPhone, addressLine, ward?, district?, province,
+scheduledAt?, note? }`. The client sends a staff user id; the server resolves the ACTIVE DELIVERY_STAFF member of the
+store (as deliveries, decision D2). `scheduledAt` may not be earlier than now − 5 minutes.
+
+Rules:
+- `receive-method`: `STORE_PICKUP` or `CUSTOMER_DROP_OFF`; refused once a pickup is `PICKED_UP`. Switching to
+  `CUSTOMER_DROP_OFF` cancels an `ASSIGNED` pickup.
+- `POST …/pickup` (assign): the return is APPROVED and has no open pickup; sets `receiveMethod = STORE_PICKUP`.
+  `PUT …/pickup` (change): the open pickup is `ASSIGNED`. A new driver cancels the old row and assigns a new one;
+  otherwise the row is updated. `…/pickup/cancel`: `ASSIGNED` → `CANCELLED`; the method stays `STORE_PICKUP`.
+- `picked-up`: `ASSIGNED` → `PICKED_UP` with a photo uploaded by `POST /api/files/delivery-proofs` (same URL rules
+  as delivery proofs). `fail`: `ASSIGNED` → `FAILED` with a reason; staff then assign again or switch the method.
+- DELIVERY_STAFF list, read and complete only pickups assigned to them; Operate staff see all of the store's.
+- `POST /api/returns/{id}/receive` with `STORE_PICKUP` needs a `PICKED_UP` pickup.
+- `POST /api/returns/{id}/cancel` cancels an `ASSIGNED` pickup and is refused while one is `PICKED_UP`.
+
+`CreateReturnRequest` gains `pickupAddressId?`: on `/api/me/returns` only, one of the Farmer's own addresses (a
+suggestion for the store; ignored on the staff route).
+
+`SalesReturnResponse` gains `receiveMethod`, `pickupAddressId`, `suggestedPickupContact` and `pickups`:
+- `suggestedPickupContact` is `{ name, phone, addressLine, ward, district, province }` or `null`. It fills the
+  assign form from the Farmer's chosen address, else the order's delivery address, else the Farmer's default
+  address.
+- `pickups` is `ReturnPickupResponse[]`, newest first: `{ id, status, assignedToUserId, assignedToName,
+  assignedToPhone, contactName, contactPhone, addressLine, ward, district, province, scheduledAt, note, pickedUpAt,
+  proofImageUrl, failedAt, failureReason, cancelledAt, cancelReason, createdAt }`.
+
+`SalesReturnListItem` gains `receiveMethod` and `pickupStatus` (the open or latest pickup, or `null`).
+`GET /api/returns` gains the filter `pickupStatus`.
+
+`ReturnPickupListItem`: `id, salesReturnId, returnNumber, orderNumber, status, customerName, contactName, contactPhone,
+addressLine, ward, district, province, scheduledAt, itemCount, assignedToName, createdAt`.
+
+`ReturnPickupDetailResponse`: the list fields plus `note, pickedUpAt, proofImageUrl, failedAt, failureReason,
+returnStatus` and `items` `{ productName, sku, packagingName, returnedBaseQuantity, conversionToBase }` (no prices).
+
+Notifications (audit action → recipients):
+
+| Action | Recipients |
+|---|---|
+| `RETURN_PICKUP_ASSIGNED` | the assigned driver |
+| `RETURN_PICKUP_SCHEDULED` | the Farmer |
+| `RETURN_PICKUP_CANCELLED` | the driver whose pickup was cancelled |
+| `RETURN_PICKUP_COMPLETED` | Store Owner, Sales Staff, the Farmer |
+| `RETURN_PICKUP_FAILED` | Store Owner, Sales Staff, the Farmer |
+
+Out of scope: live location of pickup trips, pickup fees, pickups for exchanges, route planning.
 
 ---
 

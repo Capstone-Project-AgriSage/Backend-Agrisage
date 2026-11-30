@@ -6447,6 +6447,9 @@ and the sum of COMPLETED Refunds equals total_refund_amount.
 
 REJECTED only changes the status; there are no rejected_at/rejected_by
 columns. The actor and reason are recorded through audit_logs.
+
+Since 2026-12-01 the receive step has two ways (customer drop-off or a pickup by
+delivery staff): see §35.28.
 ```
 
 ## 35.10 Return quantity, source and value (table 53)
@@ -6688,6 +6691,80 @@ inventory_seasonal_suggestion_items (new; children of a run)
   UNIQUE (run_id, product_id) WHERE deleted_at IS NULL; UNIQUE (run_id, rank) WHERE deleted_at IS NULL.
 
 Never automatic: a run creates no stock movement, seasonal rule, store product or goods receipt.
+```
+
+## 35.28 Return pickup by delivery staff (table 52; new table sales_return_pickups) — migration ReturnPickups
+
+```text
+2026-12-01, user decision (FLOW_4 §6a): the "receive" step of a sales return has two ways.
+  CUSTOMER_DROP_OFF  the customer brings the goods to the store; staff confirm receipt (unchanged).
+  STORE_PICKUP       the store sends a delivery staff member to collect the goods; the driver confirms the
+                     pickup with a photo, brings the goods back, and staff confirm receipt at the store.
+RECEIVED still means "the goods are at the store". A pickup changes no stock, debt or money: those change only
+at complete-inspection, as before (§35.11).
+
+sales_returns (table 52) — two new columns
+  receive_method varchar(20) NOT NULL DEFAULT 'CUSTOMER_DROP_OFF'
+      CHECK (receive_method IN ('CUSTOMER_DROP_OFF', 'STORE_PICKUP'))
+      A Farmer's request (/api/me/returns) starts as STORE_PICKUP; a staff request as CUSTOMER_DROP_OFF.
+      Staff may switch it while REQUESTED or APPROVED and no pickup holds the goods (PICKED_UP).
+      Existing rows: CUSTOMER_DROP_OFF.
+  pickup_address_id uuid NULL FK user_addresses(id) ON DELETE RESTRICT
+      The address the Farmer chose in the request (their own address book); a suggestion only — the pickup
+      keeps its own snapshot.
+
+sales_return_pickups (new; one row per time a driver is sent; soft delete, no version)
+  id uuid PK
+  store_id uuid NOT NULL FK stores RESTRICT
+  sales_return_id uuid NOT NULL FK sales_returns RESTRICT
+  assigned_to_member_id uuid NOT NULL FK store_members RESTRICT   an ACTIVE DELIVERY_STAFF member of the store
+  status varchar(20) NOT NULL            ASSIGNED | PICKED_UP | FAILED | CANCELLED
+  contact_name varchar(150) NOT NULL     who hands the goods over (snapshot)
+  contact_phone varchar(20) NOT NULL
+  address_line varchar(500) NOT NULL
+  ward varchar(150) NULL
+  district varchar(150) NULL
+  province varchar(150) NOT NULL
+  scheduled_at timestamptz NULL          appointment; not in the past when set
+  note varchar(1000) NULL
+  picked_up_at timestamptz NULL
+  proof_image_url varchar(1000) NULL     a delivery-proof photo of the collected goods (required to pick up)
+  failed_at timestamptz NULL
+  failure_reason varchar(500) NULL
+  cancelled_at timestamptz NULL
+  cancelled_by uuid NULL FK users RESTRICT
+  cancel_reason varchar(500) NULL
+  created_by uuid NOT NULL FK users RESTRICT
+  created_at, updated_at, deleted_at, deleted_by
+
+  CHECK status IN ('ASSIGNED', 'PICKED_UP', 'FAILED', 'CANCELLED')
+  CHECK status <> 'PICKED_UP' OR (picked_up_at IS NOT NULL AND proof_image_url IS NOT NULL)
+  CHECK status <> 'FAILED' OR (failed_at IS NOT NULL AND failure_reason IS NOT NULL)
+  CHECK status <> 'CANCELLED' OR cancelled_at IS NOT NULL
+  UNIQUE (sales_return_id) WHERE status IN ('ASSIGNED', 'PICKED_UP') AND deleted_at IS NULL
+      at most one open pickup per return; FAILED and CANCELLED rows stay as history
+  INDEX (assigned_to_member_id, status)
+
+Lifecycle (only while the return is APPROVED):
+  ASSIGNED → PICKED_UP   the assigned driver (or Operate staff for them), photo required
+  ASSIGNED → FAILED      the driver could not collect; reason required
+  ASSIGNED → CANCELLED   staff cancel it, change the driver (the old row is cancelled and a new one assigned),
+                         switch the return to CUSTOMER_DROP_OFF, or cancel the return
+  PICKED_UP is final; the return then goes APPROVED → RECEIVED when staff confirm the goods at the store.
+
+Return rules added to §35.9:
+  APPROVED → RECEIVED needs receive_method = CUSTOMER_DROP_OFF, or a PICKED_UP pickup.
+  APPROVED → CANCELLED is refused while a pickup is PICKED_UP (the driver holds the goods); an ASSIGNED pickup is
+  cancelled with the return.
+  Returns that belong to an exchange (sales_exchanges) keep their own workflow: no pickup.
+
+Permissions (permissions, role_permissions), delegable:
+  RETURN_PICKUPS.ASSIGN    "Giao việc lấy hàng"  ADMIN, STORE_OWNER, SALES_STAFF   assign, change, cancel, switch method
+  RETURN_PICKUPS.READ      "Xem"                 ADMIN, STORE_OWNER, SALES_STAFF, DELIVERY_STAFF
+  RETURN_PICKUPS.COMPLETE  "Hoàn tất"            ADMIN, STORE_OWNER, SALES_STAFF, DELIVERY_STAFF   picked up / failed
+  DELIVERY_STAFF only see and complete pickups assigned to them.
+
+Delivery-proof photos used by a pickup cannot be deleted from storage (same guard as delivery attempts).
 ```
 
 ## 35.27 Simulated SMS kept for the Admin (new table simulated_sms_messages) — migration SimulatedSmsMessages

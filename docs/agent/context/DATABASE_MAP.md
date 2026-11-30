@@ -128,6 +128,12 @@ Use it to locate the correct domain, then open the exact authoritative table sec
 - `simulated_sms_messages` — every SMS the simulated provider "sent" (phone, purpose, code, text, time), read by the Admin in
   "Tin nhắn hệ thống". Append-only; real SMS writes nothing here.
 
+### Added after the baseline (return pickup by delivery staff, 2026-12-01) — see `DATABASE_DESIGN.md` §35.28
+- `sales_return_pickups` — each time a driver is sent to collect returned goods: driver, contact and address snapshot,
+  appointment, status ASSIGNED | PICKED_UP (photo) | FAILED | CANCELLED; at most one open per return.
+- `sales_returns.receive_method` (CUSTOMER_DROP_OFF | STORE_PICKUP) and `sales_returns.pickup_address_id` (the Farmer's
+  chosen address).
+
 ## Global DB Conventions
 
 ```text
