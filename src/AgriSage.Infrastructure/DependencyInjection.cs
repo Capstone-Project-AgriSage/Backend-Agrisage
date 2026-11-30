@@ -55,10 +55,11 @@ public static class DependencyInjection
         services.AddSingleton<SmsDailyBudget>();
         if (SimulatedSmsMode.IsSimulated(configuration))
         {
-            // Development only (Program refuses this elsewhere): the outbox the simulated SMS provider writes to.
+            // The in-memory outbox the simulated SMS provider writes to (its anonymous page answers only in Development).
             services.AddSingleton<SimulatedSmsOutbox>();
             services.AddSingleton<ISimulatedSmsOutbox>(provider => provider.GetRequiredService<SimulatedSmsOutbox>());
         }
+        services.AddSingleton<ISimulatedSmsStore, SimulatedSmsStore>();
         services.AddHttpClient<AuthMessageSender>(client => client.Timeout = TimeSpan.FromSeconds(30));
         services.AddTransient<IAuthMessageSender>(provider => provider.GetRequiredService<AuthMessageSender>());
         services.AddTransient<ISmsTextSender>(provider => provider.GetRequiredService<AuthMessageSender>());

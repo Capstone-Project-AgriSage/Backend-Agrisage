@@ -22,9 +22,11 @@ AgriSage.Infrastructure.Payments.PayOsMode.EnsureAllowed(simulatedPayments, buil
 // AiService:Mode=Simulated returns made-up predictions: Development only, same rule.
 AgriSage.Infrastructure.Ai.AiServiceMode.EnsureAllowed(
     AgriSage.Infrastructure.Ai.AiServiceMode.IsSimulated(builder.Configuration), builder.Environment.IsDevelopment());
-// MessageDelivery:SmsProvider=Simulated sends no SMS and shows the codes in a development-only page: same rule.
+// MessageDelivery:SmsProvider=Simulated sends no SMS: Development, or a deployed demo server that allows it on purpose
+// (MessageDelivery:AllowSimulatedSmsOutsideDevelopment); the Admin then reads the messages in "Tin nhắn hệ thống".
 var simulatedSms = AgriSage.Infrastructure.Messaging.SimulatedSmsMode.IsSimulated(builder.Configuration);
-AgriSage.Infrastructure.Messaging.SimulatedSmsMode.EnsureAllowed(simulatedSms, builder.Environment.IsDevelopment());
+AgriSage.Infrastructure.Messaging.SimulatedSmsMode.EnsureAllowed(simulatedSms, builder.Environment.IsDevelopment(),
+    AgriSage.Infrastructure.Messaging.SimulatedSmsMode.IsAllowedOutsideDevelopment(builder.Configuration));
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.Configure<AgriSage.Application.Features.Diagnosis.AiDiagnosisOptions>(
     options => options.AllowStubResults = builder.Environment.IsDevelopment());
@@ -60,7 +62,9 @@ if (simulatedPayments)
 
 if (simulatedSms)
 {
-    app.Logger.LogWarning("MessageDelivery:SmsProvider=Simulated - no SMS is sent; codes show at /api/dev/sms-outbox/view (development only).");
+    app.Logger.LogWarning(app.Environment.IsDevelopment()
+        ? "MessageDelivery:SmsProvider=Simulated - no SMS is sent; codes show at /api/dev/sms-outbox/view and in the Admin page."
+        : "MessageDelivery:SmsProvider=Simulated OUTSIDE Development - no SMS is sent; the Admin reads every code in \"Tin nhắn hệ thống\".");
 }
 
 if (commands.Count > 0)

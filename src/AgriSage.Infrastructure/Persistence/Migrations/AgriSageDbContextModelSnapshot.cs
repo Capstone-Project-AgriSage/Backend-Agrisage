@@ -4380,6 +4380,15 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         },
                         new
                         {
+                            Id = new Guid("521edc97-d1a8-4629-95fd-2f2d5a0f2efe"),
+                            Code = "SYSTEM_MESSAGES.READ",
+                            IsActive = true,
+                            IsDelegable = false,
+                            Module = "SYSTEM_MESSAGES",
+                            Name = "Xem"
+                        },
+                        new
+                        {
                             Id = new Guid("f02cca7a-535e-1c66-cf85-d55480285eef"),
                             Code = "BANK_PAYMENTS.CONFIRM",
                             IsActive = true,
@@ -8350,6 +8359,58 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_realtime_outbox_topic", "topic IN ('notifications', 'permissions', 'inventory', 'diagnosis', 'stock-posted')");
                         });
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Notifications.Entities.SimulatedSmsEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Code")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("code");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Destination")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("destination");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("purpose");
+
+                    b.Property<DateTimeOffset>("SentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("sent_at");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("text");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_simulated_sms_messages");
+
+                    b.HasIndex("SentAt")
+                        .IsDescending()
+                        .HasDatabaseName("ix_simulated_sms_messages_sent_at");
+
+                    b.ToTable("simulated_sms_messages", (string)null);
                 });
 
             modelBuilder.Entity("AgriSage.Domain.Features.Orders.Entities.Cart", b =>

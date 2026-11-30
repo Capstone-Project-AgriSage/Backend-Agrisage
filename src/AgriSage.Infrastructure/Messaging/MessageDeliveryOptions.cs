@@ -25,6 +25,10 @@ public sealed class MessageDeliveryOptions
     [RegularExpression("^(|Generic|AndroidGateway|Simulated)$",
         ErrorMessage = "SmsProvider must be Generic, AndroidGateway or Simulated.")]
     public string SmsProvider { get; init; } = GenericSmsProvider;
+
+    // Simulated is allowed outside Development (a deployed demo server) only when this is true; every simulated message is
+    // then read by the Admin in "Tin nhắn hệ thống" (AUTH_NOTIFICATIONS_OPERATIONS.md, 2026-11-30).
+    public bool AllowSimulatedSmsOutsideDevelopment { get; init; }
     public string? SmsGatewayUrl { get; init; }
     public string? SmsUsername { get; init; }
     public string? SmsApiKey { get; init; }

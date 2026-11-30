@@ -212,6 +212,8 @@ public interface IAgriSageDbContext
     DbSet<NotificationOutbox> NotificationOutbox { get; }
     DbSet<DebtSmsOutbox> DebtSmsOutbox { get; }
 
+    DbSet<SimulatedSmsEntry> SimulatedSmsEntries { get; }
+
     DbSet<AuditLog> AuditLogs { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);

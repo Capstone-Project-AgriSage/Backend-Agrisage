@@ -1,6 +1,7 @@
 using AgriSage.Application.Common.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Hosting;
 
 namespace AgriSage.Api.Features.Auth;
 
@@ -8,15 +9,19 @@ namespace AgriSage.Api.Features.Auth;
 // Development). Anonymous on purpose: a person who is resetting a password cannot sign in to read the code. It shows the
 // messages the API would have sent as real SMS, so a demo costs nothing.[ApiController]
 [Route("api/dev/sms-outbox")]
-public sealed class SimulatedSmsOutboxController(ISimulatedSmsOutbox? outbox = null) : ControllerBase
+public sealed class SimulatedSmsOutboxController(IHostEnvironment environment, ISimulatedSmsOutbox? outbox = null) : ControllerBase
 {
+    // Development only: a deployed demo server may run simulated SMS too (AllowSimulatedSmsOutsideDevelopment), and there
+    // the codes are for the Admin page alone, never for an anonymous page.
+    private ISimulatedSmsOutbox? Outbox => environment.IsDevelopment() ? outbox : null;
+
     // [AllowAnonymous] sits on each action: the permission map recognises it there as an explicit exception.
     [HttpGet, AllowAnonymous]
-    public IActionResult List() => outbox is null ? NotFound() : Ok(outbox.Recent());
+    public IActionResult List() => Outbox is { } box ? Ok(box.Recent()) : NotFound();
 
     // A small self-refreshing page that looks like a phone's inbox, to put on a second screen during a demo.
     [HttpGet("view"), AllowAnonymous]
-    public IActionResult View() => outbox is null ? NotFound() : Content(Page, "text/html; charset=utf-8");
+    public IActionResult View() => Outbox is null ? NotFound() : Content(Page, "text/html; charset=utf-8");
 
     private const string Page = """
         <!doctype html>

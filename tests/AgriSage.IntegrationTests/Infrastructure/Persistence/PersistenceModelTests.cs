@@ -28,7 +28,7 @@ public class PersistenceModelTests
         "delivery_attempt_items", "delivery_incidents", "delivery_location_points",
         "credit_tiers", "farmer_credit_profiles", "credit_limit_histories", "credit_reservations",
         "debt_accounts", "debt_entries", "debt_entry_actions", "debt_transactions",
-        "crop_seasons", "store_debt_policies", "debt_follow_ups", "debt_sms_outbox",
+        "crop_seasons", "store_debt_policies", "debt_follow_ups", "debt_sms_outbox", "simulated_sms_messages",
         "sales_returns", "sales_return_items", "refunds", "sales_exchanges", "exchange_items",
         "diseases", "disease_treatments", "ai_models", "ai_policy_configs", "diagnosis_cases",
         "diagnosis_images", "ai_inferences", "agent_reviews", "recommendation_items", "ai_provider_settings",
@@ -59,11 +59,11 @@ public class PersistenceModelTests
         Table(table).GetCheckConstraints().Single(check => check.Name == $"ck_{table}_{name}");
 
     [Fact]
-    public void Model_maps_exactly_the_92_documented_tables()
+    public void Model_maps_exactly_the_93_documented_tables()
     {
         var tables = Model.GetEntityTypes().Select(entityType => entityType.GetTableName()).ToList();
 
-        Assert.Equal(92, DocumentedTables.Length);
+        Assert.Equal(93, DocumentedTables.Length);
         Assert.Equal(DocumentedTables.Order(), tables.Order());
         Assert.DoesNotContain(Model.GetEntityTypes(), entityType => entityType.IsOwned());
     }
@@ -91,7 +91,8 @@ public class PersistenceModelTests
             .Select(entityType => entityType.GetTableName());
 
         // delivery_location_points: append-only driver positions (F2.8, §35.26), never updated or deleted.
-        Assert.Equal(new[] { "audit_logs", "delivery_location_points", "invoice_emails", "permissions", "role_permissions", "sales_invoices", "store_member_permissions" }, withoutSoftDelete.Order());
+        // simulated_sms_messages: append-only simulated SMS kept for the Admin (§35.27).
+        Assert.Equal(new[] { "audit_logs", "delivery_location_points", "invoice_emails", "permissions", "role_permissions", "sales_invoices", "simulated_sms_messages", "store_member_permissions" }, withoutSoftDelete.Order());
         Assert.Null(Table("audit_logs").FindProperty(nameof(AuditableEntity.CreatedAt)));
     }
 

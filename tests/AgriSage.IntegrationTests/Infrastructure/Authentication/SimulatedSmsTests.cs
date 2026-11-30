@@ -9,6 +9,8 @@ using AgriSage.IntegrationTests.Api;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace AgriSage.IntegrationTests.Infrastructure.Authentication;
@@ -102,11 +104,54 @@ public sealed class SimulatedSmsTests
     }
 
     [Fact]
-    public void The_simulated_provider_is_refused_outside_development()
+    public void The_simulated_provider_is_refused_outside_development_unless_the_server_allows_it_on_purpose()
     {
         SimulatedSmsMode.EnsureAllowed(simulated: true, isDevelopment: true);
         SimulatedSmsMode.EnsureAllowed(simulated: false, isDevelopment: false);
         Assert.Throws<InvalidOperationException>(() => SimulatedSmsMode.EnsureAllowed(simulated: true, isDevelopment: false));
+        // A deployed demo server (2026-11-30): only with MessageDelivery:AllowSimulatedSmsOutsideDevelopment = true.
+        SimulatedSmsMode.EnsureAllowed(simulated: true, isDevelopment: false, allowedOutsideDevelopment: true);
+
+        var allowed = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["MessageDelivery:AllowSimulatedSmsOutsideDevelopment"] = "true",
+        }).Build();
+        Assert.True(SimulatedSmsMode.IsAllowedOutsideDevelopment(allowed));
+        Assert.False(SimulatedSmsMode.IsAllowedOutsideDevelopment(new ConfigurationBuilder().Build()));
+    }
+
+    [Fact]
+    public async Task A_simulated_sms_is_also_kept_for_the_admin_page_with_its_code()
+    {
+        var store = new RecordingStore();
+        var clock = new FixedClock(Noon);
+        var sender = new AuthMessageSender(new HttpClient(new CountingHandler()), Options.Create(new MessageDeliveryOptions { SmsProvider = "Simulated" }),
+            new SmsDailyBudget(clock), clock, store: store);
+
+        await sender.SendAsync(Otp("0912345678", "135790"), Token);
+        await ((ISmsTextSender)sender).SendAsync("0987654321", "Nhac no: con 50.000d", "DebtReminder", Token);
+
+        Assert.Collection(store.Saved,
+            first => Assert.Equal(("0912345678", "PasswordReset", "135790"), (first.Destination, first.Purpose, first.Code)),
+            second => Assert.Equal(("0987654321", "DebtReminder", "", "Nhac no: con 50.000d"),
+                (second.Destination, second.Purpose, second.Code, second.Text)));
+    }
+
+    [Fact]
+    public async Task A_real_provider_keeps_nothing_for_the_admin_page()
+    {
+        var store = new RecordingStore();
+        var handler = new CountingHandler();
+        var clock = new FixedClock(Noon);
+        var sender = new AuthMessageSender(new HttpClient(handler), Options.Create(new MessageDeliveryOptions
+        {
+            SmsProvider = "Generic", SmsGatewayUrl = "https://sms.example.test/send", SmsApiKey = "test-key",
+        }), new SmsDailyBudget(clock), clock, store: store);
+
+        await sender.SendAsync(Otp("0912345678", "135790"), Token);
+
+        Assert.Equal(1, handler.Calls);
+        Assert.Empty(store.Saved);
     }
 
     // ---- the development-only page ------------------------------------------------------------------------------------
@@ -125,8 +170,17 @@ public sealed class SimulatedSmsTests
     [Fact]
     public async Task In_development_with_simulated_sms_a_sent_code_shows_in_the_outbox_without_signing_in()
     {
-        await using var app = new StaffHttpTests.StaffApiFactory()
-            .WithWebHostBuilder(b => b.UseSetting("MessageDelivery:SmsProvider", "Simulated"));
+        // The database copy for the Admin page is replaced: this offline test writes to no database.
+        var store = new RecordingStore();
+        await using var app = new StaffHttpTests.StaffApiFactory().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("MessageDelivery:SmsProvider", "Simulated");
+            b.ConfigureServices(services =>
+            {
+                services.RemoveAll<ISimulatedSmsStore>();
+                services.AddSingleton<ISimulatedSmsStore>(store);
+            });
+        });
         var sender = app.Services.GetRequiredService<IAuthMessageSender>();
         Assert.True(sender.IsConfigured(AuthDeliveryChannel.Sms));
         await sender.SendAsync(Otp("0912345678", "246810"), Token);
@@ -139,6 +193,33 @@ public sealed class SimulatedSmsTests
         var view = await client.GetAsync("/api/dev/sms-outbox/view", Token);
         Assert.Equal(HttpStatusCode.OK, view.StatusCode);
         Assert.Equal("text/html", view.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("246810", Assert.Single(store.Saved).Code);
+    }
+
+    [Fact]
+    public async Task A_deployed_server_may_run_simulated_sms_on_purpose_and_then_the_anonymous_page_stays_closed()
+    {
+        var store = new RecordingStore();
+        await using var app = new StaffHttpTests.StaffApiFactory().WithWebHostBuilder(b =>
+        {
+            b.UseEnvironment("Production");
+            b.UseSetting("MessageDelivery:SmsProvider", "Simulated");
+            b.UseSetting("MessageDelivery:AllowSimulatedSmsOutsideDevelopment", "true");
+            b.ConfigureServices(services =>
+            {
+                services.RemoveAll<IHostedService>();
+                services.RemoveAll<ISimulatedSmsStore>();
+                services.AddSingleton<ISimulatedSmsStore>(store);
+            });
+        });
+        using var client = app.CreateClient();
+
+        await app.Services.GetRequiredService<IAuthMessageSender>().SendAsync(Otp("0912345678", "975310"), Token);
+
+        // The code is only for the Admin page ("Tin nhắn hệ thống"), never for an anonymous page.
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/dev/sms-outbox", Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/dev/sms-outbox/view", Token)).StatusCode);
+        Assert.Equal("975310", Assert.Single(store.Saved).Code);
     }
 
     [Theory]
@@ -175,6 +256,17 @@ public sealed class SimulatedSmsTests
     private sealed class FixedClock(DateTimeOffset now) : IDateTimeProvider
     {
         public DateTimeOffset UtcNow { get; } = now;
+    }
+
+    private sealed class RecordingStore : ISimulatedSmsStore
+    {
+        public List<SimulatedSmsMessage> Saved { get; } = [];
+
+        public Task SaveAsync(SimulatedSmsMessage message, CancellationToken cancellationToken)
+        {
+            Saved.Add(message);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class CountingHandler : HttpMessageHandler
