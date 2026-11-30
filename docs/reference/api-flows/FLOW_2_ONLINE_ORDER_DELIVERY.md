@@ -358,6 +358,7 @@ webhooks, returning raw exception messages to clients.
 }
 ```
 
+- `scheduledAt` (optional) is an appointment for later: a time more than 5 minutes before the server's clock → `400` with the key `scheduledAt` and nothing saved (2026-11-30; the management web also blocks it).
 - Order must be DELIVERY and confirmed (`CONFIRMED`, `PREPARING`, `READY_FOR_FULFILLMENT`,
   `PARTIALLY_FULFILLED`).
 - `plannedQuantity` in packaging units; across all active deliveries of an order item ≤ its remaining
