@@ -459,7 +459,7 @@ Returns of an exchange have no pickup.
 | POST | `/api/returns/{id}/pickup/cancel` | `RETURN_PICKUPS.ASSIGN` | `{ reason }` | `200 SalesReturnResponse` |
 | GET | `/api/return-pickups` | `RETURN_PICKUPS.READ` | query: `status`, paging | `200 PagedResult<ReturnPickupListItem>` |
 | GET | `/api/return-pickups/{id}` | `RETURN_PICKUPS.READ` | — | `200 ReturnPickupDetailResponse` |
-| POST | `/api/return-pickups/{id}/picked-up` | `RETURN_PICKUPS.COMPLETE` | `{ proofImageUrl, note? }` | `200 ReturnPickupDetailResponse` |
+| POST | `/api/return-pickups/{id}/picked-up` | `RETURN_PICKUPS.COMPLETE` | `{ proofImageUrl }` | `200 ReturnPickupDetailResponse` |
 | POST | `/api/return-pickups/{id}/fail` | `RETURN_PICKUPS.COMPLETE` | `{ reason }` | `200 ReturnPickupDetailResponse` |
 
 `AssignReturnPickupRequest`: `{ assignedToUserId, contactName, contactPhone, addressLine, ward?, district?, province,
