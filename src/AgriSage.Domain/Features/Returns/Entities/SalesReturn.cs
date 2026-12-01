@@ -16,6 +16,7 @@ public sealed class SalesReturn : SoftDeletableEntity
 {
     private readonly List<SalesReturnItem> _items = [];
     private readonly List<Refund> _refunds = [];
+    private readonly List<SalesReturnPickup> _pickups = [];
 
     private SalesReturn()
     {
@@ -103,9 +104,117 @@ public sealed class SalesReturn : SoftDeletableEntity
     public void RequestStaffPickup(DeliveryAddress address)
     {
         EnsureStatus(SalesReturnStatus.Requested);
-        if (CollectionMethod != "STORE_DROP_OFF") throw new DomainException("The pickup address is already set.");
+        if (CollectionMethod != StoreDropOff) throw new DomainException("The pickup address is already set.");
+        SetPickupAddress(address);
+    }
+
+    // Each time a delivery staff member is sent to collect the goods (FLOW_4 §6 pickup attempts, DATABASE_DESIGN
+    // §35.28); FAILED and CANCELLED attempts stay as history. The PickupAssigned* columns name the staff member of the
+    // open (ASSIGNED or PICKED_UP) attempt and are cleared when that attempt fails or is cancelled.
+    public IReadOnlyCollection<SalesReturnPickup> Pickups => _pickups.AsReadOnly();
+
+    // The ASSIGNED or PICKED_UP attempt, if any (at most one).
+    public SalesReturnPickup? OpenPickup => ActivePickups.SingleOrDefault(p => p.IsOpen);
+
+    // Sends a delivery staff member (an ACTIVE DELIVERY_STAFF store member, checked by the Application). The same member
+    // again only changes the appointment and note; another member cancels the ASSIGNED attempt (kept as history).
+    public (SalesReturnPickup Current, SalesReturnPickup? Cancelled) AssignPickup(Guid memberId, Guid actor,
+        DateTimeOffset at, DateTimeOffset? scheduledAt = null, string? note = null,
+        string reassignReason = "Reassigned to another delivery staff member.")
+    {
+        EnsureStatus(SalesReturnStatus.Approved);
+        if (CollectionMethod != StaffPickup) throw new DomainException("This return has no staff pickup.");
+        if (memberId == Guid.Empty || actor == Guid.Empty) throw new DomainException("A pickup assignee and actor are required.");
+        EnsureNoPickedUpGoods();
+        SalesReturnPickup? cancelled = null;
+        if (OpenPickup is { } open)
+        {
+            if (open.AssignedToMemberId == memberId)
+            {
+                open.Update(scheduledAt, note);
+                return (open, null);
+            }
+
+            open.Cancel(actor, at, reassignReason);
+            cancelled = open;
+        }
+
+        var pickup = new SalesReturnPickup(StoreId, Id, memberId, scheduledAt, note, actor);
+        _pickups.Add(pickup);
+        PickupAssignedStoreMemberId = memberId;
+        PickupAssignedBy = actor;
+        PickupAssignedAt = at;
+        return (pickup, cancelled);
+    }
+
+    // The store calls off the staff member who has not collected the goods yet.
+    public SalesReturnPickup CancelPickup(Guid cancelledBy, DateTimeOffset cancelledAt, string reason)
+    {
+        EnsureStatus(SalesReturnStatus.Approved);
+        var open = OpenPickup is { Status: ReturnPickupStatus.Assigned } assigned
+            ? assigned
+            : throw new DomainException($"Sales return '{ReturnNumber}' has no ASSIGNED pickup to cancel.");
+        open.Cancel(cancelledBy, cancelledAt, reason);
+        ClearAssignment();
+        return open;
+    }
+
+    // The staff member collected the goods (photo required); the return stays APPROVED until staff receive them.
+    public SalesReturnPickup CompletePickup(Guid pickupId, DateTimeOffset pickedUpAt, string proofImageUrl)
+    {
+        EnsureStatus(SalesReturnStatus.Approved);
+        var pickup = GetPickup(pickupId);
+        pickup.MarkPickedUp(pickedUpAt, proofImageUrl);
+        return pickup;
+    }
+
+    // The goods could not be collected; the store may send someone again.
+    public SalesReturnPickup FailPickup(Guid pickupId, DateTimeOffset failedAt, string reason)
+    {
+        EnsureStatus(SalesReturnStatus.Approved);
+        var pickup = GetPickup(pickupId);
+        pickup.Fail(failedAt, reason);
+        ClearAssignment();
+        return pickup;
+    }
+
+    // Staff change how the goods reach the store while REQUESTED or APPROVED, never once a staff member holds them.
+    // To STORE_DROP_OFF: the open attempt is cancelled and the pickup address removed (returned so it can be told).
+    public SalesReturnPickup? ChangeToDropOff(Guid changedBy, DateTimeOffset changedAt, string cancelReason)
+    {
+        EnsureStatus(SalesReturnStatus.Requested, SalesReturnStatus.Approved);
+        if (CollectionMethod != StaffPickup) throw new DomainException("The customer already brings the goods.");
+        EnsureNoPickedUpGoods();
+        var open = OpenPickup;
+        open?.Cancel(changedBy, changedAt, cancelReason);
+        ClearAssignment();
+        CollectionMethod = StoreDropOff;
+        PickupRecipientName = null;
+        PickupRecipientPhone = null;
+        PickupAddressLine = null;
+        PickupProvince = null;
+        PickupWard = null;
+        PickupDistrict = null;
+        PickupLatitude = null;
+        PickupLongitude = null;
+        return open;
+    }
+
+    // To STAFF_PICKUP: needs the address (a snapshot) where the goods are collected.
+    public void ChangeToStaffPickup(DeliveryAddress address)
+    {
+        EnsureStatus(SalesReturnStatus.Requested, SalesReturnStatus.Approved);
+        if (CollectionMethod != StoreDropOff) throw new DomainException("A staff member already collects the goods.");
+        SetPickupAddress(address);
+    }
+
+    public const string StoreDropOff = "STORE_DROP_OFF";
+    public const string StaffPickup = "STAFF_PICKUP";
+
+    private void SetPickupAddress(DeliveryAddress address)
+    {
         address.Validate();
-        CollectionMethod = "STAFF_PICKUP";
+        CollectionMethod = StaffPickup;
         PickupRecipientName = address.RecipientName;
         PickupRecipientPhone = address.RecipientPhone;
         PickupAddressLine = address.AddressLine;
@@ -116,14 +225,11 @@ public sealed class SalesReturn : SoftDeletableEntity
         PickupLongitude = address.Longitude;
     }
 
-    public void AssignPickup(Guid memberId, Guid actor, DateTimeOffset at)
+    private void ClearAssignment()
     {
-        EnsureStatus(SalesReturnStatus.Approved);
-        if (CollectionMethod != "STAFF_PICKUP") throw new DomainException("This return has no staff pickup.");
-        if (memberId == Guid.Empty || actor == Guid.Empty) throw new DomainException("A pickup assignee and actor are required.");
-        PickupAssignedStoreMemberId = memberId;
-        PickupAssignedBy = actor;
-        PickupAssignedAt = at;
+        PickupAssignedStoreMemberId = null;
+        PickupAssignedBy = null;
+        PickupAssignedAt = null;
     }
 
     public IReadOnlyCollection<SalesReturnItem> Items => _items.AsReadOnly();
@@ -227,18 +333,36 @@ public sealed class SalesReturn : SoftDeletableEntity
         Status = SalesReturnStatus.Rejected;
     }
 
-    public void Cancel(Guid cancelledBy, DateTimeOffset cancelledAt, string? reason = null)
+    // Returns the attempt it called off, if a staff member was still on the way (so the Application can tell them).
+    public SalesReturnPickup? Cancel(Guid cancelledBy, DateTimeOffset cancelledAt, string? reason = null)
     {
         EnsureStatus(SalesReturnStatus.Requested, SalesReturnStatus.Approved);
+        // A staff member holding the goods must bring them back first; one still on the way is called off.
+        EnsureNoPickedUpGoods();
+        var open = OpenPickup;
+        if (open is not null)
+        {
+            open.Cancel(cancelledBy, cancelledAt, string.IsNullOrWhiteSpace(reason) ? "Sales return cancelled." : reason);
+            ClearAssignment();
+        }
+
         Status = SalesReturnStatus.Cancelled;
         CancelledBy = cancelledBy;
         CancelledAt = cancelledAt;
         CancelReason = reason;
+        return open;
     }
 
     public void MarkReceived(Guid receivedBy, DateTimeOffset receivedAt)
     {
         EnsureStatus(SalesReturnStatus.Approved);
+        // RECEIVED means the goods are at the store: with a staff pickup, the staff member must have collected them.
+        if (CollectionMethod == StaffPickup && OpenPickup?.Status != ReturnPickupStatus.PickedUp)
+        {
+            throw new DomainException(
+                $"Sales return '{ReturnNumber}' is collected by a staff member: the pickup must be PICKED_UP before receiving.");
+        }
+
         Status = SalesReturnStatus.Received;
         ReceivedBy = receivedBy;
         ReceivedAt = receivedAt;
@@ -391,6 +515,22 @@ public sealed class SalesReturn : SoftDeletableEntity
     private IEnumerable<SalesReturnItem> ActiveItems => _items.Where(i => !i.IsDeleted);
 
     private IEnumerable<Refund> ActiveRefunds => _refunds.Where(r => !r.IsDeleted);
+
+    private IEnumerable<SalesReturnPickup> ActivePickups => _pickups.Where(p => !p.IsDeleted);
+
+    private SalesReturnPickup GetPickup(Guid pickupId) =>
+        ActivePickups.SingleOrDefault(p => p.Id == pickupId)
+        ?? throw new DomainException($"Pickup '{pickupId}' was not found on sales return '{ReturnNumber}'.");
+
+    private void EnsureNoPickedUpGoods()
+    {
+        if (CollectionMethod == StaffPickup && Status == SalesReturnStatus.Approved
+            && ActivePickups.Any(p => p.Status == ReturnPickupStatus.PickedUp))
+        {
+            throw new DomainException(
+                $"A staff member holds the goods of sales return '{ReturnNumber}': receive them at the store first.");
+        }
+    }
 
     private SalesReturnItem GetItem(Guid itemId) =>
         ActiveItems.SingleOrDefault(i => i.Id == itemId)

@@ -50,7 +50,8 @@ public class InitialCreateMigrationTests
                 "20261127090827_DeliveryLocationTracking",
                 "20261130144925_SimulatedSmsMessages",
                 "20261201090000_ExchangeStaffDefaults",
-                "20261201104847_ReturnCollection"
+                "20261201104847_ReturnCollection",
+                "20261201135311_ReturnPickupAttempts"
             ],
             context.Database.GetMigrations());
     }

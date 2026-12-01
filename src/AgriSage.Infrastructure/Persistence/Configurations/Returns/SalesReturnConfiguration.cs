@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace AgriSage.Infrastructure.Persistence.Configurations.Returns;
 
-// Table 52: sales_returns. Aggregate root for sales_return_items and refunds.
+// Table 52: sales_returns. Aggregate root for sales_return_items, refunds and sales_return_pickups.
 internal sealed class SalesReturnConfiguration : EntityConfiguration<SalesReturn>
 {
     protected override string TableName => "sales_returns";
@@ -53,6 +53,8 @@ internal sealed class SalesReturnConfiguration : EntityConfiguration<SalesReturn
         builder.HasUserReference(salesReturn => salesReturn.CancelledBy);
         builder.HasMany(salesReturn => salesReturn.Items).WithOne().HasForeignKey(item => item.SalesReturnId);
         builder.HasMany(salesReturn => salesReturn.Refunds).WithOne().HasForeignKey(refund => refund.SalesReturnId);
+        builder.HasMany(salesReturn => salesReturn.Pickups).WithOne().HasForeignKey(pickup => pickup.SalesReturnId);
+        builder.Ignore(salesReturn => salesReturn.OpenPickup);
 
         builder.HasIndex(salesReturn => new { salesReturn.StoreId, salesReturn.ReturnNumber }).IsUnique();
         builder.HasIndex(salesReturn => new { salesReturn.OrderId, salesReturn.RequestedAt }).IsDescending(false, true);

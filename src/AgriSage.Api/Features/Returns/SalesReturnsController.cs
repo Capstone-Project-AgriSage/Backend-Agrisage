@@ -19,6 +19,14 @@ public sealed class SalesReturnsController(ISalesReturnService service) : Contro
     [Authorize(Roles = ApiRoles.Manage)]
     public async Task<ActionResult<SalesReturnResponse>> AssignPickup(Guid id, AssignReturnPickupRequest request, CancellationToken token) =>
         await service.AssignPickupAsync(id, request, token);
+    [HttpPost("{id:guid}/cancel-pickup")]
+    [Authorize(Roles = ApiRoles.Manage)]
+    public async Task<ActionResult<SalesReturnResponse>> CancelPickup(Guid id, ReturnReasonRequest request, CancellationToken token) =>
+        await service.CancelPickupAsync(id, request, token);
+    // Operate: the counter staff who receive the goods may switch to the Farmer bringing them (FLOW_4 §6).
+    [HttpPost("{id:guid}/collection-method")]
+    public async Task<ActionResult<SalesReturnResponse>> ChangeCollectionMethod(Guid id, CollectionMethodRequest request,
+        CancellationToken token) => await service.ChangeCollectionMethodAsync(id, request, token);
     [HttpGet("/api/orders/{id:guid}/returnable")]
     public async Task<ActionResult<ReturnableResponse>> Returnable(Guid id, CancellationToken token) => await service.ReturnableAsync(id, token);
     [HttpPost]

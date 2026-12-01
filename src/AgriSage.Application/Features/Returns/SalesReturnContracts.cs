@@ -8,10 +8,19 @@ public sealed record ReturnItemRequest(Guid OrderItemId, long ReturnedBaseQuanti
 public sealed record CreateReturnRequest(Guid OrderId, IReadOnlyList<ReturnItemRequest> Items,
     string? ReasonSummary = null, string? Note = null, string CollectionMethod = "STORE_DROP_OFF",
     Guid? PickupAddressId = null, DeliveryAddressRequest? PickupAddress = null);
-public sealed record AssignReturnPickupRequest(Guid StoreMemberId);
+// scheduledAt / note (FLOW_4 §6 pickup attempts): the appointment the Farmer and the staff member see.
+public sealed record AssignReturnPickupRequest(Guid StoreMemberId, DateTimeOffset? ScheduledAt = null, string? Note = null);
+// Staff change how the goods reach the store; STAFF_PICKUP needs exactly one of pickupAddressId (the Farmer's own) or
+// pickupAddress.
+public sealed record CollectionMethodRequest(string CollectionMethod, Guid? PickupAddressId = null,
+    DeliveryAddressRequest? PickupAddress = null);
+// One attempt to collect the goods, newest first in ReturnCollectionResponse.Pickups.
+public sealed record ReturnPickupAttemptResponse(Guid Id, string Status, ReturnPickupStaff AssignedTo,
+    DateTimeOffset? ScheduledAt, string? Note, DateTimeOffset? PickedUpAt, string? ProofImageUrl, DateTimeOffset? FailedAt,
+    string? FailureReason, DateTimeOffset? CancelledAt, string? CancelReason, DateTimeOffset CreatedAt);
 public sealed record ReturnPickupStaff(Guid StoreMemberId, string FullName, string? PhoneNumber);
 public sealed record ReturnCollectionResponse(string Method, DeliveryAddressRequest? Address,
-    ReturnPickupStaff? AssignedTo, DateTimeOffset? AssignedAt);
+    ReturnPickupStaff? AssignedTo, DateTimeOffset? AssignedAt, IReadOnlyList<ReturnPickupAttemptResponse>? Pickups = null);
 public sealed record ReturnReasonRequest(string Reason);
 public sealed record ReturnInspectionRequest(string ConditionStatus, string? InspectionNote = null);
 public sealed record SalesReturnListRequest : PaginationRequest
@@ -22,6 +31,8 @@ public sealed record SalesReturnListRequest : PaginationRequest
     public DateOnly? FromDate { get; init; }
     public DateOnly? ToDate { get; init; }
     public string? Search { get; init; }
+    // ASSIGNED, PICKED_UP, FAILED or CANCELLED: the latest pickup attempt's status.
+    public string? PickupStatus { get; init; }
 }
 
 public sealed record ReturnableSource(Guid? DeliveryItemId, Guid? DeliveryItemLotAllocationId,
@@ -34,7 +45,8 @@ public sealed record ReturnableOrderItem(Guid OrderItemId, string Sku, string Pr
 public sealed record ReturnableResponse(Guid OrderId, string OrderNumber, string FulfillmentType, IReadOnlyList<ReturnableOrderItem> Items,
     string? ExchangeBlockedReason = null);
 public sealed record SalesReturnListItem(Guid Id, string ReturnNumber, Guid OrderId, string OrderNumber,
-    Guid? FarmerProfileId, string CustomerName, string Status, decimal TotalReturnAmount, decimal TotalRefundAmount, DateTimeOffset RequestedAt);
+    Guid? FarmerProfileId, string CustomerName, string Status, decimal TotalReturnAmount, decimal TotalRefundAmount, DateTimeOffset RequestedAt,
+    string CollectionMethod = "STORE_DROP_OFF", string? PickupStatus = null);
 public sealed record SalesReturnItemResponse(Guid Id, Guid OrderItemId, Guid? DeliveryItemId,
     Guid? DeliveryItemLotAllocationId, Guid? OriginalStockMovementItemId, Guid InventoryLotId,
     long ReturnedBaseQuantity, decimal SellingUnitPriceSnapshot, long ConversionToBaseSnapshot,
@@ -54,6 +66,8 @@ public interface ISalesReturnService
 {
     Task<IReadOnlyList<ReturnPickupStaff>> PickupStaffAsync(CancellationToken token);
     Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token);
+    Task<SalesReturnResponse> CancelPickupAsync(Guid id, ReturnReasonRequest request, CancellationToken token);
+    Task<SalesReturnResponse> ChangeCollectionMethodAsync(Guid id, CollectionMethodRequest request, CancellationToken token);
     Task<ReturnableResponse> ReturnableAsync(Guid orderId, CancellationToken token);
     Task<SalesReturnResponse> CreateAsync(CreateReturnRequest request, CancellationToken token);
     Task<PagedResult<SalesReturnListItem>> ListAsync(SalesReturnListRequest request, CancellationToken token);

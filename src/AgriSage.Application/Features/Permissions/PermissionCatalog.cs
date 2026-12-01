@@ -200,6 +200,9 @@ public static class PermissionCatalog
         new(new Guid("97e562fa-b389-f9d6-8484-ebd57f1b13d2"), "RETURNS.RECEIVE", "RETURNS", "Receive", true, ["ADMIN", "SALES_STAFF", "STORE_OWNER"]),
         new(new Guid("4b06584f-e70d-7601-51bc-8c1cdd69439c"), "RETURNS.REJECT", "RETURNS", "Từ chối", true, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("2ff49d89-8d7c-0867-e390-6750d62f190a"), "RETURNS.UPDATE", "RETURNS", "Sửa", true, ["ADMIN", "SALES_STAFF", "STORE_OWNER"]),
+        // FLOW_4 §6 pickup attempts (2026-12-01): the staff member's side; the store assigns with RETURNS.APPROVE.
+        new(new Guid("1dca42f1-84e5-4b64-94cb-b6d03b81f007"), "RETURN_PICKUPS.COMPLETE", "RETURN_PICKUPS", "Hoàn tất", true, ["ADMIN", "DELIVERY_STAFF", "SALES_STAFF", "STORE_OWNER"]),
+        new(new Guid("adb13963-4188-44b8-a97d-42ec4e2a4d4e"), "RETURN_PICKUPS.READ", "RETURN_PICKUPS", "Xem", true, ["ADMIN", "DELIVERY_STAFF", "SALES_STAFF", "STORE_OWNER"]),
         new(new Guid("d56e2801-c3d2-927c-efd3-57964b4442f7"), "STAFF.CREATE", "STAFF", "Tạo", false, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("553cb2f4-0851-80f0-af10-5facaa2f15c6"), "STAFF.DELETE", "STAFF", "Xóa", false, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("f8a41e80-e567-b68f-ec8e-4909e007252d"), "STAFF.LOCK", "STAFF", "Lock", false, ["ADMIN", "STORE_OWNER"]),

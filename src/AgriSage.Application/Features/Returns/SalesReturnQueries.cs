@@ -47,6 +47,9 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
         if (request.FarmerProfileId is { } farmer) query = query.Where(x => x.Return.FarmerProfileId == farmer);
         if (request.OrderId is { } order) query = query.Where(x => x.Return.OrderId == order);
         if (EnumText.TryParse<SalesReturnStatus>(request.Status, out var status)) query = query.Where(x => x.Return.Status == status);
+        if (EnumText.TryParse<ReturnPickupStatus>(request.PickupStatus, out var pickupStatus))
+            query = query.Where(x => context.SalesReturnPickups.Where(p => p.SalesReturnId == x.Return.Id)
+                .OrderByDescending(p => p.CreatedAt).ThenBy(p => p.Id).Select(p => (ReturnPickupStatus?)p.Status).FirstOrDefault() == pickupStatus);
         if (request.FromDate is { } from) { var start = BusinessCalendar.StartOfDay(from); query = query.Where(x => x.Return.RequestedAt >= start); }
         if (request.ToDate is { } to) { var end = BusinessCalendar.StartOfDay(to.AddDays(1)); query = query.Where(x => x.Return.RequestedAt < end); }
         if (!string.IsNullOrWhiteSpace(request.Search))
@@ -68,10 +71,15 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
                 x.Return.Status,
                 x.Return.TotalReturnAmount,
                 x.Return.TotalRefundAmount,
-                x.Return.RequestedAt
+                x.Return.RequestedAt,
+                x.Return.CollectionMethod,
+                // The latest attempt says where the pickup stands (FLOW_4 §6 pickup attempts).
+                PickupStatus = context.SalesReturnPickups.Where(p => p.SalesReturnId == x.Return.Id)
+                    .OrderByDescending(p => p.CreatedAt).ThenBy(p => p.Id).Select(p => (ReturnPickupStatus?)p.Status).FirstOrDefault()
             }).ToListAsync(token);
         return new(rows.Select(x => new SalesReturnListItem(x.Id, x.ReturnNumber, x.OrderId, x.OrderNumber, x.FarmerProfileId,
-            x.CustomerNameSnapshot, EnumText.Format(x.Status), x.TotalReturnAmount, x.TotalRefundAmount, x.RequestedAt)).ToList(), request.Page, request.PageSize, total);
+            x.CustomerNameSnapshot, EnumText.Format(x.Status), x.TotalReturnAmount, x.TotalRefundAmount, x.RequestedAt,
+            x.CollectionMethod, x.PickupStatus is { } s ? EnumText.Format(s) : null)).ToList(), request.Page, request.PageSize, total);
     }
 
     public async Task<SalesReturnResponse> GetAsync(Guid id, Guid? farmerId, CancellationToken token)
@@ -108,10 +116,21 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
             ? await context.StoreMembers.IgnoreQueryFilters().AsNoTracking().Where(m => m.Id == member && m.StoreId == storeId)
                 .Select(m => new ReturnPickupStaff(m.Id, m.User.FullName, m.User.PhoneNumber)).SingleOrDefaultAsync(token)
             : null;
+        // Every attempt to collect the goods, newest first (FLOW_4 §6 pickup attempts).
+        var attempts = await (from p in context.SalesReturnPickups.AsNoTracking()
+                              join m in context.StoreMembers.IgnoreQueryFilters().AsNoTracking() on p.AssignedToMemberId equals m.Id
+                              where p.SalesReturnId == id
+                              orderby p.CreatedAt descending, p.Id
+                              select new { Pickup = p, m.User.FullName, m.User.PhoneNumber }).ToListAsync(token);
+        var pickups = attempts.Select(a => new ReturnPickupAttemptResponse(a.Pickup.Id, EnumText.Format(a.Pickup.Status),
+            new ReturnPickupStaff(a.Pickup.AssignedToMemberId, a.FullName, a.PhoneNumber), a.Pickup.ScheduledAt, a.Pickup.Note,
+            a.Pickup.PickedUpAt, a.Pickup.ProofImageUrl, a.Pickup.FailedAt, a.Pickup.FailureReason, a.Pickup.CancelledAt,
+            a.Pickup.CancelReason, a.Pickup.CreatedAt)).ToList();
         var collection = new ReturnCollectionResponse(header.CollectionMethod,
             header.CollectionMethod == "STAFF_PICKUP" ? new DeliveryAddressRequest(header.PickupRecipientName!,
                 header.PickupRecipientPhone!, header.PickupAddressLine!, header.PickupProvince!, header.PickupWard,
-                header.PickupDistrict, header.PickupLatitude, header.PickupLongitude) : null, assigned, header.PickupAssignedAt);
+                header.PickupDistrict, header.PickupLatitude, header.PickupLongitude) : null, assigned, header.PickupAssignedAt,
+            pickups);
         return new(header.Id, header.StoreId, header.ReturnNumber, header.OrderId, order.OrderNumber, header.FarmerProfileId,
             order.CustomerNameSnapshot, EnumText.Format(header.Status), header.RequestedBy, header.RequestedAt, header.ApprovedBy,
             header.ApprovedAt, header.ReceivedBy, header.ReceivedAt, header.InspectedBy, header.InspectedAt, header.CompletedAt,

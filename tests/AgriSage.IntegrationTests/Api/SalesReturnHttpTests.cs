@@ -124,6 +124,8 @@ public class SalesReturnHttpTests(StaffHttpTests.StaffApiFactory factory) : ICla
         public Guid? LastOrderId { get; private set; }
         public Task<IReadOnlyList<ReturnPickupStaff>> PickupStaffAsync(CancellationToken token) => Task.FromResult<IReadOnlyList<ReturnPickupStaff>>([]);
         public Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token) => Response();
+        public Task<SalesReturnResponse> CancelPickupAsync(Guid id, ReturnReasonRequest request, CancellationToken token) => Response();
+        public Task<SalesReturnResponse> ChangeCollectionMethodAsync(Guid id, CollectionMethodRequest request, CancellationToken token) => Response();
         private static Task<SalesReturnResponse> Response() => Task.FromResult(new SalesReturnResponse(Id, Id, "RT-test", Id, "OD-test", Id,
             "Test", "REQUESTED", Id, DateTimeOffset.UtcNow, null, null, null, null, null, null, null, null, null, null, null, null, 0, 0, 0, [], []));
         public Task<ReturnableResponse> ReturnableAsync(Guid id, CancellationToken token) => Task.FromResult(new ReturnableResponse(id, "OD-test", "PICKUP", []));

@@ -169,6 +169,8 @@ public interface IAgriSageDbContext
 
     DbSet<SalesReturnItem> SalesReturnItems { get; }
 
+    DbSet<SalesReturnPickup> SalesReturnPickups { get; }
+
     DbSet<Refund> Refunds { get; }
 
     DbSet<SalesExchange> SalesExchanges { get; }

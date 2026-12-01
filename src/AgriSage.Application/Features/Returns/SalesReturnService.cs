@@ -36,18 +36,81 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
             .Select(m => new ReturnPickupStaff(m.Id, m.User.FullName, m.User.PhoneNumber)).ToListAsync(token);
     }
 
-    public Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token) =>
-        MutateAsync(id, null, true, async (r, _, actor) =>
+    // Each call is one pickup attempt (FLOW_4 §6 pickup attempts): another staff member cancels the ASSIGNED attempt,
+    // the same one only changes the appointment and note.
+    public Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token)
+    {
+        EnsureAppointment(request.ScheduledAt);
+        return MutateAsync(id, null, true, async (r, _, actor) =>
         {
             var eligible = await context.StoreMembers.AsNoTracking().AnyAsync(m => m.Id == request.StoreMemberId
                 && m.StoreId == r.StoreId && m.Status == StoreMemberStatus.Active && m.User.Status == UserStatus.Active
                 && m.User.Role.Code == RoleCode.DeliveryStaff, token);
             if (!eligible) throw new BusinessRuleException("Pickup assignee must be active delivery staff of this store.");
-            var previous = r.PickupAssignedStoreMemberId;
-            r.AssignPickup(request.StoreMemberId, actor, clock.UtcNow);
-            audit.Record("RETURN_PICKUP_ASSIGNED", "SALES_RETURN", r.Id, r.StoreId,
-                new { storeMemberId = previous }, new { storeMemberId = request.StoreMemberId });
+            var (current, cancelled) = r.AssignPickup(request.StoreMemberId, actor, clock.UtcNow, request.ScheduledAt,
+                Texts.Clean(request.Note), ReassignReason);
+            if (cancelled is not null) RecordPickupCancelled(r, cancelled);
+            RecordPickupAssigned(r, current);
         }, token);
+    }
+
+    public Task<SalesReturnResponse> CancelPickupAsync(Guid id, ReturnReasonRequest request, CancellationToken token) =>
+        MutateAsync(id, null, true, (r, _, actor) =>
+        {
+            RecordPickupCancelled(r, r.CancelPickup(actor, clock.UtcNow, request.Reason.Trim()));
+            return Task.CompletedTask;
+        }, token);
+
+    // Staff change how the goods reach the store while REQUESTED or APPROVED (e.g. the Farmer brings them after all).
+    public Task<SalesReturnResponse> ChangeCollectionMethodAsync(Guid id, CollectionMethodRequest request, CancellationToken token) =>
+        MutateAsync(id, null, false, async (r, _, actor) =>
+        {
+            var before = r.CollectionMethod;
+            if (request.CollectionMethod.Trim().ToUpperInvariant() == SalesReturn.StaffPickup)
+            {
+                var customerUser = await context.FarmerProfiles.AsNoTracking().Where(f => f.Id == r.FarmerProfileId)
+                    .Select(f => (Guid?)f.UserId).SingleOrDefaultAsync(token);
+                var (address, _) = await DeliveryAddressResolver.ResolveDeliveryAddressAsync(context, customerUser,
+                    request.PickupAddressId, request.PickupAddress, token);
+                r.ChangeToStaffPickup(address);
+            }
+            else if (r.ChangeToDropOff(actor, clock.UtcNow, DropOffReason) is { } cancelled)
+            {
+                RecordPickupCancelled(r, cancelled);
+            }
+
+            audit.Record("RETURN_COLLECTION_METHOD_CHANGED", "SALES_RETURN", r.Id, r.StoreId,
+                new { collectionMethod = before }, new { collectionMethod = r.CollectionMethod });
+        }, token);
+
+    // Cancel reasons the store's screens show (Vietnamese, as the users read them).
+    internal const string DropOffReason = "Khách tự mang hàng đến cửa hàng.";
+    internal const string ReassignReason = "Đổi nhân viên đi lấy hàng.";
+    // An appointment is for later; a few minutes of clock drift between browser and server are tolerated (as deliveries).
+    private static readonly TimeSpan ScheduleClockTolerance = TimeSpan.FromMinutes(5);
+
+    // The staff member is told (RETURN_PICKUP_ASSIGNED, from the member snapshot) and so is the Farmer
+    // (RETURN_PICKUP_SCHEDULED).
+    private void RecordPickupAssigned(SalesReturn r, SalesReturnPickup pickup)
+    {
+        audit.Record("RETURN_PICKUP_ASSIGNED", "SALES_RETURN", r.Id, r.StoreId,
+            newValues: new { pickupId = pickup.Id, assignedToMemberId = pickup.AssignedToMemberId, scheduledAt = pickup.ScheduledAt });
+        audit.Record("RETURN_PICKUP_SCHEDULED", "SALES_RETURN", r.Id, r.StoreId,
+            newValues: new { pickupId = pickup.Id, scheduledAt = pickup.ScheduledAt });
+    }
+
+    private void RecordPickupCancelled(SalesReturn r, SalesReturnPickup pickup) =>
+        audit.Record("RETURN_PICKUP_CANCELLED", "SALES_RETURN", r.Id, r.StoreId,
+            newValues: new { pickupId = pickup.Id, assignedToMemberId = pickup.AssignedToMemberId }, reason: pickup.CancelReason);
+
+    private void EnsureAppointment(DateTimeOffset? scheduledAt)
+    {
+        if (scheduledAt is { } at && at < clock.UtcNow - ScheduleClockTolerance)
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["scheduledAt"] = ["The pickup appointment cannot be in the past."],
+            });
+    }
 
     internal async Task<SalesReturnResponse> CreateForAsync(CreateReturnRequest request, Guid? farmerId, CancellationToken token)
     {
@@ -117,8 +180,9 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         {
             if (farmerId is not null && r.Status != SalesReturnStatus.Requested)
                 throw new BusinessRuleException("A customer can cancel only a REQUESTED return.");
-            r.Cancel(actor, clock.UtcNow, request.Reason.Trim());
+            var calledOff = r.Cancel(actor, clock.UtcNow, request.Reason.Trim());
             audit.Record("RETURN_CANCELLED", "SALES_RETURN", r.Id, r.StoreId, reason: request.Reason.Trim());
+            if (calledOff is not null) RecordPickupCancelled(r, calledOff);
             return Task.CompletedTask;
         }, token);
     public Task<SalesReturnResponse> ReceiveAsync(Guid id, CancellationToken token) => MutateAsync(id, null, false, (r, _, actor) =>
@@ -224,7 +288,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         Func<SalesReturn, Order, Guid, Task> change, CancellationToken token,
         [System.Runtime.CompilerServices.CallerMemberName] string operation = "")
     {
-        var permission = operation switch { "AssignPickupAsync" => "RETURNS.APPROVE", "ApproveAsync" => "RETURNS.APPROVE", "RejectAsync" => "RETURNS.REJECT", "CompleteInspectionAsync" => "RETURNS.COMPLETE_INSPECTION", _ => null };
+        var permission = operation switch { "AssignPickupAsync" or "CancelPickupAsync" => "RETURNS.APPROVE", "ApproveAsync" => "RETURNS.APPROVE", "RejectAsync" => "RETURNS.REJECT", "CompleteInspectionAsync" => "RETURNS.COMPLETE_INSPECTION", _ => null };
         var actor = await ActorAsync(farmerId, manage, permission, token);
         var storeId = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
@@ -233,7 +297,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
             ?? throw new NotFoundException("Sales return", id);
         await locks.LockOrderAsync(orderId, token);
         await locks.LockSalesReturnAsync(id, token);
-        var r = await context.SalesReturns.Include(r => r.Items).Include(r => r.Refunds)
+        var r = await context.SalesReturns.Include(r => r.Items).Include(r => r.Refunds).Include(r => r.Pickups)
             .SingleOrDefaultAsync(r => r.Id == id && r.StoreId == storeId && (farmerId == null || r.FarmerProfileId == farmerId), token)
             ?? throw new NotFoundException("Sales return", id);
         if (await context.SalesExchanges.AnyAsync(e => e.SalesReturnId == id, token))

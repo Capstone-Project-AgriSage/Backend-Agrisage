@@ -167,6 +167,7 @@ public static class DependencyInjection
         services.AddScoped<SalesReturnService>();
         services.AddScoped<ISalesReturnService>(sp => sp.GetRequiredService<SalesReturnService>());
         services.AddScoped<IMySalesReturnService, MySalesReturnService>();
+        services.AddScoped<IReturnPickupService, ReturnPickupService>();
         services.AddScoped<IRefundService, RefundService>();
 
         services.AddScoped<DiagnosisResultBuilder>();

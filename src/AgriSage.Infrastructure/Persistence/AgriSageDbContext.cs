@@ -167,6 +167,8 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
 
     public DbSet<SalesReturnItem> SalesReturnItems => Set<SalesReturnItem>();
 
+    public DbSet<SalesReturnPickup> SalesReturnPickups => Set<SalesReturnPickup>();
+
     public DbSet<Refund> Refunds => Set<Refund>();
 
     public DbSet<SalesExchange> SalesExchanges => Set<SalesExchange>();
