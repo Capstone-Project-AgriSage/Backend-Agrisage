@@ -6730,10 +6730,10 @@ sales_return_pickups (new; one row per time a driver is sent; soft delete, no ve
   picked_up_at timestamptz NULL
   proof_image_url varchar(1000) NULL     a delivery-proof photo of the collected goods (required to pick up)
   failed_at timestamptz NULL
-  failure_reason varchar(500) NULL
+  failure_reason varchar(1000) NULL
   cancelled_at timestamptz NULL
   cancelled_by uuid NULL FK users RESTRICT
-  cancel_reason varchar(500) NULL
+  cancel_reason varchar(1000) NULL
   created_by uuid NOT NULL FK users RESTRICT
   created_at, updated_at, deleted_at, deleted_by
 
