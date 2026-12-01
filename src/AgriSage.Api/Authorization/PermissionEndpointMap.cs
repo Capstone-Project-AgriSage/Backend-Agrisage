@@ -98,6 +98,8 @@ public static class PermissionEndpointMap
         ["Refunds.FailOrder"] = "REFUNDS.FAIL_ORDER",
         ["Refunds.CancelOrder"] = "REFUNDS.CANCEL_ORDER",
         ["SalesReturns.Returnable"] = "RETURNS.READ",
+        ["SalesReturns.PickupStaff"] = "RETURNS.APPROVE",
+        ["SalesReturns.AssignPickup"] = "RETURNS.APPROVE",
         ["SalesReturns.Create"] = "RETURNS.CREATE",
         ["SalesReturns.List"] = "RETURNS.READ",
         ["SalesReturns.Get"] = "RETURNS.READ",

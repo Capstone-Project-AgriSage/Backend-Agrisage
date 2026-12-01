@@ -4,6 +4,25 @@ namespace AgriSage.UnitTests.Application.Returns;
 
 public class SalesReturnValidationTests
 {
+    [Fact]
+    public void Pickup_requires_one_valid_address_and_drop_off_preserves_old_clients()
+    {
+        var validator = new CreateReturnRequestValidator();
+        var request = new CreateReturnRequest(Guid.NewGuid(), [Line]);
+        Assert.True(validator.Validate(request).IsValid);
+        Assert.False(validator.Validate(request with { CollectionMethod = "STAFF_PICKUP" }).IsValid);
+        var pickup = request with { CollectionMethod = "STAFF_PICKUP", PickupAddressId = Guid.NewGuid() };
+        Assert.True(validator.Validate(pickup).IsValid);
+        Assert.True(validator.Validate(pickup with { CollectionMethod = " staff_pickup " }).IsValid);
+        Assert.False(validator.Validate(request with { CollectionMethod = " staff_pickup " }).IsValid);
+        var address = new AgriSage.Application.Features.Orders.DeliveryAddressRequest("Farmer", "0900000000", "Farm", "Province");
+        Assert.False(validator.Validate(pickup with { PickupAddress = address }).IsValid);
+        Assert.True(validator.Validate(pickup with { PickupAddressId = null, PickupAddress = address }).IsValid);
+        Assert.False(validator.Validate(pickup with { PickupAddressId = null, PickupAddress = address with { RecipientPhone = "123" } }).IsValid);
+        Assert.False(validator.Validate(request with { PickupAddress = address }).IsValid);
+        Assert.False(validator.Validate(request with { CollectionMethod = "UNKNOWN" }).IsValid);
+        Assert.False(new AssignReturnPickupRequestValidator().Validate(new AssignReturnPickupRequest(Guid.Empty)).IsValid);
+    }
     private static ReturnItemRequest Line => new(Guid.NewGuid(), 1, "OTHER", OriginalStockMovementItemId: Guid.NewGuid());
     [Fact]
     public void Sources_require_exactly_one_nonempty_id_and_positive_base_quantity()

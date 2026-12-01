@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
+using AgriSage.Application.Features.Orders;
 using AgriSage.Domain.Features.Orders.Entities;
 using AgriSage.Domain.Features.Returns.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -103,6 +104,14 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
                 i.DebtAdjustmentTransactionId
             }).ToListAsync(token);
         var refunds = await context.Refunds.AsNoTracking().Where(r => r.SalesReturnId == id).OrderBy(r => r.RequestedAt).ThenBy(r => r.Id).ToListAsync(token);
+        var assigned = header.PickupAssignedStoreMemberId is { } member
+            ? await context.StoreMembers.IgnoreQueryFilters().AsNoTracking().Where(m => m.Id == member && m.StoreId == storeId)
+                .Select(m => new ReturnPickupStaff(m.Id, m.User.FullName, m.User.PhoneNumber)).SingleOrDefaultAsync(token)
+            : null;
+        var collection = new ReturnCollectionResponse(header.CollectionMethod,
+            header.CollectionMethod == "STAFF_PICKUP" ? new DeliveryAddressRequest(header.PickupRecipientName!,
+                header.PickupRecipientPhone!, header.PickupAddressLine!, header.PickupProvince!, header.PickupWard,
+                header.PickupDistrict, header.PickupLatitude, header.PickupLongitude) : null, assigned, header.PickupAssignedAt);
         return new(header.Id, header.StoreId, header.ReturnNumber, header.OrderId, order.OrderNumber, header.FarmerProfileId,
             order.CustomerNameSnapshot, EnumText.Format(header.Status), header.RequestedBy, header.RequestedAt, header.ApprovedBy,
             header.ApprovedAt, header.ReceivedBy, header.ReceivedAt, header.InspectedBy, header.InspectedAt, header.CompletedAt,
@@ -112,6 +121,6 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
                 i.OriginalStockMovementItemId, i.InventoryLotId, i.ReturnedBaseQuantity, i.SellingUnitPriceSnapshot,
                 i.ConversionToBaseSnapshot, i.ReturnValue, i.OriginalCogsUnitCost, i.ReturnInventoryCostValue, i.ReasonCode,
                 EnumText.Format(i.ConditionStatus), EnumText.Format(i.InventoryDisposition), i.InspectionNote,
-                i.ReturnStockMovementId, i.DebtAdjustmentTransactionId)).ToList(), refunds.Select(RefundResponse.From).ToList());
+                i.ReturnStockMovementId, i.DebtAdjustmentTransactionId)).ToList(), refunds.Select(RefundResponse.From).ToList(), collection);
     }
 }

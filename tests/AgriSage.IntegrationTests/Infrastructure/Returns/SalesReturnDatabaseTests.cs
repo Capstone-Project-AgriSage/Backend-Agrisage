@@ -69,7 +69,7 @@ public class SalesReturnDatabaseTests
             return await Get(id);
         }
     }
-    private static async Task<Env> Prepare(RealDb.Session session, bool delivery = false, bool fulfilled = true, decimal price = 1000m, long packages = 10, bool splitPickup = false)
+    private static async Task<Env> Prepare(RealDb.Session session, bool delivery = false, bool fulfilled = true, decimal price = 1000m, long packages = 10, bool splitPickup = false, Env? customer = null)
     {
         await using var db = session.NewContext(); var tag = Guid.NewGuid().ToString("N")[..10]; var now = DateTimeOffset.UtcNow;
         async Task<User> Actor(RoleCode code)
@@ -78,7 +78,10 @@ public class SalesReturnDatabaseTests
             if (role is null) { role = new Role(code, code.ToString()); db.Roles.Add(role); }
             var user = new User(role.Id, "Return tester", "hash", $"{tag}-{code}@example.test", null); db.Users.Add(user); return user;
         }
-        var staff = await Actor(RoleCode.StoreOwner); var user = await Actor(RoleCode.Farmer); var farmer = new FarmerProfile(user.Id); db.FarmerProfiles.Add(farmer);
+        var staff = await Actor(RoleCode.StoreOwner);
+        var user = customer is null ? await Actor(RoleCode.Farmer) : await db.Users.SingleAsync(u => u.Id == customer.FarmerUser, Token);
+        var farmer = customer is null ? new FarmerProfile(user.Id) : await db.FarmerProfiles.SingleAsync(f => f.Id == customer.Farmer, Token);
+        if (customer is null) db.FarmerProfiles.Add(farmer);
         var store = await db.Stores.SingleOrDefaultAsync(s => s.Status == StoreStatus.Active, Token);
         if (store is null) { store = new Store($"S-{tag}", "Test", "Address", "Province"); db.Stores.Add(store); }
         var category = new Category($"C-{tag}", "Test"); var unit = new Unit($"U-{tag}", "Test"); var product = new Product(category.Id, $"P-{tag}", "Test return product");
@@ -116,6 +119,58 @@ public class SalesReturnDatabaseTests
         db.AddRange(category, unit, product, sp, lot, order); await db.SaveChangesAsync(Token);
         return new(session, staff.Id, user.Id, farmer.Id, order.Id, item.Id, lot.Id, saleItem?.Id ?? Guid.NewGuid(), sale.Id, allocationId, tag);
     }
+    [RealDbFact]
+    public async Task Farmer_order_filter_intersects_ownership_before_pagination()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var first = await Prepare(session); var second = await Prepare(session, customer: first); var other = await Prepare(session);
+        var a = await first.Create(first.Line(1)); var b = await second.Create(second.Line(1)); var c = await other.Create(other.Line(1));
+        var page = await first.My(s => s.ListAsync(new() { PageSize = 1 }, Token, second.Order));
+        Assert.Equal(1, page.TotalCount); Assert.Equal(b.Id, Assert.Single(page.Items).Id);
+        Assert.DoesNotContain(page.Items, r => r.Id == a.Id || r.Id == c.Id);
+        var foreign = await first.My(s => s.ListAsync(new(), Token, other.Order));
+        Assert.Empty(foreign.Items); Assert.Equal(0, foreign.TotalCount);
+    }
+
+    [RealDbFact]
+    public async Task Pickup_address_is_owned_and_snapshotted_and_assignment_requires_active_delivery_staff()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session); var other = await Prepare(session);
+        Guid addressId, driverId;
+        await using (var db = session.NewContext())
+        {
+            var address = new UserAddress(env.FarmerUser, "Farmer", "0900000000", "Original farm", "Province", AddressType.Farm);
+            var role = await db.Roles.SingleOrDefaultAsync(r => r.Code == RoleCode.DeliveryStaff, Token);
+            if (role is null) { role = new(RoleCode.DeliveryStaff, "Driver"); db.Roles.Add(role); }
+            var driver = new User(role.Id, "Pickup Driver", "hash", $"{env.Tag}-driver@example.test", "0909000111");
+            var store = await db.Orders.Where(o => o.Id == env.Order).Select(o => o.StoreId).SingleAsync(Token);
+            var member = new StoreMember(store, driver.Id);
+            db.AddRange(address, driver, member); await db.SaveChangesAsync(Token);
+            addressId = address.Id; driverId = member.Id;
+        }
+        var request = new CreateReturnRequest(env.Order, [env.Line(1)], CollectionMethod: "STAFF_PICKUP", PickupAddressId: addressId);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => other.My(s => s.CreateAsync(request with { OrderId = other.Order, Items = [other.Line(1)] }, Token)));
+        var r = await env.My(s => s.CreateAsync(request, Token));
+        Assert.Equal("Original farm", r.Collection!.Address!.AddressLine); Assert.Null(r.Collection.AssignedTo);
+        await using (var db = session.NewContext())
+        {
+            var address = await db.UserAddresses.SingleAsync(a => a.Id == addressId, Token);
+            address.Update("Farmer", "0900000000", "Moved farm", "Province", AddressType.Farm, null, null, null, null);
+            await db.SaveChangesAsync(Token);
+        }
+        Assert.Equal("Original farm", (await env.Get(r.Id)).Collection!.Address!.AddressLine);
+        await Assert.ThrowsAsync<DomainException>(() => env.Run(s => s.AssignPickupAsync(r.Id, new(driverId), Token)));
+        await env.Run(s => s.ApproveAsync(r.Id, Token));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Run(s => s.AssignPickupAsync(r.Id, new(Guid.NewGuid()), Token)));
+        var assigned = await env.Run(s => s.AssignPickupAsync(r.Id, new(driverId), Token));
+        Assert.Equal("Pickup Driver", assigned.Collection!.AssignedTo!.FullName);
+        Assert.Equal("0909000111", (await env.My(s => s.GetAsync(r.Id, Token))).Collection!.AssignedTo!.PhoneNumber);
+        await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.GetAsync(r.Id, Token)));
+        await env.Run(s => s.CancelAsync(r.Id, new("Changed plans"), Token));
+        await Assert.ThrowsAsync<DomainException>(() => env.Run(s => s.AssignPickupAsync(r.Id, new(driverId), Token)));
+    }
+
     [RealDbFact]
     public async Task Split_pickup_cannot_return_more_than_one_source_even_when_order_item_has_capacity()
     {

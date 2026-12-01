@@ -22,6 +22,39 @@ public class SalesReturnTests
     private SalesReturn CreateReturn() => new(_order, "SR-0001", StaffId, Now);
 
     [Fact]
+    public void Pickup_snapshots_contact_and_requires_approval_before_assignment()
+    {
+        var r = CreateReturn();
+        AddLine(r, 1);
+        Assert.Equal("STORE_DROP_OFF", r.CollectionMethod);
+        var address = new AgriSage.Domain.Features.Orders.DeliveryAddress("Farmer", "0900000000", "Farm", "Province");
+        r.RequestStaffPickup(address);
+        Assert.Equal("STAFF_PICKUP", r.CollectionMethod);
+        Assert.Equal("Farm", r.PickupAddressLine);
+        Assert.Throws<DomainException>(() => r.RequestStaffPickup(address with { AddressLine = "Moved" }));
+        Assert.Throws<DomainException>(() => r.AssignPickup(Guid.NewGuid(), StaffId, Now));
+        r.Approve(StaffId, Now);
+        var member = Guid.NewGuid();
+        r.AssignPickup(member, StaffId, Now);
+        Assert.Equal(member, r.PickupAssignedStoreMemberId);
+        Assert.Equal(StaffId, r.PickupAssignedBy);
+        Assert.Equal(Now, r.PickupAssignedAt);
+        r.MarkReceived(StaffId, Now);
+        Assert.Throws<DomainException>(() => r.AssignPickup(Guid.NewGuid(), StaffId, Now));
+    }
+
+    [Fact]
+    public void Drop_off_and_cancelled_returns_cannot_be_assigned()
+    {
+        var r = CreateReturn(); AddLine(r, 1); r.Approve(StaffId, Now);
+        Assert.Throws<DomainException>(() => r.AssignPickup(Guid.NewGuid(), StaffId, Now));
+        var pickup = CreateReturn(); AddLine(pickup, 1);
+        pickup.RequestStaffPickup(new("Farmer", "0900000000", "Farm", "Province"));
+        pickup.Cancel(StaffId, Now, "No longer needed");
+        Assert.Throws<DomainException>(() => pickup.AssignPickup(Guid.NewGuid(), StaffId, Now));
+    }
+
+    [Fact]
     public void Finishing_inspection_requires_restock_links_and_waits_for_remaining_refund()
     {
         var (salesReturn, line) = CreateInspectedReturn(ReturnConditionStatus.Resellable, 3, 0);

@@ -11,6 +11,14 @@ namespace AgriSage.Api.Features.Returns;
 [Authorize(Roles = ApiRoles.Operate)]
 public sealed class SalesReturnsController(ISalesReturnService service) : ControllerBase
 {
+    [HttpGet("pickup-staff")]
+    [Authorize(Roles = ApiRoles.Manage)]
+    public async Task<ActionResult<IReadOnlyList<ReturnPickupStaff>>> PickupStaff(CancellationToken token) =>
+        Ok(await service.PickupStaffAsync(token));
+    [HttpPost("{id:guid}/assign-pickup")]
+    [Authorize(Roles = ApiRoles.Manage)]
+    public async Task<ActionResult<SalesReturnResponse>> AssignPickup(Guid id, AssignReturnPickupRequest request, CancellationToken token) =>
+        await service.AssignPickupAsync(id, request, token);
     [HttpGet("/api/orders/{id:guid}/returnable")]
     public async Task<ActionResult<ReturnableResponse>> Returnable(Guid id, CancellationToken token) => await service.ReturnableAsync(id, token);
     [HttpPost]

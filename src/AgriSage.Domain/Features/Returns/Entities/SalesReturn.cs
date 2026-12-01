@@ -2,6 +2,7 @@ using AgriSage.Domain.Common;
 using AgriSage.Domain.Common.Exceptions;
 using AgriSage.Domain.Features.Customers.Entities;
 using AgriSage.Domain.Features.Orders.Entities;
+using AgriSage.Domain.Features.Orders;
 using AgriSage.Domain.Features.Orders.Enums;
 using AgriSage.Domain.Features.Returns.Enums;
 
@@ -84,6 +85,46 @@ public sealed class SalesReturn : SoftDeletableEntity
     public decimal TotalDebtAdjustment { get; private set; }
 
     public string? Note { get; private set; }
+
+    public string CollectionMethod { get; private set; } = "STORE_DROP_OFF";
+    public string? PickupRecipientName { get; private set; }
+    public string? PickupRecipientPhone { get; private set; }
+    public string? PickupAddressLine { get; private set; }
+    public string? PickupProvince { get; private set; }
+    public string? PickupWard { get; private set; }
+    public string? PickupDistrict { get; private set; }
+    public decimal? PickupLatitude { get; private set; }
+    public decimal? PickupLongitude { get; private set; }
+    public Guid? PickupAssignedStoreMemberId { get; private set; }
+    public Guid? PickupAssignedBy { get; private set; }
+    public DateTimeOffset? PickupAssignedAt { get; private set; }
+
+    // Called once while creating the aggregate; the address is a snapshot, never an address-book reference.
+    public void RequestStaffPickup(DeliveryAddress address)
+    {
+        EnsureStatus(SalesReturnStatus.Requested);
+        if (CollectionMethod != "STORE_DROP_OFF") throw new DomainException("The pickup address is already set.");
+        address.Validate();
+        CollectionMethod = "STAFF_PICKUP";
+        PickupRecipientName = address.RecipientName;
+        PickupRecipientPhone = address.RecipientPhone;
+        PickupAddressLine = address.AddressLine;
+        PickupProvince = address.Province;
+        PickupWard = address.Ward;
+        PickupDistrict = address.District;
+        PickupLatitude = address.Latitude;
+        PickupLongitude = address.Longitude;
+    }
+
+    public void AssignPickup(Guid memberId, Guid actor, DateTimeOffset at)
+    {
+        EnsureStatus(SalesReturnStatus.Approved);
+        if (CollectionMethod != "STAFF_PICKUP") throw new DomainException("This return has no staff pickup.");
+        if (memberId == Guid.Empty || actor == Guid.Empty) throw new DomainException("A pickup assignee and actor are required.");
+        PickupAssignedStoreMemberId = memberId;
+        PickupAssignedBy = actor;
+        PickupAssignedAt = at;
+    }
 
     public IReadOnlyCollection<SalesReturnItem> Items => _items.AsReadOnly();
 

@@ -181,37 +181,9 @@ public sealed class OrderBuilder(
     }
 
     // The saved-address snapshot (addressId: one of the customer's own addresses) or the typed one; exactly one.
-    public async Task<(DeliveryAddress Address, Guid? SourceAddressId)> ResolveDeliveryAddressAsync(
-        Guid? customerUserId, Guid? addressId, DeliveryAddressRequest? typed, CancellationToken cancellationToken)
-    {
-        if ((addressId is null) == (typed is null))
-        {
-            throw new BusinessRuleException("A DELIVERY order needs exactly one of addressId or deliveryAddress.");
-        }
-
-        if (addressId is { } id)
-        {
-            var saved = customerUserId is { } userId
-                ? await context.UserAddresses.AsNoTracking()
-                    .FirstOrDefaultAsync(a => a.Id == id && a.UserId == userId, cancellationToken)
-                : null;
-
-            return saved is null
-                ? throw new BusinessRuleException("addressId must be one of the customer's saved addresses.")
-                : (new DeliveryAddress(
-                    saved.RecipientName, saved.RecipientPhone, saved.AddressLine, saved.Province, saved.Ward, saved.District,
-                    saved.Latitude, saved.Longitude), id);
-        }
-
-        if (!ContactNormalizer.TryNormalizePhone(typed!.RecipientPhone, out var phone))
-        {
-            throw new BusinessRuleException("The recipient phone must be a valid Vietnamese mobile number.");
-        }
-
-        return (new DeliveryAddress(
-            typed.RecipientName.Trim(), phone!, typed.AddressLine.Trim(), typed.Province.Trim(), Texts.Clean(typed.Ward),
-            Texts.Clean(typed.District), typed.Latitude, typed.Longitude), null);
-    }
+    public Task<(DeliveryAddress Address, Guid? SourceAddressId)> ResolveDeliveryAddressAsync(
+        Guid? customerUserId, Guid? addressId, DeliveryAddressRequest? typed, CancellationToken cancellationToken) =>
+        DeliveryAddressResolver.ResolveDeliveryAddressAsync(context, customerUserId, addressId, typed, cancellationToken);
 
     // One PRICE_OVERRIDE audit row for an item that carries an override, in the caller's unit of work.
     public void RecordPriceOverride(Order order, OrderItem item) =>

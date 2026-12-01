@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Validators;
 using AgriSage.Domain.Features.Returns.Enums;
 using FluentValidation;
+using AgriSage.Application.Features.Orders;
 
 namespace AgriSage.Application.Features.Returns;
 
@@ -29,7 +30,20 @@ public sealed class CreateReturnRequestValidator : AbstractValidator<CreateRetur
         RuleFor(r => r.ReasonSummary).MaximumLength(1000);
         RuleFor(r => r.Items).NotEmpty();
         RuleForEach(r => r.Items).NotNull().SetValidator(new ReturnItemRequestValidator());
+        RuleFor(r => r.CollectionMethod).Must(v => v?.Trim().ToUpperInvariant() is "STORE_DROP_OFF" or "STAFF_PICKUP");
+        RuleFor(r => r.PickupAddressId).NotEqual(Guid.Empty);
+        RuleFor(r => r).Must(r => (r.PickupAddressId is null) != (r.PickupAddress is null))
+            .When(r => r.CollectionMethod?.Trim().ToUpperInvariant() == "STAFF_PICKUP").WithMessage("Staff pickup needs exactly one pickup address.");
+        RuleFor(r => r).Must(r => r.PickupAddressId is null && r.PickupAddress is null)
+            .When(r => r.CollectionMethod?.Trim().ToUpperInvariant() == "STORE_DROP_OFF").WithMessage("A store drop-off has no pickup address.");
+        RuleFor(r => r.PickupAddress!).SetValidator(new DeliveryAddressRequestValidator()).When(r => r.PickupAddress is not null);
+        RuleFor(r => r.PickupAddress!.RecipientPhone).Must(v => ContactNormalizer.TryNormalizePhone(v, out _))
+            .When(r => r.PickupAddress is not null).WithMessage("A valid Vietnamese mobile number is required.");
     }
+}
+public sealed class AssignReturnPickupRequestValidator : AbstractValidator<AssignReturnPickupRequest>
+{
+    public AssignReturnPickupRequestValidator() => RuleFor(r => r.StoreMemberId).NotEmpty();
 }
 public sealed class ReturnReasonRequestValidator : AbstractValidator<ReturnReasonRequest>
 {

@@ -10254,6 +10254,13 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("cancelled_by");
 
+                    b.Property<string>("CollectionMethod")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("STORE_DROP_OFF")
+                        .HasColumnName("collection_method");
+
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("completed_at");
@@ -10290,6 +10297,58 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid")
                         .HasColumnName("order_id");
+
+                    b.Property<string>("PickupAddressLine")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("pickup_address_line");
+
+                    b.Property<DateTimeOffset?>("PickupAssignedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("pickup_assigned_at");
+
+                    b.Property<Guid?>("PickupAssignedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("pickup_assigned_by");
+
+                    b.Property<Guid?>("PickupAssignedStoreMemberId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("pickup_assigned_store_member_id");
+
+                    b.Property<string>("PickupDistrict")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("pickup_district");
+
+                    b.Property<decimal?>("PickupLatitude")
+                        .HasPrecision(10, 7)
+                        .HasColumnType("numeric(10,7)")
+                        .HasColumnName("pickup_latitude");
+
+                    b.Property<decimal?>("PickupLongitude")
+                        .HasPrecision(10, 7)
+                        .HasColumnType("numeric(10,7)")
+                        .HasColumnName("pickup_longitude");
+
+                    b.Property<string>("PickupProvince")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("pickup_province");
+
+                    b.Property<string>("PickupRecipientName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("pickup_recipient_name");
+
+                    b.Property<string>("PickupRecipientPhone")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("pickup_recipient_phone");
+
+                    b.Property<string>("PickupWard")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("pickup_ward");
 
                     b.Property<string>("ReasonSummary")
                         .HasMaxLength(1000)
@@ -10353,6 +10412,9 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_sales_returns");
 
+                    b.HasIndex("PickupAssignedStoreMemberId")
+                        .HasDatabaseName("ix_sales_returns_pickup_assigned_store_member_id");
+
                     b.HasIndex("FarmerProfileId", "RequestedAt")
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_sales_returns_farmer_profile_id_requested_at");
@@ -10371,6 +10433,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("sales_returns", null, t =>
                         {
+                            t.HasCheckConstraint("ck_sales_returns_collection_method", "collection_method IN ('STORE_DROP_OFF', 'STAFF_PICKUP')");
+
+                            t.HasCheckConstraint("ck_sales_returns_pickup_address", "(collection_method = 'STAFF_PICKUP' AND NULLIF(btrim(pickup_recipient_name), '') IS NOT NULL AND NULLIF(btrim(pickup_recipient_phone), '') IS NOT NULL AND NULLIF(btrim(pickup_address_line), '') IS NOT NULL AND NULLIF(btrim(pickup_province), '') IS NOT NULL) OR (collection_method = 'STORE_DROP_OFF' AND pickup_recipient_name IS NULL AND pickup_recipient_phone IS NULL AND pickup_address_line IS NULL AND pickup_province IS NULL AND pickup_ward IS NULL AND pickup_district IS NULL AND pickup_latitude IS NULL AND pickup_longitude IS NULL AND pickup_assigned_store_member_id IS NULL)");
+
+                            t.HasCheckConstraint("ck_sales_returns_pickup_assignment", "(pickup_assigned_store_member_id IS NULL AND pickup_assigned_by IS NULL AND pickup_assigned_at IS NULL) OR (pickup_assigned_store_member_id IS NOT NULL AND pickup_assigned_by IS NOT NULL AND pickup_assigned_at IS NOT NULL)");
+
                             t.HasCheckConstraint("ck_sales_returns_status", "status IN ('REQUESTED', 'APPROVED', 'REJECTED', 'RECEIVED', 'INSPECTED', 'PARTIALLY_RESOLVED', 'COMPLETED', 'CANCELLED')");
 
                             t.HasCheckConstraint("ck_sales_returns_total_debt_adjustment", "total_debt_adjustment >= 0");
@@ -13245,6 +13313,18 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_sales_returns_order_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("PickupAssignedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_sales_returns_pickup_assigned_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Stores.Entities.StoreMember", null)
+                        .WithMany()
+                        .HasForeignKey("PickupAssignedStoreMemberId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_sales_returns_pickup_assigned_store_member_id");
 
                     b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
                         .WithMany()

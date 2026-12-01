@@ -1,11 +1,17 @@
 using AgriSage.Application.Common.Models;
+using AgriSage.Application.Features.Orders;
 
 namespace AgriSage.Application.Features.Returns;
 
 public sealed record ReturnItemRequest(Guid OrderItemId, long ReturnedBaseQuantity, string ReasonCode,
     Guid? DeliveryItemLotAllocationId = null, Guid? OriginalStockMovementItemId = null);
 public sealed record CreateReturnRequest(Guid OrderId, IReadOnlyList<ReturnItemRequest> Items,
-    string? ReasonSummary = null, string? Note = null);
+    string? ReasonSummary = null, string? Note = null, string CollectionMethod = "STORE_DROP_OFF",
+    Guid? PickupAddressId = null, DeliveryAddressRequest? PickupAddress = null);
+public sealed record AssignReturnPickupRequest(Guid StoreMemberId);
+public sealed record ReturnPickupStaff(Guid StoreMemberId, string FullName, string? PhoneNumber);
+public sealed record ReturnCollectionResponse(string Method, DeliveryAddressRequest? Address,
+    ReturnPickupStaff? AssignedTo, DateTimeOffset? AssignedAt);
 public sealed record ReturnReasonRequest(string Reason);
 public sealed record ReturnInspectionRequest(string ConditionStatus, string? InspectionNote = null);
 public sealed record SalesReturnListRequest : PaginationRequest
@@ -41,10 +47,13 @@ public sealed record SalesReturnResponse(Guid Id, Guid StoreId, string ReturnNum
     Guid? InspectedBy, DateTimeOffset? InspectedAt, DateTimeOffset? CompletedAt,
     Guid? CancelledBy, DateTimeOffset? CancelledAt, string? CancelReason, string? ReasonSummary, string? Note,
     decimal TotalReturnAmount, decimal TotalDebtAdjustment, decimal TotalRefundAmount,
-    IReadOnlyList<SalesReturnItemResponse> Items, IReadOnlyList<RefundResponse> Refunds);
+    IReadOnlyList<SalesReturnItemResponse> Items, IReadOnlyList<RefundResponse> Refunds,
+    ReturnCollectionResponse? Collection = null);
 
 public interface ISalesReturnService
 {
+    Task<IReadOnlyList<ReturnPickupStaff>> PickupStaffAsync(CancellationToken token);
+    Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token);
     Task<ReturnableResponse> ReturnableAsync(Guid orderId, CancellationToken token);
     Task<SalesReturnResponse> CreateAsync(CreateReturnRequest request, CancellationToken token);
     Task<PagedResult<SalesReturnListItem>> ListAsync(SalesReturnListRequest request, CancellationToken token);

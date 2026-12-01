@@ -3,6 +3,9 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Debt;
+using AgriSage.Application.Features.Orders;
+using AgriSage.Domain.Features.Identity.Enums;
+using AgriSage.Domain.Features.Stores.Enums;
 using AgriSage.Domain.Features.Inventory.Entities;
 using AgriSage.Domain.Features.Inventory.Enums;
 using AgriSage.Domain.Features.Orders.Entities;
@@ -22,6 +25,30 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
     public Task<SalesReturnResponse> GetAsync(Guid id, CancellationToken token) => queries.GetAsync(id, null, token);
     public Task<SalesReturnResponse> CreateAsync(CreateReturnRequest request, CancellationToken token) => CreateForAsync(request, null, token);
 
+    public async Task<IReadOnlyList<ReturnPickupStaff>> PickupStaffAsync(CancellationToken token)
+    {
+        await ActorAsync(null, true, "RETURNS.APPROVE", token);
+        var store = await ActiveStore.GetIdAsync(context, token);
+        return await context.StoreMembers.AsNoTracking()
+            .Where(m => m.StoreId == store && m.Status == StoreMemberStatus.Active && m.User.Status == UserStatus.Active
+                && m.User.Role.Code == RoleCode.DeliveryStaff)
+            .OrderBy(m => m.User.FullName).ThenBy(m => m.Id)
+            .Select(m => new ReturnPickupStaff(m.Id, m.User.FullName, m.User.PhoneNumber)).ToListAsync(token);
+    }
+
+    public Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token) =>
+        MutateAsync(id, null, true, async (r, _, actor) =>
+        {
+            var eligible = await context.StoreMembers.AsNoTracking().AnyAsync(m => m.Id == request.StoreMemberId
+                && m.StoreId == r.StoreId && m.Status == StoreMemberStatus.Active && m.User.Status == UserStatus.Active
+                && m.User.Role.Code == RoleCode.DeliveryStaff, token);
+            if (!eligible) throw new BusinessRuleException("Pickup assignee must be active delivery staff of this store.");
+            var previous = r.PickupAssignedStoreMemberId;
+            r.AssignPickup(request.StoreMemberId, actor, clock.UtcNow);
+            audit.Record("RETURN_PICKUP_ASSIGNED", "SALES_RETURN", r.Id, r.StoreId,
+                new { storeMemberId = previous }, new { storeMemberId = request.StoreMemberId });
+        }, token);
+
     internal async Task<SalesReturnResponse> CreateForAsync(CreateReturnRequest request, Guid? farmerId, CancellationToken token)
     {
         var actor = await ActorAsync(farmerId, false, null, token);
@@ -40,11 +67,21 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
 
     internal async Task<SalesReturn> CreateCoreAsync(Order order, CreateReturnRequest request, Guid actor, CancellationToken token)
     {
+        var validation = new CreateReturnRequestValidator().Validate(request);
+        if (!validation.IsValid) throw new BusinessRuleException(string.Join(" ", validation.Errors.Select(e => e.ErrorMessage)));
         var storeId = order.StoreId;
         var salesReturn = new SalesReturn(order,
             await DocumentNumbers.NextAsync(context.SalesReturns.IgnoreQueryFilters().AsNoTracking().Where(r => r.StoreId == storeId)
                 .Select(r => r.ReturnNumber), DocumentNumbers.SalesReturn, BusinessCalendar.Today(clock.UtcNow), token),
             actor, clock.UtcNow, Texts.Clean(request.ReasonSummary), Texts.Clean(request.Note));
+        if (request.CollectionMethod.Trim().ToUpperInvariant() == "STAFF_PICKUP")
+        {
+            var customerUser = await context.FarmerProfiles.AsNoTracking().Where(f => f.Id == order.FarmerProfileId)
+                .Select(f => (Guid?)f.UserId).SingleOrDefaultAsync(token);
+            var (address, _) = await DeliveryAddressResolver.ResolveDeliveryAddressAsync(context, customerUser,
+                request.PickupAddressId, request.PickupAddress, token);
+            salesReturn.RequestStaffPickup(address);
+        }
         await AddLinesAsync(salesReturn, order, request.Items, token);
         return salesReturn;
     }
@@ -187,7 +224,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         Func<SalesReturn, Order, Guid, Task> change, CancellationToken token,
         [System.Runtime.CompilerServices.CallerMemberName] string operation = "")
     {
-        var permission = operation switch { "ApproveAsync" => "RETURNS.APPROVE", "RejectAsync" => "RETURNS.REJECT", "CompleteInspectionAsync" => "RETURNS.COMPLETE_INSPECTION", _ => null };
+        var permission = operation switch { "AssignPickupAsync" => "RETURNS.APPROVE", "ApproveAsync" => "RETURNS.APPROVE", "RejectAsync" => "RETURNS.REJECT", "CompleteInspectionAsync" => "RETURNS.COMPLETE_INSPECTION", _ => null };
         var actor = await ActorAsync(farmerId, manage, permission, token);
         var storeId = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);

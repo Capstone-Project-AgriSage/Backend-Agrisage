@@ -22,6 +22,26 @@ internal sealed class SalesReturnConfiguration : EntityConfiguration<SalesReturn
         builder.Property(salesReturn => salesReturn.TotalRefundAmount).IsMoney().HasDbDefault(0m);
         builder.Property(salesReturn => salesReturn.TotalDebtAdjustment).IsMoney().HasDbDefault(0m);
         builder.Property(salesReturn => salesReturn.Note).HasMaxLength(1000);
+        builder.Property(r => r.CollectionMethod).HasMaxLength(30).HasDbDefault("STORE_DROP_OFF");
+        builder.Property(r => r.PickupRecipientName).HasMaxLength(150);
+        builder.Property(r => r.PickupRecipientPhone).HasMaxLength(20);
+        builder.Property(r => r.PickupAddressLine).HasMaxLength(500);
+        builder.Property(r => r.PickupProvince).HasMaxLength(150);
+        builder.Property(r => r.PickupWard).HasMaxLength(150);
+        builder.Property(r => r.PickupDistrict).HasMaxLength(150);
+        builder.Property(r => r.PickupLatitude).IsCoordinate();
+        builder.Property(r => r.PickupLongitude).IsCoordinate();
+        builder.HasReference<SalesReturn, StoreMember>(r => r.PickupAssignedStoreMemberId);
+        builder.HasUserReference(r => r.PickupAssignedBy);
+        builder.HasCheck("collection_method", "collection_method IN ('STORE_DROP_OFF', 'STAFF_PICKUP')");
+        builder.HasCheck("pickup_address", "(collection_method = 'STAFF_PICKUP' AND "
+            + "NULLIF(btrim(pickup_recipient_name), '') IS NOT NULL AND NULLIF(btrim(pickup_recipient_phone), '') IS NOT NULL "
+            + "AND NULLIF(btrim(pickup_address_line), '') IS NOT NULL AND NULLIF(btrim(pickup_province), '') IS NOT NULL) "
+            + "OR (collection_method = 'STORE_DROP_OFF' AND pickup_recipient_name IS NULL AND pickup_recipient_phone IS NULL "
+            + "AND pickup_address_line IS NULL AND pickup_province IS NULL AND pickup_ward IS NULL AND pickup_district IS NULL "
+            + "AND pickup_latitude IS NULL AND pickup_longitude IS NULL AND pickup_assigned_store_member_id IS NULL)");
+        builder.HasCheck("pickup_assignment", "(pickup_assigned_store_member_id IS NULL AND pickup_assigned_by IS NULL AND pickup_assigned_at IS NULL) "
+            + "OR (pickup_assigned_store_member_id IS NOT NULL AND pickup_assigned_by IS NOT NULL AND pickup_assigned_at IS NOT NULL)");
 
         builder.HasReference<SalesReturn, Store>(salesReturn => salesReturn.StoreId);
         builder.HasReference<SalesReturn, Order>(salesReturn => salesReturn.OrderId);

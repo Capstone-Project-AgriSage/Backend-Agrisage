@@ -581,3 +581,45 @@ their expiry.
 
 - Staff order summaries now include `products: [{ productName, packagingName, quantity }]` for identifying
   the purchased goods in the exchange order selector. Full order lines still come from order detail.
+
+### Approved extension: farmer return collection (2026-12-01)
+
+Approved by the user on 2026-12-01. It adds collection to the existing return lifecycle; stock,
+inspection, debt settlement and refunds still use the existing return use cases.
+
+- Append optional `collectionMethod` to `CreateReturnRequest`: `STORE_DROP_OFF` (default for existing
+  clients) or `STAFF_PICKUP`. For `STAFF_PICKUP`, accept exactly one of `pickupAddressId` or
+  `pickupAddress` (same recipient, phone, address and optional coordinate fields as order delivery).
+  Resolve saved addresses using the authenticated farmer's user id, then persist an immutable address
+  snapshot. A later address-book edit/deletion must not move an existing pickup.
+- Append `collection` to `SalesReturnResponse`: `{ method, address, assignedTo, assignedAt }`.
+  `assignedTo` is null until assigned; otherwise `{ storeMemberId, fullName, phoneNumber }`.
+  It identifies the pickup assignee, not `receivedBy` (the user who receives goods at the store).
+  Both farmer and staff detail routes return these fields under existing ownership/store checks.
+- Add `GET /api/returns/pickup-staff` (`Manage`, `RETURNS.APPROVE`) returning active delivery staff
+  as `[{ storeMemberId, fullName, phoneNumber }]` in the active store for the assignee selector.
+- Add `POST /api/returns/{id}/assign-pickup` (`Manage`, existing `RETURNS.APPROVE` permission), body
+  `{ storeMemberId }`, response `200 SalesReturnResponse`. Only an approved `STAFF_PICKUP` return
+  can be assigned/reassigned, before receipt. The member must be active in the return's store and
+  have role `DELIVERY_STAFF`. Assignment uses the same order/return locks as other mutations and
+  records an audit event. Cancellation/rejection prevents further assignment.
+- No extra return status is required. Farmer detail says "Chờ cửa hàng phân công người đến lấy"
+  until assigned, then displays the assignee's name and callable phone. Existing approval/receipt
+  do not themselves confirm a physical pickup. Driver mobile pickup execution is a separate scope.
+- Management web detail shows the immutable pickup address and an assignee selector after approval.
+  Farmer web create supports address-book selection and manual entry, validates address/phone, and
+  submits the address with the existing per-lot base-quantity lines and actual reason codes.
+
+Persistence change (database design §52): append
+`collection_method` (varchar(30), non-null, default `STORE_DROP_OFF`), nullable pickup recipient/address
+snapshot columns matching order delivery fields, `pickup_assigned_store_member_id` (FK store_members,
+NoAction), `pickup_assigned_by` (FK users, NoAction), and `pickup_assigned_at` (timestamptz) to
+`sales_returns`. Require complete pickup contact/address for `STAFF_PICKUP`, and all assignment fields
+either null or populated. Existing returns remain drop-offs; do not infer a pickup or driver from the
+original order/delivery. One reviewed migration, coordinated with the lead, is needed; no database
+change is applied automatically by the client.
+
+Acceptance checks: saved address ownership; manual address validation; immutable snapshot; assignment
+role/store/state guards; farmer can only read own pickup contact; concurrent assignment/cancellation;
+old clients and old returns remain usable; original order delivery assignee never appears as the
+return collector unless explicitly assigned; create/list/detail/cancel still use per-order scope.

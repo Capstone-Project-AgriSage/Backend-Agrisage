@@ -16,6 +16,7 @@ public class SalesReturnHttpTests(StaffHttpTests.StaffApiFactory factory) : ICla
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     public static TheoryData<string, string> StaffRoutes => new()
     {
+        { "GET", "/api/returns/pickup-staff" }, { "POST", "/api/returns/{id}/assign-pickup" },
         { "GET", "/api/orders/{id}/returnable" }, { "POST", "/api/returns" }, { "GET", "/api/returns" },
         { "GET", "/api/returns/{id}" }, { "POST", "/api/returns/{id}/items" }, { "DELETE", "/api/returns/{id}/items/{itemId}" },
         { "POST", "/api/returns/{id}/approve" }, { "POST", "/api/returns/{id}/reject" }, { "POST", "/api/returns/{id}/cancel" },
@@ -56,6 +57,7 @@ public class SalesReturnHttpTests(StaffHttpTests.StaffApiFactory factory) : ICla
     }
     [Theory]
     [InlineData("approve")]
+    [InlineData("assign-pickup")]
     [InlineData("reject")]
     [InlineData("complete-inspection")]
     public async Task Sales_cannot_manage_returns(string action)
@@ -77,6 +79,8 @@ public class SalesReturnHttpTests(StaffHttpTests.StaffApiFactory factory) : ICla
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/returns?status=BAD&pageSize=0", Token)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/returns?fromDate=0001-01-01", Token)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/returns?toDate=0001-01-01", Token)).StatusCode);
+        Assert.Equal(role == "SALES_STAFF" ? HttpStatusCode.Forbidden : HttpStatusCode.BadRequest,
+            (await client.PostAsJsonAsync($"/api/returns/{Id}/assign-pickup", new { storeMemberId = Guid.Empty }, Token)).StatusCode);
     }
     [Fact]
     public async Task All_authorized_routes_return_expected_status_and_created_locations()
@@ -101,6 +105,11 @@ public class SalesReturnHttpTests(StaffHttpTests.StaffApiFactory factory) : ICla
         Assert.Equal(HttpStatusCode.OK, (await farmer.GetAsync($"/api/me/orders/{Id}/returnable", Token)).StatusCode);
         foreach (var action in new[] { "approve", "receive", "complete-inspection" })
             Assert.Equal(HttpStatusCode.OK, (await staff.PostAsync($"/api/returns/{Id}/{action}", null, Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await staff.GetAsync("/api/returns/pickup-staff", Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await staff.PostAsJsonAsync($"/api/returns/{Id}/assign-pickup", new { storeMemberId = Id }, Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await farmer.GetAsync($"/api/me/returns?orderId={Id}&page=2&pageSize=10", Token)).StatusCode);
+        Assert.Equal(Id, stub.LastOrderId);
+        Assert.Equal(HttpStatusCode.BadRequest, (await farmer.GetAsync("/api/me/returns?orderId=invalid", Token)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await staff.PostAsJsonAsync($"/api/returns/{Id}/reject", new ReturnReasonRequest("Test"), Token)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await staff.PostAsJsonAsync($"/api/returns/{Id}/items", line, Token)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await staff.DeleteAsync($"/api/returns/{Id}/items/{Id}", Token)).StatusCode);
@@ -112,13 +121,20 @@ public class SalesReturnHttpTests(StaffHttpTests.StaffApiFactory factory) : ICla
     }
     private sealed class Stub : ISalesReturnService, IMySalesReturnService
     {
+        public Guid? LastOrderId { get; private set; }
+        public Task<IReadOnlyList<ReturnPickupStaff>> PickupStaffAsync(CancellationToken token) => Task.FromResult<IReadOnlyList<ReturnPickupStaff>>([]);
+        public Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token) => Response();
         private static Task<SalesReturnResponse> Response() => Task.FromResult(new SalesReturnResponse(Id, Id, "RT-test", Id, "OD-test", Id,
             "Test", "REQUESTED", Id, DateTimeOffset.UtcNow, null, null, null, null, null, null, null, null, null, null, null, null, 0, 0, 0, [], []));
         public Task<ReturnableResponse> ReturnableAsync(Guid id, CancellationToken token) => Task.FromResult(new ReturnableResponse(id, "OD-test", "PICKUP", []));
         public Task<SalesReturnResponse> CreateAsync(CreateReturnRequest request, CancellationToken token) => Response();
         public Task<SalesReturnResponse> GetAsync(Guid id, CancellationToken token) => Response();
         public Task<PagedResult<SalesReturnListItem>> ListAsync(SalesReturnListRequest request, CancellationToken token) => Task.FromResult(new PagedResult<SalesReturnListItem>([], 1, 20, 0));
-        public Task<PagedResult<SalesReturnListItem>> ListAsync(PaginationRequest request, CancellationToken token, Guid? orderId = null) => Task.FromResult(new PagedResult<SalesReturnListItem>([], 1, 20, 0));
+        public Task<PagedResult<SalesReturnListItem>> ListAsync(PaginationRequest request, CancellationToken token, Guid? orderId = null)
+        {
+            LastOrderId = orderId;
+            return Task.FromResult(new PagedResult<SalesReturnListItem>([], request.Page, request.PageSize, 0));
+        }
         public Task<SalesReturnResponse> AddItemAsync(Guid id, ReturnItemRequest request, CancellationToken token) => Response();
         public Task<SalesReturnResponse> RemoveItemAsync(Guid id, Guid item, CancellationToken token) => Response();
         public Task<SalesReturnResponse> ApproveAsync(Guid id, CancellationToken token) => Response();

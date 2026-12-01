@@ -3980,6 +3980,19 @@ It is a new Delivery audit table required by the confirmed business rules.
 
 Represents a post-fulfillment return case.
 
+2026-12-01 approved collection extension: `collection_method` varchar(30) NOT NULL DEFAULT
+`STORE_DROP_OFF`, constrained to `STORE_DROP_OFF` / `STAFF_PICKUP`. Append nullable pickup snapshot
+columns: `pickup_recipient_name` varchar(150), `pickup_recipient_phone` varchar(20),
+`pickup_address_line` varchar(500), `pickup_province`, `pickup_ward`, `pickup_district` varchar(150),
+`pickup_latitude`, `pickup_longitude` numeric(10,7). `STAFF_PICKUP` requires nonblank recipient name,
+phone, address line and province; `STORE_DROP_OFF` has no pickup snapshot or assignment.
+Append nullable `pickup_assigned_store_member_id` uuid FK store_members, `pickup_assigned_by` uuid
+FK users (both NoAction), and `pickup_assigned_at` timestamptz; all three are null or populated together.
+Only APPROVED staff pickups may be assigned/reassigned, to active DELIVERY_STAFF in the same store.
+The snapshot is immutable after creation; saved address ownership is checked before copying. Existing
+returns/clients default to drop-off. Assignment is separate from store receipt and does not move stock
+or money. Refer to FLOW_4 §6 collection extension for the API and permission contract.
+
 A customer refusing goods during delivery **before successful fulfillment** is handled by `delivery_incidents`, not Sales Return.
 
 ```text

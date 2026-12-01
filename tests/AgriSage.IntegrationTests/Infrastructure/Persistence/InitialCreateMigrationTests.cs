@@ -49,7 +49,8 @@ public class InitialCreateMigrationTests
                 "20261125174054_SeasonalSuggestions",
                 "20261127090827_DeliveryLocationTracking",
                 "20261130144925_SimulatedSmsMessages",
-                "20261201090000_ExchangeStaffDefaults"
+                "20261201090000_ExchangeStaffDefaults",
+                "20261201104847_ReturnCollection"
             ],
             context.Database.GetMigrations());
     }
@@ -60,6 +61,22 @@ public class InitialCreateMigrationTests
         using var context = CreateContext();
 
         Assert.False(context.Database.HasPendingModelChanges());
+    }
+
+    [Fact]
+    public void Return_collection_only_adds_snapshot_assignment_columns_and_safe_constraints()
+    {
+        using var context = CreateContext();
+        var migrations = context.GetService<IMigrationsAssembly>();
+        var migration = migrations.CreateMigration(migrations.Migrations["20261201104847_ReturnCollection"], context.Database.ProviderName!);
+        Assert.All(migration.UpOperations, op => Assert.True(op is AddColumnOperation or AddForeignKeyOperation or CreateIndexOperation or AddCheckConstraintOperation));
+        var columns = migration.UpOperations.OfType<AddColumnOperation>().ToList();
+        Assert.Equal(12, columns.Count);
+        Assert.All(columns, c => Assert.Equal("sales_returns", c.Table));
+        Assert.Equal("STORE_DROP_OFF", Assert.Single(columns, c => c.Name == "collection_method").DefaultValue);
+        Assert.All(columns.Where(c => c.Name != "collection_method"), c => Assert.True(c.IsNullable));
+        Assert.Equal(3, migration.UpOperations.OfType<AddCheckConstraintOperation>().Count());
+        Assert.All(migration.UpOperations.OfType<AddForeignKeyOperation>(), fk => Assert.Equal(ReferentialAction.NoAction, fk.OnDelete));
     }
 
     [Fact]
