@@ -127,5 +127,9 @@ public class SalesReturnHttpTests(StaffHttpTests.StaffApiFactory factory) : ICla
         public Task<SalesReturnResponse> ReceiveAsync(Guid id, CancellationToken token) => Response();
         public Task<SalesReturnResponse> InspectAsync(Guid id, Guid item, ReturnInspectionRequest request, CancellationToken token) => Response();
         public Task<SalesReturnResponse> CompleteInspectionAsync(Guid id, CancellationToken token) => Response();
+        public Task<SalesReturnResponse> ChangeReceiveMethodAsync(Guid id, ReceiveMethodRequest request, CancellationToken token) => Response();
+        public Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token) => Response();
+        public Task<SalesReturnResponse> ChangePickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token) => Response();
+        public Task<SalesReturnResponse> CancelPickupAsync(Guid id, ReturnReasonRequest request, CancellationToken token) => Response();
     }
 }

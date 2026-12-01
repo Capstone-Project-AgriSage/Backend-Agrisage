@@ -233,6 +233,9 @@ public class SalesReturnDatabaseTests
 
         var requested = await env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token));
         Assert.All(requested.Items, i => { Assert.Null(i.OriginalCogsUnitCost); Assert.Null(i.ReturnInventoryCostValue); });
+        // A Farmer's request is collected by the store (FLOW_4 §6a); here the Farmer brings the goods to the counter.
+        Assert.Equal("STORE_PICKUP", requested.ReceiveMethod);
+        await env.Run(s => s.ChangeReceiveMethodAsync(requested.Id, new("CUSTOMER_DROP_OFF"), Token));
         await env.Inspect(requested.Id); var completed = await env.Run(s => s.CompleteInspectionAsync(requested.Id, Token));
         Assert.All(completed.Items, i => { Assert.NotNull(i.OriginalCogsUnitCost); Assert.NotNull(i.ReturnInventoryCostValue); });
 

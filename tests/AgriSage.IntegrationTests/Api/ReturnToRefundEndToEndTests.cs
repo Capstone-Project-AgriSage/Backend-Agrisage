@@ -77,6 +77,9 @@ public sealed class ReturnToRefundEndToEndTests(StaffHttpTests.StaffApiFactory f
         Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsync($"/api/returns/{returnId}/approve", null, token)).StatusCode);
         Assert.Equal("APPROVED", (await OkAsync(await owner.PostAsync($"/api/returns/{returnId}/approve", null, token), token))
             .GetProperty("status").GetString());
+        // A Farmer's request is collected by the store (FLOW_4 §6a); this Farmer brings the bottles to the counter instead.
+        Assert.Equal("CUSTOMER_DROP_OFF", (await OkAsync(await staff.PutAsJsonAsync($"/api/returns/{returnId}/receive-method",
+            new { receiveMethod = "CUSTOMER_DROP_OFF" }, token), token)).GetProperty("receiveMethod").GetString());
         var received = await OkAsync(await staff.PostAsync($"/api/returns/{returnId}/receive", null, token), token);
         Assert.Equal("RECEIVED", received.GetProperty("status").GetString());
         var itemId = received.GetProperty("items")[0].GetProperty("id").GetGuid();

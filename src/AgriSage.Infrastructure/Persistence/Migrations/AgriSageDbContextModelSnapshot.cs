@@ -5865,6 +5865,33 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         },
                         new
                         {
+                            Id = new Guid("db98a55b-0d14-4f80-b27c-0bb1ff3b9087"),
+                            Code = "RETURN_PICKUPS.ASSIGN",
+                            IsActive = true,
+                            IsDelegable = true,
+                            Module = "RETURN_PICKUPS",
+                            Name = "Giao việc lấy hàng"
+                        },
+                        new
+                        {
+                            Id = new Guid("1dca42f1-84e5-4b64-94cb-b6d03b81f007"),
+                            Code = "RETURN_PICKUPS.COMPLETE",
+                            IsActive = true,
+                            IsDelegable = true,
+                            Module = "RETURN_PICKUPS",
+                            Name = "Hoàn tất"
+                        },
+                        new
+                        {
+                            Id = new Guid("adb13963-4188-44b8-a97d-42ec4e2a4d4e"),
+                            Code = "RETURN_PICKUPS.READ",
+                            IsActive = true,
+                            IsDelegable = true,
+                            Module = "RETURN_PICKUPS",
+                            Name = "Xem"
+                        },
+                        new
+                        {
                             Id = new Guid("d56e2801-c3d2-927c-efd3-57964b4442f7"),
                             Code = "STAFF.CREATE",
                             IsActive = true,
@@ -10291,10 +10318,21 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("order_id");
 
+                    b.Property<Guid?>("PickupAddressId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("pickup_address_id");
+
                     b.Property<string>("ReasonSummary")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
                         .HasColumnName("reason_summary");
+
+                    b.Property<string>("ReceiveMethod")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("CUSTOMER_DROP_OFF")
+                        .HasColumnName("receive_method");
 
                     b.Property<DateTimeOffset?>("ReceivedAt")
                         .HasColumnType("timestamp with time zone")
@@ -10353,6 +10391,9 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_sales_returns");
 
+                    b.HasIndex("PickupAddressId")
+                        .HasDatabaseName("ix_sales_returns_pickup_address_id");
+
                     b.HasIndex("FarmerProfileId", "RequestedAt")
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_sales_returns_farmer_profile_id_requested_at");
@@ -10371,6 +10412,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("sales_returns", null, t =>
                         {
+                            t.HasCheckConstraint("ck_sales_returns_receive_method", "receive_method IN ('CUSTOMER_DROP_OFF', 'STORE_PICKUP')");
+
                             t.HasCheckConstraint("ck_sales_returns_status", "status IN ('REQUESTED', 'APPROVED', 'REJECTED', 'RECEIVED', 'INSPECTED', 'PARTIALLY_RESOLVED', 'COMPLETED', 'CANCELLED')");
 
                             t.HasCheckConstraint("ck_sales_returns_total_debt_adjustment", "total_debt_adjustment >= 0");
@@ -10533,6 +10576,154 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_sales_return_items_selling_unit_price_snapshot", "selling_unit_price_snapshot >= 0");
 
                             t.HasCheckConstraint("ck_sales_return_items_single_fulfillment_source", "(delivery_item_lot_allocation_id IS NULL) <> (original_stock_movement_item_id IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Returns.Entities.SalesReturnPickup", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("AddressLine")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("address_line");
+
+                    b.Property<Guid>("AssignedToMemberId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("assigned_to_member_id");
+
+                    b.Property<string>("CancelReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("cancel_reason");
+
+                    b.Property<DateTimeOffset?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at");
+
+                    b.Property<Guid?>("CancelledBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cancelled_by");
+
+                    b.Property<string>("ContactName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("contact_name");
+
+                    b.Property<string>("ContactPhone")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("contact_phone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<string>("District")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("district");
+
+                    b.Property<DateTimeOffset?>("FailedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("failed_at");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("failure_reason");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("note");
+
+                    b.Property<DateTimeOffset?>("PickedUpAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("picked_up_at");
+
+                    b.Property<string>("ProofImageUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("proof_image_url");
+
+                    b.Property<string>("Province")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("province");
+
+                    b.Property<Guid>("SalesReturnId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("sales_return_id");
+
+                    b.Property<DateTimeOffset?>("ScheduledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("scheduled_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("status");
+
+                    b.Property<Guid>("StoreId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("store_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("Ward")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("ward");
+
+                    b.HasKey("Id")
+                        .HasName("pk_sales_return_pickups");
+
+                    b.HasIndex("SalesReturnId")
+                        .HasDatabaseName("ix_sales_return_pickups_sales_return_id");
+
+                    b.HasIndex("StoreId")
+                        .HasDatabaseName("ix_sales_return_pickups_store_id");
+
+                    b.HasIndex("AssignedToMemberId", "Status")
+                        .HasDatabaseName("ix_sales_return_pickups_assigned_to_member_id_status");
+
+                    b.HasIndex(new[] { "SalesReturnId" }, "ux_sales_return_pickups_open")
+                        .IsUnique()
+                        .HasDatabaseName("ux_sales_return_pickups_open")
+                        .HasFilter("status IN ('ASSIGNED', 'PICKED_UP') AND deleted_at IS NULL");
+
+                    b.ToTable("sales_return_pickups", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_sales_return_pickups_cancelled", "status <> 'CANCELLED' OR cancelled_at IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_sales_return_pickups_failed", "status <> 'FAILED' OR (failed_at IS NOT NULL AND failure_reason IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_sales_return_pickups_picked_up", "status <> 'PICKED_UP' OR (picked_up_at IS NOT NULL AND proof_image_url IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_sales_return_pickups_status", "status IN ('ASSIGNED', 'PICKED_UP', 'FAILED', 'CANCELLED')");
                         });
                 });
 
@@ -13246,6 +13437,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_sales_returns_order_id");
 
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.UserAddress", null)
+                        .WithMany()
+                        .HasForeignKey("PickupAddressId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_sales_returns_pickup_address_id");
+
                     b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
                         .WithMany()
                         .HasForeignKey("ReceivedBy")
@@ -13327,6 +13524,49 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_sales_return_items_sales_return_id");
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Returns.Entities.SalesReturnPickup", b =>
+                {
+                    b.HasOne("AgriSage.Domain.Features.Stores.Entities.StoreMember", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedToMemberId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_sales_return_pickups_assigned_to_member_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CancelledBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_sales_return_pickups_cancelled_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_sales_return_pickups_created_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("DeletedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_sales_return_pickups_deleted_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Returns.Entities.SalesReturn", null)
+                        .WithMany("Pickups")
+                        .HasForeignKey("SalesReturnId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_sales_return_pickups_sales_return_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Stores.Entities.Store", null)
+                        .WithMany()
+                        .HasForeignKey("StoreId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_sales_return_pickups_store_id");
                 });
 
             modelBuilder.Entity("AgriSage.Domain.Features.Stores.Entities.Store", b =>
@@ -13500,6 +13740,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("AgriSage.Domain.Features.Returns.Entities.SalesReturn", b =>
                 {
                     b.Navigation("Items");
+
+                    b.Navigation("Pickups");
 
                     b.Navigation("Refunds");
                 });

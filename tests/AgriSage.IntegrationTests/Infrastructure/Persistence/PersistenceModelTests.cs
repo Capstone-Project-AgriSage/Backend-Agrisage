@@ -28,7 +28,7 @@ public class PersistenceModelTests
         "delivery_attempt_items", "delivery_incidents", "delivery_location_points",
         "credit_tiers", "farmer_credit_profiles", "credit_limit_histories", "credit_reservations",
         "debt_accounts", "debt_entries", "debt_entry_actions", "debt_transactions",
-        "crop_seasons", "store_debt_policies", "debt_follow_ups", "debt_sms_outbox", "simulated_sms_messages",
+        "crop_seasons", "store_debt_policies", "debt_follow_ups", "debt_sms_outbox", "simulated_sms_messages", "sales_return_pickups",
         "sales_returns", "sales_return_items", "refunds", "sales_exchanges", "exchange_items",
         "diseases", "disease_treatments", "ai_models", "ai_policy_configs", "diagnosis_cases",
         "diagnosis_images", "ai_inferences", "agent_reviews", "recommendation_items", "ai_provider_settings",
@@ -59,11 +59,11 @@ public class PersistenceModelTests
         Table(table).GetCheckConstraints().Single(check => check.Name == $"ck_{table}_{name}");
 
     [Fact]
-    public void Model_maps_exactly_the_93_documented_tables()
+    public void Model_maps_exactly_the_94_documented_tables()
     {
         var tables = Model.GetEntityTypes().Select(entityType => entityType.GetTableName()).ToList();
 
-        Assert.Equal(93, DocumentedTables.Length);
+        Assert.Equal(94, DocumentedTables.Length);
         Assert.Equal(DocumentedTables.Order(), tables.Order());
         Assert.DoesNotContain(Model.GetEntityTypes(), entityType => entityType.IsOwned());
     }

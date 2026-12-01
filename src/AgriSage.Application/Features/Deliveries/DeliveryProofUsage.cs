@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Deliveries;
 
-// A photo saved on a delivery attempt, incident, or refund — including soft-deleted rows, which keep their
+// A photo saved on a delivery attempt, incident, return pickup, or refund — including soft-deleted rows, which keep their
 // history — cannot be deleted from storage (decision C-D3). Saved URLs may end with the storage key, query or fragment.
 public sealed class DeliveryProofUsage(IAgriSageDbContext context) : IProofPhotoUsage
 {
@@ -21,6 +21,10 @@ public sealed class DeliveryProofUsage(IAgriSageDbContext context) : IProofPhoto
                || await context.DeliveryAttempts.IgnoreQueryFilters().AsNoTracking()
                    .AnyAsync(a => a.ProofImageUrl != null
                        && (a.ProofImageUrl.EndsWith(suffix) || a.ProofImageUrl.Contains(query) || a.ProofImageUrl.Contains(fragment)),
+                       cancellationToken)
+               || await context.SalesReturnPickups.IgnoreQueryFilters().AsNoTracking()
+                   .AnyAsync(p => p.ProofImageUrl != null
+                       && (p.ProofImageUrl.EndsWith(suffix) || p.ProofImageUrl.Contains(query) || p.ProofImageUrl.Contains(fragment)),
                        cancellationToken)
                || await context.DeliveryIncidents.IgnoreQueryFilters().AsNoTracking()
                    .AnyAsync(i => i.EvidenceImageUrl != null

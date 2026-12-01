@@ -23,6 +23,7 @@ public sealed class DynamicPermissionsMigrationTests
                 && !AiProviderSettingsMigrationTests.NewCodes.Contains(p.Code)
                 && !DebtFollowUpsMigrationTests.NewCodes.Contains(p.Code)
                 && !SimulatedSmsMessagesMigrationTests.NewCodes.Contains(p.Code)
+                && !ReturnPickupsMigrationTests.NewCodes.Contains(p.Code)
                 && p.Module != "INVOICES" && p.Module != "EXCHANGES" && p.Module != "MY_EXCHANGES")
             .ToList();
         var seed = Assert.Single(ops.OfType<InsertDataOperation>());

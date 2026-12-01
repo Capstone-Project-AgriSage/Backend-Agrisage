@@ -44,4 +44,18 @@ public sealed class SalesReturnsController(ISalesReturnService service) : Contro
     [HttpPost("{id:guid}/complete-inspection")]
     [Authorize(Roles = ApiRoles.Manage)]
     public async Task<ActionResult<SalesReturnResponse>> CompleteInspection(Guid id, CancellationToken token) => await service.CompleteInspectionAsync(id, token);
+
+    // Return pickup by delivery staff (FLOW_4 §6a).
+    [HttpPut("{id:guid}/receive-method")]
+    public async Task<ActionResult<SalesReturnResponse>> ChangeReceiveMethod(Guid id, ReceiveMethodRequest request, CancellationToken token) =>
+        await service.ChangeReceiveMethodAsync(id, request, token);
+    [HttpPost("{id:guid}/pickup")]
+    public async Task<ActionResult<SalesReturnResponse>> AssignPickup(Guid id, AssignReturnPickupRequest request, CancellationToken token) =>
+        await service.AssignPickupAsync(id, request, token);
+    [HttpPut("{id:guid}/pickup")]
+    public async Task<ActionResult<SalesReturnResponse>> ChangePickup(Guid id, AssignReturnPickupRequest request, CancellationToken token) =>
+        await service.ChangePickupAsync(id, request, token);
+    [HttpPost("{id:guid}/pickup/cancel")]
+    public async Task<ActionResult<SalesReturnResponse>> CancelPickup(Guid id, ReturnReasonRequest request, CancellationToken token) =>
+        await service.CancelPickupAsync(id, request, token);
 }

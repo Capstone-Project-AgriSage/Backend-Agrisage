@@ -1,5 +1,7 @@
+using AgriSage.Domain.Features.Identity.Entities;
 using AgriSage.Domain.Features.Orders.Entities;
 using AgriSage.Domain.Features.Returns.Entities;
+using AgriSage.Domain.Features.Returns.Enums;
 using AgriSage.Domain.Features.Stores.Entities;
 using AgriSage.Infrastructure.Persistence.Configurations.Common;
 using Microsoft.EntityFrameworkCore;
@@ -22,6 +24,9 @@ internal sealed class SalesReturnConfiguration : EntityConfiguration<SalesReturn
         builder.Property(salesReturn => salesReturn.TotalRefundAmount).IsMoney().HasDbDefault(0m);
         builder.Property(salesReturn => salesReturn.TotalDebtAdjustment).IsMoney().HasDbDefault(0m);
         builder.Property(salesReturn => salesReturn.Note).HasMaxLength(1000);
+        // §35.28: existing rows are CUSTOMER_DROP_OFF; the check comes from the enum convention.
+        builder.Property(salesReturn => salesReturn.ReceiveMethod).HasMaxLength(20).HasDbDefault(ReturnReceiveMethod.CustomerDropOff);
+        builder.Ignore(salesReturn => salesReturn.OpenPickup);
 
         builder.HasReference<SalesReturn, Store>(salesReturn => salesReturn.StoreId);
         builder.HasReference<SalesReturn, Order>(salesReturn => salesReturn.OrderId);
@@ -33,6 +38,8 @@ internal sealed class SalesReturnConfiguration : EntityConfiguration<SalesReturn
         builder.HasUserReference(salesReturn => salesReturn.CancelledBy);
         builder.HasMany(salesReturn => salesReturn.Items).WithOne().HasForeignKey(item => item.SalesReturnId);
         builder.HasMany(salesReturn => salesReturn.Refunds).WithOne().HasForeignKey(refund => refund.SalesReturnId);
+        builder.HasMany(salesReturn => salesReturn.Pickups).WithOne().HasForeignKey(pickup => pickup.SalesReturnId);
+        builder.HasReference<SalesReturn, UserAddress>(salesReturn => salesReturn.PickupAddressId);
 
         builder.HasIndex(salesReturn => new { salesReturn.StoreId, salesReturn.ReturnNumber }).IsUnique();
         builder.HasIndex(salesReturn => new { salesReturn.OrderId, salesReturn.RequestedAt }).IsDescending(false, true);

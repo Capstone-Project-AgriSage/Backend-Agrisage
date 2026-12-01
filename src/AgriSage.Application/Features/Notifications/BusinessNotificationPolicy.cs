@@ -16,7 +16,9 @@ public static class BusinessNotificationPolicy
         or "RETURN_REQUESTED" or "RETURN_APPROVED" or "RETURN_REJECTED" or "RETURN_CANCELLED"
         or "RETURN_INSPECTION_COMPLETED" or "REFUND_PENDING" or "REFUND_COMPLETED"
         or "REFUND_FAILED" or "REFUND_CANCELLED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED"
-        or "ORDER_ITEM_REMAINING_CANCELLED";
+        or "ORDER_ITEM_REMAINING_CANCELLED"
+        or "RETURN_PICKUP_ASSIGNED" or "RETURN_PICKUP_SCHEDULED" or "RETURN_PICKUP_CANCELLED"
+        or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED";
 
     // With `facts`, debt, payment and credit-limit notifications name the amount, due date, order and Farmer (the type and
     // title stay the same, so the apps need no change); without them, or for other actions, the generic text below.
@@ -108,6 +110,12 @@ public static class BusinessNotificationPolicy
         "RETURN_REJECTED" => ("RETURN_RESULT", "Yêu cầu trả hàng bị từ chối", "Cửa hàng đã từ chối yêu cầu trả hàng. Vui lòng xem chi tiết hoặc liên hệ cửa hàng."),
         "RETURN_CANCELLED" => ("RETURN_RESULT", "Yêu cầu trả hàng đã được hủy", "Yêu cầu trả hàng đã được hủy. Vui lòng xem chi tiết đơn hàng."),
         "RETURN_INSPECTION_COMPLETED" => ("RETURN_RESULT", "Đã có kết quả kiểm tra hàng trả", "Cửa hàng đã kiểm tra hàng trả và cập nhật kết quả xử lý."),
+        // Return pickup by delivery staff (FLOW_4 §6a).
+        "RETURN_PICKUP_ASSIGNED" => ("RETURN_PICKUP_ASSIGNED", "Bạn được giao việc lấy hàng trả", "Vui lòng xem địa chỉ và giờ hẹn lấy hàng trả vừa được phân công."),
+        "RETURN_PICKUP_SCHEDULED" => ("RETURN_PICKUP", "Cửa hàng sẽ đến lấy hàng trả", "Nhân viên cửa hàng sẽ đến lấy hàng trả. Vui lòng xem giờ hẹn trong chi tiết yêu cầu trả hàng."),
+        "RETURN_PICKUP_CANCELLED" => ("RETURN_PICKUP_CANCELLED", "Việc lấy hàng trả đã được hủy", "Một việc lấy hàng trả của bạn đã được hủy hoặc chuyển cho người khác."),
+        "RETURN_PICKUP_COMPLETED" => ("RETURN_PICKUP", "Đã lấy hàng trả", "Nhân viên giao hàng đã lấy hàng trả và đang mang về cửa hàng."),
+        "RETURN_PICKUP_FAILED" => ("RETURN_PICKUP", "Chưa lấy được hàng trả", "Lần lấy hàng trả chưa thành công. Vui lòng xem lý do trong chi tiết yêu cầu trả hàng."),
         "REFUND_PENDING" => ("REFUND_REQUESTED", "Có yêu cầu hoàn tiền", "Có khoản hoàn tiền đang chờ xử lý. Vui lòng kiểm tra yêu cầu hoàn tiền."),
         "REFUND_COMPLETED" => ("REFUND_RESULT", "Hoàn tiền thành công", "Khoản hoàn tiền đã được xác nhận hoàn tất. Vui lòng kiểm tra chi tiết đơn hàng."),
         "REFUND_FAILED" => ("REFUND_RESULT", "Hoàn tiền không thành công", "Khoản hoàn tiền chưa thực hiện thành công. Vui lòng xem chi tiết hoặc liên hệ cửa hàng."),

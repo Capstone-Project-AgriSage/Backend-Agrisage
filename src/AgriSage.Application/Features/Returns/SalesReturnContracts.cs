@@ -4,8 +4,9 @@ namespace AgriSage.Application.Features.Returns;
 
 public sealed record ReturnItemRequest(Guid OrderItemId, long ReturnedBaseQuantity, string ReasonCode,
     Guid? DeliveryItemLotAllocationId = null, Guid? OriginalStockMovementItemId = null);
+// PickupAddressId: on /api/me/returns only, one of the Farmer's own addresses (FLOW_4 §6a); ignored on the staff route.
 public sealed record CreateReturnRequest(Guid OrderId, IReadOnlyList<ReturnItemRequest> Items,
-    string? ReasonSummary = null, string? Note = null);
+    string? ReasonSummary = null, string? Note = null, Guid? PickupAddressId = null);
 public sealed record ReturnReasonRequest(string Reason);
 public sealed record ReturnInspectionRequest(string ConditionStatus, string? InspectionNote = null);
 public sealed record SalesReturnListRequest : PaginationRequest
@@ -16,6 +17,8 @@ public sealed record SalesReturnListRequest : PaginationRequest
     public DateOnly? FromDate { get; init; }
     public DateOnly? ToDate { get; init; }
     public string? Search { get; init; }
+    // The open or latest pickup's status (FLOW_4 §6a), e.g. ASSIGNED for "waiting for the driver".
+    public string? PickupStatus { get; init; }
 }
 
 public sealed record ReturnableSource(Guid? DeliveryItemId, Guid? DeliveryItemLotAllocationId,
@@ -27,7 +30,8 @@ public sealed record ReturnableOrderItem(Guid OrderItemId, string Sku, string Pr
     decimal UnitPrice, long ConversionToBase, IReadOnlyList<ReturnableSource> Sources);
 public sealed record ReturnableResponse(Guid OrderId, string OrderNumber, string FulfillmentType, IReadOnlyList<ReturnableOrderItem> Items);
 public sealed record SalesReturnListItem(Guid Id, string ReturnNumber, Guid OrderId, string OrderNumber,
-    Guid? FarmerProfileId, string CustomerName, string Status, decimal TotalReturnAmount, decimal TotalRefundAmount, DateTimeOffset RequestedAt);
+    Guid? FarmerProfileId, string CustomerName, string Status, decimal TotalReturnAmount, decimal TotalRefundAmount, DateTimeOffset RequestedAt,
+    string ReceiveMethod = "CUSTOMER_DROP_OFF", string? PickupStatus = null);
 public sealed record SalesReturnItemResponse(Guid Id, Guid OrderItemId, Guid? DeliveryItemId,
     Guid? DeliveryItemLotAllocationId, Guid? OriginalStockMovementItemId, Guid InventoryLotId,
     long ReturnedBaseQuantity, decimal SellingUnitPriceSnapshot, long ConversionToBaseSnapshot,
@@ -40,7 +44,9 @@ public sealed record SalesReturnResponse(Guid Id, Guid StoreId, string ReturnNum
     Guid? InspectedBy, DateTimeOffset? InspectedAt, DateTimeOffset? CompletedAt,
     Guid? CancelledBy, DateTimeOffset? CancelledAt, string? CancelReason, string? ReasonSummary, string? Note,
     decimal TotalReturnAmount, decimal TotalDebtAdjustment, decimal TotalRefundAmount,
-    IReadOnlyList<SalesReturnItemResponse> Items, IReadOnlyList<RefundResponse> Refunds);
+    IReadOnlyList<SalesReturnItemResponse> Items, IReadOnlyList<RefundResponse> Refunds,
+    string ReceiveMethod = "CUSTOMER_DROP_OFF", Guid? PickupAddressId = null,
+    ReturnPickupContactResponse? SuggestedPickupContact = null, IReadOnlyList<ReturnPickupResponse>? Pickups = null);
 
 public interface ISalesReturnService
 {
@@ -56,6 +62,10 @@ public interface ISalesReturnService
     Task<SalesReturnResponse> ReceiveAsync(Guid id, CancellationToken token);
     Task<SalesReturnResponse> InspectAsync(Guid id, Guid itemId, ReturnInspectionRequest request, CancellationToken token);
     Task<SalesReturnResponse> CompleteInspectionAsync(Guid id, CancellationToken token);
+    Task<SalesReturnResponse> ChangeReceiveMethodAsync(Guid id, ReceiveMethodRequest request, CancellationToken token);
+    Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token);
+    Task<SalesReturnResponse> ChangePickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token);
+    Task<SalesReturnResponse> CancelPickupAsync(Guid id, ReturnReasonRequest request, CancellationToken token);
 }
 
 public interface IMySalesReturnService
