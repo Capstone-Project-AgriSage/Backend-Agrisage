@@ -109,7 +109,7 @@ public sealed class OwnerOnlyDebtDatabaseTests
         await Refused(p => p.GetRequiredService<IBankDebtPaymentService>().RejectAsync(paymentId, new("reason"), Token), "bank reject");
         await Refused(p => p.GetRequiredService<ICustomerCreditService>().StatusAsync(e.FarmerId, "SUSPENDED", new("reason"), Token), "credit suspend");
         await Refused(p => p.GetRequiredService<ICustomerCreditService>().StatusAsync(e.FarmerId, "BLOCKED", new("reason"), Token), "credit block");
-        await Refused(p => p.GetRequiredService<IDebtService>().ActionAsync(entryId, "CHANGE_DUE_DATE", "reason", null, new DateOnly(2099, 12, 1), "KHAC", Token), "change due date");
+        await Refused(p => p.GetRequiredService<IDebtService>().ActionAsync(entryId, "CHANGE_DUE_DATE", "reason", null, new DateOnly(2028, 12, 1), "KHAC", Token), "change due date");
 
         // Indirect path: the customer form suspends credit when AllowCreditPurchase is switched off.
         await Refused(p => UpdateCustomerAsync(p, allowCredit: false), "credit suspend through the customer form");
@@ -191,14 +191,14 @@ public sealed class OwnerOnlyDebtDatabaseTests
         await bank.RejectAsync(rejected.Id, new("Wrong reference"), Token);
         await debt.ManualAsync(e.FarmerId, new(200_000, new DateOnly(2026, 12, 1), "Old balance"), Token);
         await debt.ActionAsync(entryId, "ADJUST", "Price correction", 100_000, null, "KHAC", Token);
-        await debt.ActionAsync(entryId, "CHANGE_DUE_DATE", "Harvest delayed", null, new DateOnly(2099, 12, 1), "KHAC", Token);
+        await debt.ActionAsync(entryId, "CHANGE_DUE_DATE", "Harvest delayed", null, new DateOnly(2028, 12, 1), "KHAC", Token);
         var credit = s.ServiceProvider.GetRequiredService<ICustomerCreditService>();
         await credit.StatusAsync(e.FarmerId, "SUSPENDED", new("Late payer"), Token);
         Assert.Equal(FarmerCreditProfileStatus.Suspended, (await db.FarmerCreditProfiles.AsNoTracking().SingleAsync(Token)).Status);
         await credit.StatusAsync(e.FarmerId, "ACTIVE", new("Paid up"), Token);
 
         Assert.Equal(FarmerCreditProfileStatus.Active, (await db.FarmerCreditProfiles.AsNoTracking().SingleAsync(Token)).Status);
-        Assert.Equal(new DateOnly(2099, 12, 1), (await db.DebtEntries.AsNoTracking().SingleAsync(x => x.Id == entryId, Token)).DueDate);
+        Assert.Equal(new DateOnly(2028, 12, 1), (await db.DebtEntries.AsNoTracking().SingleAsync(x => x.Id == entryId, Token)).DueDate);
         Assert.Equal(PaymentStatus.Paid, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == confirmed.Id, Token)).Status);
         Assert.Equal(PaymentStatus.Failed, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == rejected.Id, Token)).Status);
     }
