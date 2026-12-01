@@ -1,4 +1,5 @@
 using AgriSage.Application.Common.Models;
+using AgriSage.Domain.Features.Debt;
 using AgriSage.Domain.Features.Debt.Entities;
 using FluentValidation;
 
@@ -99,6 +100,12 @@ public sealed class CropSeasonListRequestValidator : AbstractValidator<CropSeaso
     }
 }
 
+internal static class CropSeasonLimits
+{
+    internal const string HarvestLengthMessage = "A harvest lasts at most 365 days.";
+    internal const string HorizonMessage = "The harvest must end within the next three years.";
+}
+
 public sealed class CreateCropSeasonRequestValidator : AbstractValidator<CreateCropSeasonRequest>
 {
     public CreateCropSeasonRequestValidator()
@@ -107,6 +114,8 @@ public sealed class CreateCropSeasonRequestValidator : AbstractValidator<CreateC
         RuleFor(r => r.Name).NotEmpty().MaximumLength(150);
         RuleFor(r => r.CropType).MaximumLength(50);
         RuleFor(r => r.HarvestEnd).GreaterThan(r => r.HarvestStart);
+        RuleFor(r => r.HarvestEnd).Must((r, end) => end.DayNumber - r.HarvestStart.DayNumber <= DebtLimits.MaxHarvestDays)
+            .WithMessage(CropSeasonLimits.HarvestLengthMessage);
         RuleFor(r => r.GraceDays).InclusiveBetween(0, CropSeason.MaxGraceDays).When(r => r.GraceDays.HasValue);
         RuleFor(r => r.OrderWindowStart).LessThan(r => r.HarvestStart).When(r => r.OrderWindowStart.HasValue);
         RuleFor(r => r.SeasonalRuleId).NotEqual(Guid.Empty).When(r => r.SeasonalRuleId.HasValue);
@@ -119,6 +128,8 @@ public sealed class UpdateCropSeasonRequestValidator : AbstractValidator<UpdateC
     {
         RuleFor(r => r.Name).NotEmpty().MaximumLength(150);
         RuleFor(r => r.HarvestEnd).GreaterThan(r => r.HarvestStart);
+        RuleFor(r => r.HarvestEnd).Must((r, end) => end.DayNumber - r.HarvestStart.DayNumber <= DebtLimits.MaxHarvestDays)
+            .WithMessage(CropSeasonLimits.HarvestLengthMessage);
         RuleFor(r => r.GraceDays).InclusiveBetween(0, CropSeason.MaxGraceDays);
         RuleFor(r => r.Version).GreaterThanOrEqualTo(0);
         RuleFor(r => r.SeasonalRuleId).NotEqual(Guid.Empty).When(r => r.SeasonalRuleId.HasValue);
