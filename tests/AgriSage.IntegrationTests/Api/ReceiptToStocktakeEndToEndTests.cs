@@ -81,7 +81,7 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
         // Only the new lot moved between its snapshot and its count: completing is refused for that line alone.
         Assert.All(counted.GetProperty("items").EnumerateArray(), i => Assert.Equal(
             i.GetProperty("inventoryLotId").GetGuid() == lotId, i.GetProperty("isStale").GetBoolean()));
-        var stale = await owner.PostAsync($"/api/stocktakes/{stocktakeId}/complete", null, token);
+        var stale = await staff.PostAsync($"/api/stocktakes/{stocktakeId}/submit", null, token);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, stale.StatusCode);
         Assert.Contains(lotId.ToString(), await stale.Content.ReadAsStringAsync(token));
 
@@ -95,8 +95,9 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
             counts = new[] { new { itemId = line.GetProperty("id").GetGuid(), countedQuantity = 97L, reasonCode = "DAMAGED" } },
         }, token), token);
         Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsync($"/api/stocktakes/{stocktakeId}/complete", null, token)).StatusCode);
+        await OkAsync(await staff.PostAsync($"/api/stocktakes/{stocktakeId}/submit", null, token), token);
         var completed = await OkAsync(await owner.PostAsync($"/api/stocktakes/{stocktakeId}/complete", null, token), token);
-        Assert.Equal("COMPLETED", completed.GetProperty("status").GetString());
+        Assert.Equal("APPROVED", completed.GetProperty("status").GetString());
 
         // The lot's stock card balances: 0 + 100 in − 1 sold − 2 damaged = 97.
         var card = await OkAsync(await owner.GetAsync(

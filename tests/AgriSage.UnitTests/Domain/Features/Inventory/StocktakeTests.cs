@@ -53,9 +53,10 @@ public class StocktakeTests
         Assert.Throws<DomainException>(() => stocktake.AddItem(Guid.NewGuid(), 1, Now, 0));
 
         stocktake.RecordCount(item.Id, 10, StaffId, Now);
+        stocktake.Submit();
         stocktake.Complete(StaffId, Now);
 
-        Assert.Equal(StocktakeStatus.Completed, stocktake.Status);
+        Assert.Equal(StocktakeStatus.Approved, stocktake.Status);
         Assert.Throws<DomainException>(stocktake.Cancel);
     }
 
@@ -109,8 +110,9 @@ public class StocktakeTests
         Assert.Throws<DomainException>(() => stocktake.Complete(StaffId, Now.AddMinutes(30)));
 
         stocktake.RecordCount(stale.Id, 9, StaffId, Now.AddMinutes(25));
+        stocktake.Submit();
         stocktake.Complete(StaffId, Now.AddMinutes(30));
-        Assert.Equal(StocktakeStatus.Completed, stocktake.Status);
+        Assert.Equal(StocktakeStatus.Approved, stocktake.Status);
     }
 
     [Fact]
@@ -125,5 +127,47 @@ public class StocktakeTests
         Assert.Throws<DomainException>(() => stocktake.RefreshItem(Guid.NewGuid(), 9, Now, 0));
         Assert.Throws<DomainException>(() => stocktake.RefreshItem(item.Id, -1, Now, 0));
         Assert.Throws<DomainException>(() => stocktake.RefreshItem(item.Id, 9, Now, -1));
+    }
+
+    [Fact]
+    public void Submitted_counts_are_locked_and_approved_sheet_cannot_be_approved_again()
+    {
+        var s = CreateStocktake();
+        var item = s.AddItem(Guid.NewGuid(), 10, Now, 0);
+        s.Start(StaffId, Now);
+        s.RecordCount(item.Id, 9, StaffId, Now, "LOST");
+        Assert.Throws<DomainException>(() => s.Complete(StaffId, Now));
+        s.Submit();
+        Assert.Equal(StocktakeStatus.PendingApproval, s.Status);
+        Assert.Throws<DomainException>(() => s.RecordCount(item.Id, 8, StaffId, Now));
+        Assert.Throws<DomainException>(() => s.RefreshItem(item.Id, 10, Now, 0));
+        s.Complete(StaffId, Now);
+        Assert.Equal(StaffId, s.CompletedBy);
+        Assert.Throws<DomainException>(() => s.Complete(StaffId, Now));
+        Assert.Throws<DomainException>(() => s.RequireRecount());
+        Assert.Throws<DomainException>(() => s.RecordCount(item.Id, 8, StaffId, Now));
+        Assert.Throws<DomainException>(() => s.MarkDeleted(StaffId, Now));
+    }
+
+    [Fact]
+    public void Recount_requires_a_new_count_and_submission_before_approval()
+    {
+        var s = CreateStocktake();
+        var item = s.AddItem(Guid.NewGuid(), 10, Now, 0);
+        s.Start(StaffId, Now);
+        s.RecordCount(item.Id, 9, StaffId, Now, "LOST");
+        s.Submit();
+        s.RequireRecount("Check shelf two");
+        s.ResetForRecount(item.Id, 12, Now, 1, 100m);
+        Assert.Equal(StocktakeStatus.RecountRequired, s.Status);
+        Assert.Equal("Check shelf two", s.RecountReason);
+        Assert.Null(item.CountedQuantity);
+        Assert.Throws<DomainException>(() => s.Complete(StaffId, Now));
+        s.Start(StaffId, Now);
+        Assert.Throws<DomainException>(() => s.Submit());
+        s.RecordCount(item.Id, 12, StaffId, Now);
+        s.Submit();
+        s.Complete(StaffId, Now);
+        Assert.Equal(StocktakeStatus.Approved, s.Status);
     }
 }

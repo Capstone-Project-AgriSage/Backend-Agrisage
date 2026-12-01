@@ -25,7 +25,7 @@ public sealed record StocktakeItemResponse(Guid Id, Guid InventoryLotId, string 
     string? Note, Guid? CountedBy, DateTimeOffset? CountedAt, bool IsStale);
 public sealed record StocktakeResponse(Guid Id, string StocktakeNumber, string Status, string? Note, Guid CreatedBy,
     DateTimeOffset CreatedAt, Guid? StartedBy, DateTimeOffset? StartedAt, Guid? CompletedBy, DateTimeOffset? CompletedAt,
-    StocktakeTotals Totals, IReadOnlyList<StocktakeMovement> Movements, IReadOnlyList<StocktakeItemResponse> Items);
+    StocktakeTotals Totals, IReadOnlyList<StocktakeMovement> Movements, IReadOnlyList<StocktakeItemResponse> Items, string? RecountReason = null);
 
 public interface IStocktakeService
 {
@@ -33,6 +33,8 @@ public interface IStocktakeService
     Task<PagedResult<StocktakeListItem>> ListAsync(StocktakeListRequest request, CancellationToken token);
     Task<StocktakeResponse> GetAsync(Guid id, StocktakeDetailRequest request, CancellationToken token);
     Task<StocktakeResponse> StartAsync(Guid id, CancellationToken token);
+    Task<StocktakeResponse> SubmitAsync(Guid id, CancellationToken token);
+    Task<StocktakeResponse> RequestRecountAsync(Guid id, CancelStocktakeRequest request, CancellationToken token);
     Task<StocktakeResponse> CountAsync(Guid id, StocktakeCountsRequest request, CancellationToken token);
     Task<StocktakeResponse> RefreshStaleAsync(Guid id, CancellationToken token);
     Task<StocktakeResponse> CompleteAsync(Guid id, CancellationToken token);

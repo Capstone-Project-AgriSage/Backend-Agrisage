@@ -41,6 +41,14 @@ public sealed class StocktakesController(IStocktakeService service) : Controller
     [Authorize(Roles = ApiRoles.Manage)]
     public async Task<ActionResult<StocktakeResponse>> Complete(Guid id, CancellationToken token) => await service.CompleteAsync(id, token);
 
+    [HttpPost("{id:guid}/submit")]
+    public async Task<ActionResult<StocktakeResponse>> Submit(Guid id, CancellationToken token) => await service.SubmitAsync(id, token);
+
+    [HttpPost("{id:guid}/request-recount")]
+    [Authorize(Roles = ApiRoles.Manage)]
+    public async Task<ActionResult<StocktakeResponse>> RequestRecount(Guid id, CancelStocktakeRequest request, CancellationToken token) =>
+        await service.RequestRecountAsync(id, request, token);
+
     [HttpPost("{id:guid}/cancel")]
     public async Task<ActionResult<StocktakeResponse>> Cancel(Guid id, CancelStocktakeRequest request, CancellationToken token) =>
         await service.CancelAsync(id, request, token);
