@@ -1,27 +1,26 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Text;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Features.GoodsReceipts.Import;
 using ClosedXML.Excel;
 
 namespace AgriSage.Infrastructure.Spreadsheets;
 
-// The goods receipt template with ClosedXML (decision F-D7). Sheet "Receipt" = lines (header in row 1), "Products" =
-// reference list of purchasable packagings, "Guide" = instructions. Reading accepts the columns in any order, uses the
-// value of formula cells, and turns every cell into text for the Application (ReceiptSheetRow).
+// Native Vietnamese sheets use an instruction block and a row-5 header. Legacy English Receipt sheets remain
+// supported. Application contracts keep their canonical column keys and actual visible Excel row numbers.
 public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
 {
-    public const string ReceiptSheet = "Receipt";
-    public const string ProductsSheet = "Products";
-    public const string GuideSheet = "Guide";
+    public const string ReceiptSheet = "Nhập hàng";
+    public const int HeaderRow = 5;
+    internal static readonly string[] VietnameseHeaders = ["Mã sản phẩm", "Quy cách nhập", "Số lượng nhận", "Giá nhập / quy cách (đ)", "Số lô nhà sản xuất", "Hạn sử dụng", "Ngày sản xuất"];
+    public const string ProductsSheet = "Sản phẩm";
+    public const string GuideSheet = "Hướng dẫn";
 
     // A 2 MB .xlsx is a zip; the declared uncompressed sizes are checked before ClosedXML expands it (zip bomb guard
     // for honest headers; the endpoint is staff-only and rate limited).
     private const long MaxUncompressedBytes = 50L * 1024 * 1024;
     private const int MaxZipEntries = 500;
-
-    private static readonly string[] ProductColumns =
-        ["SKU", "ProductName", "Packaging", "Barcode", "ConversionToBase", "BaseUnit", "RequiresLotNumber", "RequiresExpiryDate"];
 
     public IReadOnlyList<ReceiptSheetRow> Read(Stream content, int maxRows)
     {
@@ -39,16 +38,21 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
 
         using (workbook)
         {
-            var sheet = workbook.Worksheets.TryGetWorksheet(ReceiptSheet, out var named) ? named : workbook.Worksheet(1);
-            var columns = MapHeader(sheet);
+            var sheet = workbook.Worksheets.TryGetWorksheet(ReceiptSheet, out var named) ? named
+                : workbook.Worksheets.TryGetWorksheet("Receipt", out var legacy) ? legacy : workbook.Worksheet(1);
+            var headers = Enumerable.Range(1, 10).Select(row => new { Row = row, Columns = MapHeader(sheet, row) }).ToList();
+            var header = headers.FirstOrDefault(h => ReceiptSheetColumns.Required.All(h.Columns.ContainsKey))
+                ?? headers.MaxBy(h => h.Columns.Count)!;
+            var headerRow = header.Row;
+            var columns = header.Columns;
             var missing = ReceiptSheetColumns.Required.Where(column => !columns.ContainsKey(column)).ToList();
             if (missing.Count > 0)
             {
-                throw FileError($"The sheet \"{sheet.Name}\" misses the column(s): {string.Join(", ", missing)} (header in row 1).");
+                throw FileError($"Trang '{sheet.Name}' thiếu cột: {string.Join(", ", missing)}. Giữ nguyên tiêu đề mẫu trong 10 dòng đầu.");
             }
 
             var rows = new List<ReceiptSheetRow>();
-            foreach (var row in sheet.RowsUsed().Where(row => row.RowNumber() > 1))
+            foreach (var row in sheet.RowsUsed().Where(row => row.RowNumber() > headerRow))
             {
                 string? Text(string column) => columns.TryGetValue(column, out var index) ? CellText(row.Cell(index)) : null;
 
@@ -79,71 +83,8 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
         }
     }
 
-    public byte[] CreateTemplate(IReadOnlyList<ReceiptTemplateProduct> products)
-    {
-        using var workbook = new XLWorkbook();
-
-        var receipt = workbook.AddWorksheet(ReceiptSheet);
-        WriteHeader(receipt, ReceiptSheetColumns.All);
-        SetColumn(receipt, 1, 18, "@");           // SKU as text (keeps leading zeros)
-        SetColumn(receipt, 2, 18, "@");           // Packaging
-        SetColumn(receipt, 3, 10, "0");           // Quantity
-        SetColumn(receipt, 4, 16, "#,##0.00");    // UnitCost
-        SetColumn(receipt, 5, 16, "@");           // LotNumber
-        SetColumn(receipt, 6, 14, "yyyy-mm-dd");  // ExpiryDate
-        SetColumn(receipt, 7, 16, "yyyy-mm-dd");  // ManufactureDate
-
-        var reference = workbook.AddWorksheet(ProductsSheet);
-        WriteHeader(reference, ProductColumns);
-        SetColumn(reference, 1, 18, "@");
-        SetColumn(reference, 2, 40, "@");
-        SetColumn(reference, 3, 18, "@");
-        SetColumn(reference, 4, 18, "@");
-        SetColumn(reference, 5, 16, "0");
-        SetColumn(reference, 6, 12, "@");
-        SetColumn(reference, 7, 18, "@");
-        SetColumn(reference, 8, 18, "@");
-        for (var index = 0; index < products.Count; index++)
-        {
-            var product = products[index];
-            var row = index + 2;
-            reference.Cell(row, 1).Value = product.Sku;
-            reference.Cell(row, 2).Value = product.ProductName;
-            reference.Cell(row, 3).Value = product.Packaging;
-            reference.Cell(row, 4).Value = product.Barcode ?? "";
-            reference.Cell(row, 5).Value = product.ConversionToBase;
-            reference.Cell(row, 6).Value = product.BaseUnit;
-            reference.Cell(row, 7).Value = product.RequiresLotTracking ? "YES" : "NO";
-            reference.Cell(row, 8).Value = product.RequiresExpiryDate ? "YES" : "NO";
-        }
-
-        var guide = workbook.AddWorksheet(GuideSheet);
-        string[] lines =
-        [
-            "HƯỚNG DẪN NHẬP KHO TỪ EXCEL (AgriSage)",
-            "1. Mỗi dòng của sheet Receipt là một dòng hàng nhập; dòng 1 là tiêu đề, không đổi tên cột.",
-            "2. SKU và Packaging: chép từ sheet Products (Packaging = tên quy cách hoặc mã vạch Barcode). Chỉ quy cách nhập hàng.",
-            "3. Quantity: số nguyên ≥ 1, tính theo quy cách (bao, thùng...). UnitCost: giá nhập của 1 quy cách, ≥ 0, tối đa 2 số lẻ, dùng dấu chấm.",
-            "4. LotNumber: bắt buộc khi RequiresLotNumber = YES. ExpiryDate: bắt buộc khi RequiresExpiryDate = YES, không nhập hàng đã hết hạn.",
-            "5. Ngày: dùng ô định dạng ngày, hoặc gõ yyyy-MM-dd hay dd/MM/yyyy. ManufactureDate không được sau hôm nay hay sau ExpiryDate.",
-            "6. Tối đa 500 dòng, file ≤ 2 MB. Nhà cung cấp, số và ngày hoá đơn được chọn trên màn hình khi tải file lên.",
-            "7. Xem trước (preview) để thấy lỗi từng ô; khi nhập, chỉ cần một dòng lỗi là không dòng nào được lưu.",
-            "8. Nhập xong được một phiếu NHÁP: kiểm tra, sửa nếu cần rồi bấm Xác nhận để cộng tồn kho."
-        ];
-        for (var index = 0; index < lines.Length; index++)
-        {
-            guide.Cell(index + 1, 1).Value = lines[index];
-        }
-
-        guide.Cell(1, 1).Style.Font.Bold = true;
-        guide.Column(1).Width = 120;
-
-        receipt.SetTabActive();
-        using var output = new MemoryStream();
-        workbook.SaveAs(output);
-
-        return output.ToArray();
-    }
+    public byte[] CreateTemplate(IReadOnlyList<ReceiptTemplateProduct> products) =>
+        VietnameseReceiptTemplateWriter.Create(products);
 
     private static void EnsureReasonableZip(Stream content)
     {
@@ -164,12 +105,18 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
     }
 
     // Header name → column number, matching ignoring case, spaces, underscores and dashes; the first occurrence wins.
-    private static Dictionary<string, int> MapHeader(IXLWorksheet sheet)
+    private static Dictionary<string, int> MapHeader(IXLWorksheet sheet, int headerRow)
     {
         var known = ReceiptSheetColumns.All.ToDictionary(Normalize, column => column);
+        for (var i = 0; i < VietnameseHeaders.Length; i++)
+            known[Normalize(VietnameseHeaders[i])] = ReceiptSheetColumns.All[i];
+        string[][] aliases = [["SKU", "Mã hàng"], ["Packaging", "Quy cách"], ["Quantity", "Số lượng"],
+            ["UnitCost", "Giá nhập", "Đơn giá nhập", "Đơn giá"], ["LotNumber", "Số lô"], ["ExpiryDate", "Hạn dùng"]];
+        foreach (var alias in aliases)
+            foreach (var label in alias.Skip(1)) known[Normalize(label)] = alias[0];
         var columns = new Dictionary<string, int>();
 
-        foreach (var cell in sheet.Row(1).CellsUsed())
+        foreach (var cell in sheet.Row(headerRow).CellsUsed())
         {
             if (known.TryGetValue(Normalize(CellText(cell) ?? ""), out var column))
             {
@@ -181,7 +128,9 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
     }
 
     private static string Normalize(string header) =>
-        new(header.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+        new(header.Normalize(NormalizationForm.FormD)
+            .Where(c => char.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark && char.IsLetterOrDigit(c))
+            .Select(c => c is 'đ' or 'Đ' ? 'd' : char.ToLowerInvariant(c)).ToArray());
 
     private static string? CellText(IXLCell cell)
     {
@@ -225,26 +174,6 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
             default:
                 return "#ERROR";
         }
-    }
-
-    private static void WriteHeader(IXLWorksheet sheet, IReadOnlyList<string> names)
-    {
-        for (var index = 0; index < names.Count; index++)
-        {
-            sheet.Cell(1, index + 1).Value = names[index];
-        }
-
-        var header = sheet.Range(1, 1, 1, names.Count).Style;
-        header.Font.Bold = true;
-        header.Fill.BackgroundColor = XLColor.FromHtml("#E2EFDA");
-        sheet.SheetView.FreezeRows(1);
-    }
-
-    private static void SetColumn(IXLWorksheet sheet, int column, double width, string format)
-    {
-        sheet.Column(column).Width = width;
-        sheet.Column(column).Style.NumberFormat.Format = format;
-        sheet.Cell(1, column).Style.NumberFormat.Format = "@";
     }
 
     private static ValidationException FileError(string message) =>

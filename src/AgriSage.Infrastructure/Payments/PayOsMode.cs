@@ -26,13 +26,17 @@ public static class PayOsMode
         throw new InvalidOperationException($"PayOS:Mode must be '{Real}' or '{Simulated}', not '{mode}'.");
     }
 
-    // The simulated gateway confirms payments without any money: it may only run in the Development environment.
-    public static void EnsureAllowed(bool simulated, bool isDevelopment)
+    public static bool IsAllowedOutsideDevelopment(IConfiguration configuration) =>
+        configuration.GetValue<bool>($"{PayOsOptions.SectionName}:{nameof(PayOsOptions.AllowSimulatedOutsideDevelopment)}");
+
+    // A deployed demo server must explicitly allow confirming payments without any money.
+    public static void EnsureAllowed(bool simulated, bool isDevelopment, bool allowedOutsideDevelopment = false)
     {
-        if (simulated && !isDevelopment)
+        if (simulated && !isDevelopment && !allowedOutsideDevelopment)
         {
             throw new InvalidOperationException(
-                $"PayOS:Mode={Simulated} moves no money and is allowed only in the Development environment. Use PayOS:Mode={Real}.");
+                $"PayOS:Mode={Simulated} moves no money: outside Development it also needs " +
+                $"PayOS:{nameof(PayOsOptions.AllowSimulatedOutsideDevelopment)}=true. Use PayOS:Mode={Real} for real payments.");
         }
     }
 }

@@ -20,7 +20,7 @@ public sealed class MySalesReturnsController(IMySalesReturnService service) : Co
         return CreatedAtAction(nameof(Get), new { id = response.Id }, response);
     }
     [HttpGet]
-    public async Task<ActionResult<PagedResult<SalesReturnListItem>>> List([FromQuery] PaginationRequest request, CancellationToken token) => await service.ListAsync(request, token);
+    public async Task<ActionResult<PagedResult<SalesReturnListItem>>> List([FromQuery] PaginationRequest request, CancellationToken token, [FromQuery] Guid? orderId = null) => await service.ListAsync(request, token, orderId);
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<SalesReturnResponse>> Get(Guid id, CancellationToken token) => await service.GetAsync(id, token);
     [HttpPost("{id:guid}/cancel")]

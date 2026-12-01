@@ -15,8 +15,8 @@ public sealed class MySalesReturnService(IAgriSageDbContext context, ICurrentUse
         FarmerReturnView.Redact(await service.CreateForAsync(request, await FarmerAsync(token), token));
     public async Task<SalesReturnResponse> GetAsync(Guid id, CancellationToken token) =>
         FarmerReturnView.Redact(await queries.GetAsync(id, await FarmerAsync(token), token));
-    public async Task<PagedResult<SalesReturnListItem>> ListAsync(PaginationRequest request, CancellationToken token) =>
-        await queries.ListAsync(new() { Page = request.Page, PageSize = request.PageSize }, await FarmerAsync(token), token);
+    public async Task<PagedResult<SalesReturnListItem>> ListAsync(PaginationRequest request, CancellationToken token, Guid? orderId = null) =>
+        await queries.ListAsync(new() { Page = request.Page, PageSize = request.PageSize, OrderId = orderId }, await FarmerAsync(token), token);
     public async Task<SalesReturnResponse> CancelAsync(Guid id, ReturnReasonRequest request, CancellationToken token) =>
         FarmerReturnView.Redact(await service.CancelForAsync(id, request, await FarmerAsync(token), token));
     private async Task<Guid> FarmerAsync(CancellationToken token)

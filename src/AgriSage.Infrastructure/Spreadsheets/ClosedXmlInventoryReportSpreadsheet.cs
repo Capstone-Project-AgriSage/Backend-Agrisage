@@ -8,11 +8,13 @@ public sealed class ClosedXmlInventoryReportSpreadsheet : IInventoryReportSpread
     public byte[] Export(InventoryMovementReportResponse report)
     {
         using var book = new XLWorkbook();
-        var sheet = book.AddWorksheet("Nhap-xuat-ton");
-        sheet.Cell(1, 1).Value = $"Nhập–xuất–tồn {report.FromDate:dd/MM/yyyy} – {report.ToDate:dd/MM/yyyy}";
-        string[] headers = ["SKU", "Sản phẩm", "Đơn vị", "Tồn đầu", "Giá trị đầu", "Nhập", "Khách trả",
-            "Điều chỉnh tăng", "Xuất bán", "Điều chỉnh giảm", "Đảo giao dịch", "Tồn cuối", "Giá trị cuối"];
-        for (var c = 0; c < headers.Length; c++) sheet.Cell(3, c + 1).Value = headers[c];
+        var sheet = book.AddWorksheet("Nhập xuất tồn");
+        VietnameseSpreadsheetStyle.Setup(sheet);
+        VietnameseSpreadsheetStyle.TextLine(sheet, 1, 13, $"NHẬP XUẤT TỒN – {report.FromDate:dd/MM/yyyy} đến {report.ToDate:dd/MM/yyyy}", true);
+        VietnameseSpreadsheetStyle.TextLine(sheet, 2, 13, "Số lượng theo đơn vị cơ sở của từng sản phẩm. Giá trị bằng đồng (VND). Số âm là giảm kho. Xem cách đọc tại trang Hướng dẫn.");
+        string[] headers = ["Mã sản phẩm", "Tên sản phẩm", "Đơn vị cơ sở", "Tồn đầu kỳ", "Giá trị đầu kỳ (đ)", "Nhập kho", "Khách trả",
+            "Điều chỉnh tăng", "Xuất bán", "Điều chỉnh giảm", "Đảo giao dịch", "Tồn cuối kỳ", "Giá trị cuối kỳ (đ)"];
+        VietnameseSpreadsheetStyle.Header(sheet, 3, headers);
         var row = 4;
         foreach (var r in report.Rows) {
             // Text uses Value, never FormulaA1: supplier/product names cannot inject spreadsheet formulas.
@@ -24,11 +26,37 @@ public sealed class ClosedXmlInventoryReportSpreadsheet : IInventoryReportSpread
             row++;
         }
         sheet.Range(3, 1, Math.Max(3, row - 1), headers.Length).SetAutoFilter();
-        sheet.Row(3).Style.Font.Bold = true;
-        sheet.Row(3).Style.Fill.BackgroundColor = XLColor.LightGreen;
-        sheet.SheetView.FreezeRows(3);
         sheet.Columns(1, headers.Length).AdjustToContents(8, 45);
-        if (row > 4) sheet.Range(4, 4, row - 1, headers.Length).Style.NumberFormat.Format = "#,##0.##";
+        sheet.Column(1).Width = 28; sheet.Column(2).Width = 50; sheet.Column(3).Width = 20;
+        sheet.Columns(4, 13).Width = 23;
+        if (row > 4)
+        {
+            sheet.Range(4, 4, row - 1, headers.Length).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.QuantityFormat;
+            sheet.Range(4, 5, row - 1, 5).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
+            sheet.Range(4, 13, row - 1, 13).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
+            sheet.Range(4, 2, row - 1, 2).Style.Alignment.WrapText = true;
+            sheet.Rows(4, row - 1).Height = 34;
+        }
+        // Quantities of different base units cannot be summed into one meaningful total.
+        sheet.Cell(row, 1).Value = "Tổng giá trị (đ)";
+        sheet.Cell(row, 5).Value = report.Totals.OpeningValue;
+        sheet.Cell(row, 13).Value = report.Totals.ClosingValue;
+        sheet.Range(row, 1, row, 13).Style.Font.Bold = true;
+        sheet.Range(row, 4, row, 13).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
+        var guide = book.AddWorksheet("Hướng dẫn");
+        VietnameseSpreadsheetStyle.Setup(guide); guide.Columns(1, 3).Width = 45;
+        VietnameseSpreadsheetStyle.TextLine(guide, 1, 3, "CÁCH ĐỌC BÁO CÁO NHẬP XUẤT TỒN", true);
+        string[] notes = [
+            "Kỳ báo cáo ghi theo ngày/tháng/năm trên dòng đầu. Dữ liệu xuất theo bộ lọc ngày, danh mục và từ khóa đã chọn trên màn hình.",
+            "Mỗi dòng là một sản phẩm. Các cột số lượng dùng đơn vị cơ sở ở cột C, không phải số thùng hay số bao nhập.",
+            "Giá trị đầu kỳ và giá trị cuối kỳ tính bằng đồng (VND). Đây là giá trị tồn kho, không phải giá bán hoặc doanh thu.",
+            "Tồn cuối = tồn đầu + nhập kho + khách trả + điều chỉnh tăng + xuất bán + điều chỉnh giảm + đảo giao dịch. Giữ nguyên dấu của từng cột.",
+            "Xuất bán và điều chỉnh giảm thường là số âm. Đảo giao dịch có thể tăng hoặc giảm kho tùy giao dịch bị đảo.",
+            "Tổng giá trị ở cuối bảng không cộng số lượng các sản phẩm khác đơn vị. Báo cáo không có dữ liệu vẫn hiển thị tiêu đề và tổng giá trị.",
+            "File dùng để đọc báo cáo, không dùng làm mẫu nhập hàng. Muốn nhập hàng, tải mẫu tại Phiếu nhập hàng > Nhập từ Excel."
+        ];
+        for (var i = 0; i < notes.Length; i++)
+        { VietnameseSpreadsheetStyle.TextLine(guide, i + 3, 3, notes[i]); guide.Row(i + 3).Height = 42; }
         using var stream = new MemoryStream(); book.SaveAs(stream); return stream.ToArray();
     }
 }

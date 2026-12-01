@@ -312,15 +312,20 @@ Multipart form: `file` (.xlsx, ≤ 2 MB, ≤ 500 data rows) and the header field
 Preview and import use the `upload` rate limit (30 requests/min per client).
 
 **Template** (generated per store):
-- sheet `Receipt` — header row only, columns formatted (SKU/Packaging/LotNumber as text so leading zeros stay, dates
-  as `yyyy-mm-dd`);
-- sheet `Products` — every ACTIVE store product (not DISCONTINUED) with each ACTIVE **purchase** packaging:
+- sheet `Nhập hàng` — Vietnamese titles/instructions in rows 1–3, header row 5, data starts at row 6.
+  Headers: `Mã sản phẩm`, `Quy cách nhập`, `Số lượng nhận`, `Giá nhập / quy cách (đ)`, `Số lô nhà sản xuất`,
+  `Hạn sử dụng`, `Ngày sản xuất`. SKU/packaging/lot are text (leading zeros preserved), dates display `dd/mm/yyyy`,
+  money uses numeric cells with 2 decimals. Includes catalogue dropdowns, input prompts and quantity/cost/lot validations.
+- sheet `Sản phẩm` — every ACTIVE store product (not DISCONTINUED) with each ACTIVE **purchase** packaging:
   `SKU` (store SKU or product SKU), `ProductName`, `Packaging` (packaging name, else unit name), `Barcode`,
-  `ConversionToBase`, `BaseUnit`, `RequiresLotNumber`, `RequiresExpiryDate` (YES/NO); at most 5,000 lines;
-- sheet `Guide` — instructions in Vietnamese.
+  `ConversionToBase`, `BaseUnit`, `RequiresLotNumber`, `RequiresExpiryDate` displayed in Vietnamese (`Có`/`Không`);
+  at most 5,000 lines. Dropdowns use named ranges, not inline lists limited to 255 characters.
+- sheet `Hướng dẫn` — Vietnamese date, per-packaging cost and manufacturer lot instructions, plus an isolated example
+  that is never imported. Template remains empty until staff enter actual receipt lines.
 
-Receipt sheet columns (the sheet named `Receipt`, else the first sheet; header in row 1; names match ignoring
-case, spaces, `_` and `-`; any order; unknown columns ignored; empty rows skipped):
+Reader prefers `Nhập hàng`, then legacy `Receipt`, then the first sheet. Finds the first complete header within rows
+1–10. Vietnamese/English names, including unaccented Vietnamese, match ignoring case and punctuation. Legacy English
+row-1 templates still work. Unknown columns and empty rows are ignored. Canonical API error column keys remain:
 
 | Column | Required | Meaning |
 |---|---|---|
@@ -350,7 +355,8 @@ Formula cells are read as their value.
 }
 ```
 
-`rowNumber` is the Excel row; `errors[].column` is one of the sheet columns (or `Row`); `subtotalAmount` sums the
+`rowNumber` is the actual visible Excel row (first new-template data row = 6, old template = 2);
+`errors[].column` is one of the canonical sheet columns (or `Row`); `subtotalAmount` sums the
 valid rows only.
 
 Rules:
@@ -557,3 +563,21 @@ their expiry.
 | F-D5 | Reports are Manage-only and owned by the flow whose data they read |
 | F-D6 | Lots are marked EXPIRED by `POST /api/inventory/lots/expire-due`; sale/reservation checks still use the expiry date |
 | F-D7 | Excel import uses ClosedXML 0.105.1 (MIT, approved 2026-10-03), only inside `Infrastructure/Spreadsheets`; F4.3 was done by the lead |
+
+
+## Exchange corrections (2026-12-01)
+
+- Exchange approve, complete-inspection and complete routes use Operate roles and their existing
+  EXCHANGES.APPROVE / COMPLETE_INSPECTION / COMPLETE permission checks. SALES_STAFF receives these
+  defaults; explicit permission denials still apply. Reject remains Manage-only.
+- Exchangeable responses include optional exchangeBlockedReason. A completed exchange blocks any new
+  exchange against that original order, including a partial exchange. Create checks this under the
+  original order lock, after the idempotency lookup so retries of the same request remain valid.
+- Ordinary returns retain their remaining-quantity rules and ownership checks.
+
+- Apply `20261201090000_ExchangeStaffDefaults` on existing installations to add the three missing
+  SALES_STAFF role grants. Existing role denials and member overrides remain effective. No schema changes.
+- GET `/api/me/returns` accepts optional `orderId`; it is intersected with the authenticated farmer scope.
+
+- Staff order summaries now include `products: [{ productName, packagingName, quantity }]` for identifying
+  the purchased goods in the exchange order selector. Full order lines still come from order detail.

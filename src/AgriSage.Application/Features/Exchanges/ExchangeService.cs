@@ -47,6 +47,8 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         var order = await returnQueries.OrderAsync(orderId, await ActiveStore.GetIdAsync(db, token), farmer, false, token);
         RequireCompleted(order);
         var result = await returnQueries.ReturnableAsync(orderId, farmer, token);
+        if (await HasCompletedExchangeAsync(orderId, token))
+            result = result with { ExchangeBlockedReason = "Đơn hàng này đã đổi hàng thành công. Không thể tiếp tục đổi từ đơn gốc." };
         return mine ? FarmerReturnView.Redact(result) : result;
     }
     public async Task<ExchangeResponse> CreateAsync(CreateExchangeRequest request, bool mine, CancellationToken token)
@@ -63,6 +65,8 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             await tx.CommitAsync(token); return await DetailAsync(existing.Id, farmer, token);
         }
         var order = await returnQueries.OrderAsync(request.OrderId, store, farmer, false, token); RequireCompleted(order);
+        if (await HasCompletedExchangeAsync(order.Id, token))
+            throw new BusinessRuleException("Đơn hàng này đã đổi hàng thành công. Không thể tiếp tục đổi từ đơn gốc.");
         var returned = await returns.CreateCoreAsync(order, new(request.OrderId, request.Items, request.Reason), actor, token);
         var replacement = await builder.BuildAsync(Draft(order, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
         var exchange = new SalesExchange(returned, request.RequestKey, hash, actor, request.Reason.Trim());
@@ -229,6 +233,8 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
     private static OrderDraft Draft(Order o, IReadOnlyList<OrderItemRequest> items, bool snapshots = false) => new(
         OrderSource.Counter, o.CustomerType, SettlementType.FullPayment, FulfillmentType.Pickup, items,
         o.FarmerProfileId, o.CustomerNameSnapshot, o.CustomerPhoneSnapshot, Note: "Exchange for " + o.OrderNumber, AllowPriceOverride: snapshots);
+    private Task<bool> HasCompletedExchangeAsync(Guid orderId, CancellationToken token) =>
+        db.SalesExchanges.AsNoTracking().AnyAsync(e => e.OrderId == orderId && e.Status == ExchangeStatus.Completed, token);
     private static void RequireCompleted(Order o)
     { if (o.Status != OrderStatus.Completed) throw new BusinessRuleException("Only a completed order is eligible for exchange."); }
 }

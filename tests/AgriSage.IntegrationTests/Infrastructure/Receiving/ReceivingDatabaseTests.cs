@@ -687,8 +687,8 @@ public class ReceivingDatabaseTests
         Assert.Equal(UnitName(env.BoxUnit), row.Cell(3).GetString());
         Assert.Equal(6, row.Cell(5).GetValue<int>());
         Assert.Equal(UnitName(env.BottleUnit), row.Cell(6).GetString());
-        Assert.Equal("YES", row.Cell(7).GetString());
-        Assert.Equal("YES", row.Cell(8).GetString());
+        Assert.Equal("Có", row.Cell(7).GetString());
+        Assert.Equal("Có", row.Cell(8).GetString());
     }
 
     [RealDbFact]

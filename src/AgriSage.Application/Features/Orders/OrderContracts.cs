@@ -132,6 +132,7 @@ public sealed record OrderResponse(
     DebtSeasonReference? OriginSeason = null,
     DateOnly? ExpectedDueDate = null);
 
+public sealed record OrderListProduct(string ProductName, string PackagingName, long Quantity);
 public sealed record OrderListItem(
     Guid Id,
     string OrderNumber,
@@ -145,4 +146,5 @@ public sealed record OrderListItem(
     decimal TotalAmount,
     int ItemCount,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? ConfirmedAt);
+    DateTimeOffset? ConfirmedAt,
+    IReadOnlyList<OrderListProduct>? Products = null);

@@ -321,8 +321,10 @@ Real payOS needs keys and a public webhook URL, so the whole online flow can als
 - The `checkoutUrl` of a simulated link is the `PayOS:ReturnUrl` with `?simulated=1&orderCode=…` added, `qrCode` is `SIMULATED`, and
   `providerPaymentLinkId` starts with `sim-`: the web app shows its test button when `simulated=1` is in the URL, and a simulated
   payment is recognisable in the database.
-- Safety: the API **refuses to start** with `Simulated` unless the environment is Development; an unknown `PayOS:Mode` is a startup
-  error too. Never turn it on in a shared or production deployment.
+- The API **refuses to start** with `Simulated` outside Development unless the demo server explicitly sets
+  `PayOS:AllowSimulatedOutsideDevelopment=true` (lead request, 2026-12-01). This keeps the server in Production while allowing
+  payments without money; it does not expose Development pages or change roles/ownership. Real payment deployments keep
+  `PayOS:Mode=Real` (default). An unknown `PayOS:Mode` is still a startup error.
 
 Kept from NutriPlan: SDK verification, `success && code == "00"`, a link expiry, 200 for the registration
 test. Not repeated: cancelling a payment because the return URL says `cancel=true` (only payOS's own cancel or

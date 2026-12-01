@@ -105,14 +105,16 @@ public sealed class OrderService(
             {
                 o.Id, o.OrderNumber, o.Source, o.CustomerType, o.CustomerNameSnapshot, o.CustomerPhoneSnapshot,
                 o.SettlementType, o.FulfillmentType, o.Status, o.TotalAmount, ItemCount = o.Items.Count(),
-                o.CreatedAt, o.ConfirmedAt
+                o.CreatedAt, o.ConfirmedAt,
+                Products = o.Items.Where(i => i.DeletedAt == null).OrderBy(i => i.CreatedAt).ThenBy(i => i.Id)
+                    .Select(i => new OrderListProduct(i.ProductNameSnapshot, i.PackagingNameSnapshot, i.Quantity)).ToList()
             })
             .ToListAsync(cancellationToken);
 
         var items = rows.Select(o => new OrderListItem(
             o.Id, o.OrderNumber, EnumText.Format(o.Source), EnumText.Format(o.CustomerType), o.CustomerNameSnapshot,
             o.CustomerPhoneSnapshot, EnumText.Format(o.SettlementType), EnumText.Format(o.FulfillmentType),
-            EnumText.Format(o.Status), o.TotalAmount, o.ItemCount, o.CreatedAt, o.ConfirmedAt)).ToList();
+            EnumText.Format(o.Status), o.TotalAmount, o.ItemCount, o.CreatedAt, o.ConfirmedAt, o.Products)).ToList();
 
         return new PagedResult<OrderListItem>(items, request.Page, request.PageSize, total);
     }

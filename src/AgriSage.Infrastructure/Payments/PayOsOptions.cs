@@ -22,6 +22,9 @@ public sealed class PayOsOptions
     // Real (default) talks to payOS; Simulated swaps in an in-memory gateway that moves no money (see PayOsMode).
     public string Mode { get; init; } = PayOsMode.Real;
 
+    // A deployed demo server must explicitly opt in to payments that move no money.
+    public bool AllowSimulatedOutsideDevelopment { get; init; }
+
     public bool IsConfigured =>
         !string.IsNullOrWhiteSpace(ClientId) && !string.IsNullOrWhiteSpace(ApiKey) && !string.IsNullOrWhiteSpace(ChecksumKey)
         && Uri.TryCreate(ReturnUrl, UriKind.Absolute, out _) && Uri.TryCreate(CancelUrl, UriKind.Absolute, out _)

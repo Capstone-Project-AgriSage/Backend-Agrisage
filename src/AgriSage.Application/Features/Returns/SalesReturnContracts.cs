@@ -25,7 +25,8 @@ public sealed record ReturnableSource(Guid? DeliveryItemId, Guid? DeliveryItemLo
 public sealed record ReturnableOrderItem(Guid OrderItemId, string Sku, string ProductName,
     long FulfilledBaseQuantity, long AlreadyReturnedBaseQuantity, long ReturnableBaseQuantity,
     decimal UnitPrice, long ConversionToBase, IReadOnlyList<ReturnableSource> Sources);
-public sealed record ReturnableResponse(Guid OrderId, string OrderNumber, string FulfillmentType, IReadOnlyList<ReturnableOrderItem> Items);
+public sealed record ReturnableResponse(Guid OrderId, string OrderNumber, string FulfillmentType, IReadOnlyList<ReturnableOrderItem> Items,
+    string? ExchangeBlockedReason = null);
 public sealed record SalesReturnListItem(Guid Id, string ReturnNumber, Guid OrderId, string OrderNumber,
     Guid? FarmerProfileId, string CustomerName, string Status, decimal TotalReturnAmount, decimal TotalRefundAmount, DateTimeOffset RequestedAt);
 public sealed record SalesReturnItemResponse(Guid Id, Guid OrderItemId, Guid? DeliveryItemId,
@@ -62,7 +63,7 @@ public interface IMySalesReturnService
 {
     Task<ReturnableResponse> ReturnableAsync(Guid orderId, CancellationToken token);
     Task<SalesReturnResponse> CreateAsync(CreateReturnRequest request, CancellationToken token);
-    Task<PagedResult<SalesReturnListItem>> ListAsync(PaginationRequest request, CancellationToken token);
+    Task<PagedResult<SalesReturnListItem>> ListAsync(PaginationRequest request, CancellationToken token, Guid? orderId = null);
     Task<SalesReturnResponse> GetAsync(Guid id, CancellationToken token);
     Task<SalesReturnResponse> CancelAsync(Guid id, ReturnReasonRequest request, CancellationToken token);
 }

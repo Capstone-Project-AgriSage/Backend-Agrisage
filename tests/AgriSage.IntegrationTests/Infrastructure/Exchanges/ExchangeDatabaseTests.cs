@@ -23,6 +23,7 @@ using AgriSage.Domain.Features.Payments.Entities;
 using AgriSage.Domain.Features.Payments.Enums;
 using AgriSage.Domain.Features.Pricing.Entities;
 using AgriSage.Domain.Features.Products.Entities;
+using AgriSage.Domain.Features.Stores.Entities;
 using AgriSage.Infrastructure.Persistence;
 using AgriSage.IntegrationTests.Infrastructure.Payments;
 using AgriSage.IntegrationTests.Infrastructure.Persistence;
@@ -67,11 +68,25 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
         var (customer, store, farmer) = await session.SeedAsync(setup);
         var adminRole = new Role(RoleCode.Admin, "Admin"); var admin = new User(adminRole.Id, "Exchange tester", "hash", "exchange-admin@example.test", null);
         setup.AddRange(adminRole, admin);
+        var ownerRole = new Role(RoleCode.StoreOwner, "Owner");
+        var staffRole = new Role(RoleCode.SalesStaff, "Sales staff");
+        var staff = new User(staffRole.Id, "Exchange staff", "hash", "exchange-staff@example.test", null);
+        var member = new StoreMember(store.Id, staff.Id);
+        setup.AddRange(ownerRole, staffRole, staff, member);
+        foreach (var definition in PermissionCatalog.Entries.Where(d => d.DefaultRoles.Contains("STORE_OWNER")))
+            setup.RolePermissions.Add(new RolePermission(ownerRole.Id, definition.Id, true));
+        // Pre-upgrade staff grants omit the newly enabled steps. The migration fills them in.
+        foreach (var definition in PermissionCatalog.Entries.Where(d => d.DefaultRoles.Contains("SALES_STAFF")
+                     && d.Code is not ("EXCHANGES.APPROVE" or "EXCHANGES.COMPLETE_INSPECTION" or "EXCHANGES.COMPLETE")))
+            setup.RolePermissions.Add(new RolePermission(staffRole.Id, definition.Id, true));
         foreach (var definition in PermissionCatalog.Entries.Where(d => d.DefaultRoles.Contains("FARMER")))
             setup.RolePermissions.Add(new RolePermission(customer.RoleId, definition.Id, true));
         var prices = new PriceList(store.Id, "EX-PRICE", "Exchange price", DateTimeOffset.UtcNow.AddDays(-1), isWalkInDefault: true); prices.Activate();
         var category = new Category("EX", "Exchange"); var unit = new Unit("BOTTLE", "Bottle");
         setup.AddRange(prices, category, unit); await setup.SaveChangesAsync(Token);
+        var defaultsSql = new AgriSage.Infrastructure.Persistence.Migrations.ExchangeStaffDefaults().UpOperations
+            .OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>().Single().Sql;
+        await setup.Database.ExecuteSqlRawAsync(defaultsSql, Token);
         session.CurrentUser.UserId = admin.Id; session.CurrentUser.Role = "ADMIN";
         async Task<T> Run<T>(Func<ExchangeService, Task<T>> call)
         { await using var db = session.NewContext(); return await call(Services(db, session.CurrentUser).Exchange); }
@@ -141,6 +156,15 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             Assert.Equal(0, otherCustomerList.TotalCount);
             Assert.Equal(new ExchangeSummaryResponse(0m, 0m, 0m), otherCustomerList.Summary);
             session.CurrentUser.UserId = admin.Id; session.CurrentUser.Role = "ADMIN";
+            if (scenario == 1)
+            {
+                session.CurrentUser.UserId = staff.Id; session.CurrentUser.Role = "SALES_STAFF";
+                // An explicit member denial still wins over the new default.
+                var denial = new StoreMemberPermission(member.Id, PermissionCatalog.ByCode["EXCHANGES.APPROVE"].Id, false);
+                setup.Add(denial); await setup.SaveChangesAsync(Token);
+                await Assert.ThrowsAsync<ForbiddenException>(() => Run(s => s.ApproveAsync(created.Id, Token)));
+                denial.SetGrant(null); await setup.SaveChangesAsync(Token);
+            }
             await Run(s => s.ApproveAsync(created.Id, Token)); await Run(s => s.ReceiveAsync(created.Id, Token));
             await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.FinishInspectionAsync(created.Id, Token)));
             foreach (var line in created.Return.Items) await Run(s => s.InspectAsync(created.Id, line.Id, new(damaged ? "DAMAGED" : "RESELLABLE", "Checked"), Token));
@@ -169,7 +193,13 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             }
             var finished = await Run(s => s.CompleteAsync(created.Id, completion, Token));
             Assert.Equal("COMPLETED", finished.Status); Assert.NotNull(finished.ReplacementOrderId);
+            session.CurrentUser.UserId = admin.Id; session.CurrentUser.Role = "ADMIN";
+            Assert.NotNull((await Run(s => s.ExchangeableAsync(order.Id, false, Token))).ExchangeBlockedReason);
+            var blockedExchange = await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.CreateAsync(request with { RequestKey = Guid.NewGuid() }, false, Token)));
+            Assert.Contains("đã đổi hàng thành công", blockedExchange.Message);
+            Assert.Equal(created.Id, (await Run(s => s.CreateAsync(request, false, Token))).Id);
             Assert.Equal(finished.ReplacementOrderId, (await Run(s => s.CompleteAsync(created.Id, completion, Token))).ReplacementOrderId);
+            session.CurrentUser.UserId = admin.Id; session.CurrentUser.Role = "ADMIN";
             await using var verify = session.NewContext();
             Assert.Equal(98 + (damaged ? 0 : 2), (await verify.InventoryLots.Include(l => l.Balance).SingleAsync(l => l.Id == oldLot.Id, Token)).Balance.QuantityOnHand);
             Assert.Equal(9, (await verify.InventoryLots.Include(l => l.Balance).SingleAsync(l => l.Id == newLot.Id, Token)).Balance.QuantityOnHand);

@@ -51,6 +51,13 @@ Quy trình: Tải mẫu -> Điền -> Preview -> Import.
 - **Tải mẫu**: `GET /api/goods-receipts/import-template` (trả file `.xlsx`).
 - **Preview**: `POST /api/goods-receipts/import/preview` (form-data: `file` + các trường header như `supplierId`). Màn hình hiển thị danh sách dòng hợp lệ và các lỗi từng dòng (`errors`).
 - **Import (Lưu nháp)**: `POST /api/goods-receipts/import` (giống Preview). Trả về ID của phiếu nhập nháp. Sau đó FE chuyển sang màn hình Chi tiết phiếu nhập để staff xác nhận.
+- Mẫu mới gồm `Nhập hàng`, `Sản phẩm`, `Hướng dẫn`. Điền từ dòng 6, giữ nguyên tiêu đề dòng 5.
+  Mẫu cũ `Receipt` với tiêu đề tiếng Anh ở dòng 1 vẫn được đọc. `rowNumber` luôn là số dòng thực tế trong file.
+- Hướng dẫn ngay trên FE: ngày gõ `2028-06-30` (= 30/06/2028); giá `80000` là giá mua **một quy cách**,
+  không có dấu phân cách hàng nghìn hay ký hiệu đ; số lô chép trên bao bì và giữ số 0 đầu.
+- Preview hiển thị cả ngày sản xuất và lỗi theo tên cột tiếng Việt. Chọn lại file sau khi sửa phải kiểm tra lại.
+- Báo cáo xuất Excel có trang `Nhập xuất tồn` và `Hướng dẫn`, tiêu đề/kỳ báo cáo tiếng Việt,
+  tiền tính bằng VND, số lượng theo đơn vị cơ sở và tổng giá trị cuối bảng. Xuất toàn bộ kết quả theo bộ lọc.
 
 ---
 

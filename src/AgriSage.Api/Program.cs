@@ -16,9 +16,10 @@ if (commands.Count > 0)
 builder.AddLocalSettingsFile();
 
 builder.Services.AddApplication();
-// PayOS:Mode=Simulated confirms payments without money: Development only, checked before anything else is registered.
+// Simulated payments move no money: Development, or a deployed demo server that explicitly allows them.
 var simulatedPayments = AgriSage.Infrastructure.Payments.PayOsMode.IsSimulated(builder.Configuration);
-AgriSage.Infrastructure.Payments.PayOsMode.EnsureAllowed(simulatedPayments, builder.Environment.IsDevelopment());
+AgriSage.Infrastructure.Payments.PayOsMode.EnsureAllowed(simulatedPayments, builder.Environment.IsDevelopment(),
+    AgriSage.Infrastructure.Payments.PayOsMode.IsAllowedOutsideDevelopment(builder.Configuration));
 // AiService:Mode=Simulated returns made-up predictions: Development only, same rule.
 AgriSage.Infrastructure.Ai.AiServiceMode.EnsureAllowed(
     AgriSage.Infrastructure.Ai.AiServiceMode.IsSimulated(builder.Configuration), builder.Environment.IsDevelopment());
@@ -57,7 +58,9 @@ var app = builder.Build();
 
 if (simulatedPayments)
 {
-    app.Logger.LogWarning("PayOS:Mode=Simulated - online payments are simulated, no money moves and payOS is not called (development only).");
+    app.Logger.LogWarning(app.Environment.IsDevelopment()
+        ? "PayOS:Mode=Simulated - online payments are simulated, no money moves and payOS is not called."
+        : "PayOS:Mode=Simulated OUTSIDE Development - online payments are simulated, no money moves and payOS is not called.");
 }
 
 if (simulatedSms)

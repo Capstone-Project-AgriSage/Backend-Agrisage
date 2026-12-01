@@ -22,5 +22,22 @@ public class InventoryReportExportTests
         Assert.False(sheet.Cell(4, 2).HasFormula);
         Assert.Equal(12, sheet.Cell(4, 12).GetValue<int>());
         Assert.Equal(120, sheet.Cell(4, 13).GetValue<decimal>());
+        Assert.Equal("Mã sản phẩm", sheet.Cell(3, 1).GetString());
+        Assert.Equal("Giá trị cuối kỳ (đ)", sheet.Cell(3, 13).GetString());
+        Assert.Equal("#,##0.00", sheet.Cell(4, 13).Style.NumberFormat.Format);
+        Assert.Equal(120, sheet.Cell(5, 13).GetValue<decimal>());
+        Assert.NotNull(book.Worksheet("Hướng dẫn"));
+    }
+
+    [Fact]
+    public void Empty_report_still_has_period_units_and_a_zero_total()
+    {
+        var report = new InventoryMovementReportResponse(new(2026, 11, 1), new(2026, 11, 30), [], new(0, 0, 0, 0, 0, 0, 0, 0));
+        using var book = new XLWorkbook(new MemoryStream(new ClosedXmlInventoryReportSpreadsheet().Export(report)));
+        var sheet = book.Worksheet(1);
+        Assert.Contains("01/11/2026", sheet.Cell(1, 1).GetString());
+        Assert.Contains("VND", sheet.Cell(2, 1).GetString());
+        Assert.Equal("Tổng giá trị (đ)", sheet.Cell(4, 1).GetString());
+        Assert.Equal(0, sheet.Cell(4, 13).GetValue<decimal>());
     }
 }

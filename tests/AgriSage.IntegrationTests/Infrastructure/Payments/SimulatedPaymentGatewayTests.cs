@@ -118,7 +118,7 @@ public class SimulatedPaymentGatewayTests
     }
 
     [Fact]
-    public void The_simulated_gateway_is_allowed_in_development_only()
+    public void The_simulated_gateway_requires_explicit_permission_outside_development()
     {
         PayOsMode.EnsureAllowed(simulated: true, isDevelopment: true);
         PayOsMode.EnsureAllowed(simulated: false, isDevelopment: true);
@@ -126,5 +126,14 @@ public class SimulatedPaymentGatewayTests
 
         var error = Assert.Throws<InvalidOperationException>(() => PayOsMode.EnsureAllowed(simulated: true, isDevelopment: false));
         Assert.Contains("Development", error.Message);
+        Assert.Contains("AllowSimulatedOutsideDevelopment", error.Message);
+
+        PayOsMode.EnsureAllowed(simulated: true, isDevelopment: false, allowedOutsideDevelopment: true);
+        Assert.False(PayOsMode.IsAllowedOutsideDevelopment(Config(null)));
+        var allowed = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["PayOS:AllowSimulatedOutsideDevelopment"] = "true",
+        }).Build();
+        Assert.True(PayOsMode.IsAllowedOutsideDevelopment(allowed));
     }
 }

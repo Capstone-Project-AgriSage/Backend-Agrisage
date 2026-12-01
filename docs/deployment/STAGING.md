@@ -28,6 +28,7 @@ Fill a copy of [`staging.env.example`](staging.env.example) in the host's secret
 | `Cors__AllowedOrigins__0` (`__1`...) | when the web calls the API directly | The web's public origin, e.g. `https://agrisage-web.example.org` |
 | `Storage__Url`, `__SecretKey`, `__Bucket`, `__DeliveryProofBucket`, `__DiagnosisImageBucket` | for photos | Supabase Storage; without them uploads fail |
 | `PayOS__ClientId`, `__ApiKey`, `__ChecksumKey`, `__ReturnUrl`, `__CancelUrl` | for online payment | Real payOS: there is no sandbox. Register the webhook `https://<api>/api/payments/payos/webhook` |
+| `PayOS__Mode`, `PayOS__AllowSimulatedOutsideDevelopment` | for a demo without real payments | `Simulated` + `true`: no money moves and payOS is not called; the existing simulated payment button is enabled with the usual roles and ownership checks |
 | `MessageDelivery__*` | for e-mail / SMS codes | Same keys as `appsettings.Local.example.json` |
 | `AiService__BaseUrl`, `__ApiKey` | for photo diagnosis | The Python AI service must also be hosted, otherwise diagnosis fails |
 | `MessageDelivery__SmsProvider`, `MessageDelivery__AllowSimulatedSmsOutsideDevelopment` | for a demo without real SMS | `Simulated` + `true`: no SMS is sent; every message (codes, debt reminders) is kept in `simulated_sms_messages` and the Admin reads it under "Tin nhắn hệ thống". The farmer clients require a verified phone, so without SMS (real or simulated) farmers cannot get in |
@@ -68,12 +69,13 @@ On a platform that builds from GitHub, point the API service at this repo's `Doc
 
 ## 4. Decisions for the lead
 
-1. **Runtime mode.** Simulated payOS, SMS and AI are allowed only in `Development`.
-   - `Production` needs the real providers: real payOS money (small amounts), a real SMS or e-mail sender, and a hosted
-     AI service.
+1. **Runtime mode.** Keep deployed demo servers in `Production`.
+   - Real payments use `PayOS:Mode=Real` (default). A demo may explicitly use `PayOS:Mode=Simulated` with
+     `PayOS:AllowSimulatedOutsideDevelopment=true`; no money moves and payOS is not called.
+   - Simulated SMS outside Development requires `MessageDelivery:AllowSimulatedSmsOutsideDevelopment=true`; messages are
+     visible only to the Admin. Simulated AI remains Development only; a deployed server needs a hosted AI service.
    - `Development` allows the simulated modes, but publishes Swagger and `/api/dev/sms-outbox/view`, which shows every
      login code to anyone who opens it.
-   - Allowing simulated modes in a `Staging` environment would change a rule in code; it is not done.
 2. **Database.**
    - Reuse agrisage-dev: demo data is already there, nothing to migrate. But the background jobs (reminders, alerts,
      outboxes) then run in two places when a developer's API is also running.

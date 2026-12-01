@@ -8,8 +8,8 @@ namespace AgriSage.Infrastructure.Payments;
 // IPaymentGateway that never calls payOS and moves no money (PayOS:Mode = Simulated). It exists so the whole online flow
 // (checkout, payment, order confirmation, delivery) can be tested before real payOS keys are available, or when a quick
 // run is wanted. Only the gateway is replaced: PayOsPaymentService still applies a paid link through its normal status
-// query path, so allocation, audit and order rules are the real ones. The API refuses to start in this mode outside the
-// Development environment (PayOsMode.EnsureAllowed).
+// query path, so allocation, audit and order rules are the real ones. Outside Development a demo server must explicitly
+// enable PayOS:AllowSimulatedOutsideDevelopment (PayOsMode.EnsureAllowed).
 //  - A link is "paid" only through ISimulatedPaymentGateway.TryMarkPaid (the Farmer-Web test button).
 //  - State lives in memory: after a restart an old link is unknown and reads as EXPIRED, so its payment turns FAILED.
 //  - The link id starts with "sim-", so a simulated payment is recognisable in the database.
@@ -32,7 +32,7 @@ public sealed class SimulatedPaymentGateway(
         // Where the real link would send the buyer back to: the result page, flagged so the web app shows the test button.
         var back = string.IsNullOrWhiteSpace(settings.ReturnUrl) ? "/payments/payos/return" : settings.ReturnUrl;
         var checkoutUrl = $"{back}{(back.Contains('?') ? '&' : '?')}simulated=1&orderCode={request.OrderCode}";
-        logger.LogWarning("SIMULATED payOS link {OrderCode} created: no money moves (PayOS:Mode=Simulated, development only).", request.OrderCode);
+        logger.LogWarning("SIMULATED payOS link {OrderCode} created: no money moves (PayOS:Mode=Simulated).", request.OrderCode);
 
         return Task.FromResult(new PaymentLinkResult(
             LinkIdPrefix + request.OrderCode, checkoutUrl, "SIMULATED", time.GetUtcNow().AddMinutes(settings.LinkExpiryMinutes)));

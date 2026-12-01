@@ -43,16 +43,80 @@ public class ClosedXmlReceiptSpreadsheetTests
                 [ClosedXmlReceiptSpreadsheet.ReceiptSheet, ClosedXmlReceiptSpreadsheet.ProductsSheet, ClosedXmlReceiptSpreadsheet.GuideSheet],
                 workbook.Worksheets.Select(sheet => sheet.Name));
             var receipt = workbook.Worksheet(ClosedXmlReceiptSpreadsheet.ReceiptSheet);
-            Assert.Equal(ReceiptSheetColumns.All, Enumerable.Range(1, 7).Select(column => receipt.Cell(1, column).GetString()));
+            Assert.Equal("Mã sản phẩm", receipt.Cell(5, 1).GetString());
+            Assert.Equal("Giá nhập / quy cách (đ)", receipt.Cell(5, 4).GetString());
+            Assert.Equal("dd/mm/yyyy", receipt.Cell(6, 6).Style.NumberFormat.Format);
+            Assert.Equal("@", receipt.Cell(6, 5).Style.NumberFormat.Format);
+            Assert.Contains("Số lô", receipt.Cell(6, 5).GetDataValidation().InputTitle);
             var products = workbook.Worksheet(ClosedXmlReceiptSpreadsheet.ProductsSheet);
             Assert.Equal("SKU-001", products.Cell(2, 1).GetString());
             Assert.Equal("Bao 25kg", products.Cell(2, 3).GetString());
             Assert.Equal("8935001", products.Cell(2, 4).GetString());
-            Assert.Equal("YES", products.Cell(2, 7).GetString());
-            Assert.Equal("NO", products.Cell(2, 8).GetString());
+            Assert.Equal("Có", products.Cell(2, 7).GetString());
+            Assert.Equal("Không", products.Cell(2, 8).GetString());
         }
 
         Assert.Empty(_spreadsheet.Read(new MemoryStream(bytes), 500));
+    }
+
+    [Fact]
+    public void Vietnamese_input_is_read_directly_with_excel_row_numbers_and_no_example_rows()
+    {
+        using var book = new XLWorkbook(new MemoryStream(_spreadsheet.CreateTemplate(
+            [new("0012", "Sản phẩm", "Thùng 40 chai", "00012", 40, "Chai", true, true)])));
+        var sheet = book.Worksheet(ClosedXmlReceiptSpreadsheet.ReceiptSheet);
+        sheet.Cell(6, 1).Value = "0012"; sheet.Cell(6, 2).Value = "Thùng 40 chai";
+        sheet.Cell(6, 3).Value = 2; sheet.Cell(6, 4).Value = 3200000.50m;
+        sheet.Cell(6, 5).Value = "0001-LOT"; sheet.Cell(6, 6).Value = new DateTime(2028, 6, 30);
+        sheet.Cell(6, 7).Value = "30/06/2026";
+        using var stream = new MemoryStream(); book.SaveAs(stream); stream.Position = 0;
+        var line = Assert.Single(_spreadsheet.Read(stream, 500));
+        Assert.Equal(new ReceiptSheetRow(6, "0012", "Thùng 40 chai", "2", "3200000.5", "0001-LOT", "2028-06-30", "30/06/2026"), line);
+    }
+
+    [Fact]
+    public void All_500_input_rows_are_supported_and_extra_rows_are_rejected()
+    {
+        using var book = new XLWorkbook(new MemoryStream(_spreadsheet.CreateTemplate([])));
+        var sheet = book.Worksheet(ClosedXmlReceiptSpreadsheet.ReceiptSheet);
+        for (var row = 6; row <= 505; row++) sheet.Cell(row, 1).Value = $"SKU-{row}";
+        using var stream = new MemoryStream(); book.SaveAs(stream); stream.Position = 0;
+        var rows = _spreadsheet.Read(stream, 500);
+        Assert.Equal(500, rows.Count); Assert.Equal(505, rows[^1].RowNumber);
+        sheet.Cell(506, 1).Value = "OVER-LIMIT";
+        using var over = new MemoryStream(); book.SaveAs(over); over.Position = 0;
+        Assert.Throws<ValidationException>(() => _spreadsheet.Read(over, 500));
+    }
+
+    [Fact]
+    public void Vietnamese_headers_without_accents_and_reordered_columns_are_supported()
+    {
+        using var stream = Workbook(book =>
+        {
+            var sheet = book.AddWorksheet("Nhập hàng");
+            Header(sheet, "Gia nhap / quy cach (d)", "So luong nhan", "Ma san pham", "Quy cach nhap");
+            sheet.Cell(2, 1).Value = 0; sheet.Cell(2, 2).Value = 1;
+            sheet.Cell(2, 3).Value = "00012"; sheet.Cell(2, 4).Value = "Chai";
+        });
+        var line = Assert.Single(_spreadsheet.Read(stream, 500));
+        Assert.Equal("0", line.UnitCost); Assert.Equal("00012", line.Sku);
+    }
+
+    [Fact]
+    public void Empty_catalog_and_large_catalog_templates_open_and_remain_empty()
+    {
+        foreach (var count in new[] { 0, 5000 })
+        {
+            var products = Enumerable.Range(0, count).Select(i => new ReceiptTemplateProduct(
+                $"SKU-{i:D5}", "=1+1", "Quy cách nhập", null, 1, "Chai", true, true)).ToArray();
+            var bytes = _spreadsheet.CreateTemplate(products);
+            Assert.True(bytes.Length < ReceiptImportRules.MaxFileBytes);
+            using var book = new XLWorkbook(new MemoryStream(bytes));
+            Assert.False(book.Worksheet(ClosedXmlReceiptSpreadsheet.ProductsSheet).Cell(2, 2).HasFormula);
+            if (count > 0)
+                Assert.Equal("=MaSanPhamNhapHang", book.Worksheet(ClosedXmlReceiptSpreadsheet.ReceiptSheet).Cell(6, 1).GetDataValidation().Value);
+            Assert.Empty(_spreadsheet.Read(new MemoryStream(bytes), 500));
+        }
     }
 
     [Fact]

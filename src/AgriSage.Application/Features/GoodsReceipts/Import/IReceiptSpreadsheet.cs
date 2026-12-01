@@ -6,6 +6,7 @@ public interface IReceiptSpreadsheet
 {
     // Non-empty data rows of the receipt sheet, in sheet order. Throws ValidationException (key "file") when the
     // stream is not a readable .xlsx workbook, a required column is missing or there are more than maxRows rows.
+    // Reads Vietnamese Nhập hàng (header row 5) and legacy Receipt (header row 1); RowNumber is the visible Excel row.
     IReadOnlyList<ReceiptSheetRow> Read(Stream content, int maxRows);
 
     // Empty template: the receipt sheet with its header row, a guide and the given products for reference.
@@ -32,7 +33,7 @@ public static class ReceiptSheetColumns
 }
 
 // One data row as text: numbers in invariant culture, cells formatted as dates as yyyy-MM-dd, blanks as null.
-// RowNumber is the Excel row number (the header is row 1).
+// RowNumber is the actual Excel row number, including any title/instruction rows before the header.
 public sealed record ReceiptSheetRow(
     int RowNumber,
     string? Sku,

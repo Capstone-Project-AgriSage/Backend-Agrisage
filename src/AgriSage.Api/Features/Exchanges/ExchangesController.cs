@@ -22,7 +22,7 @@ public sealed class ExchangesController(ExchangeService service) : ControllerBas
     public async Task<ActionResult<ExchangeListResponse>> List([FromQuery] ExchangeListRequest request, CancellationToken token) => await service.ListAsync(request, false, token);
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<ExchangeResponse>> Get(Guid id, CancellationToken token) => await service.GetAsync(id, false, token);
-    [HttpPost("{id:guid}/approve"), Authorize(Roles = ApiRoles.Manage)]
+    [HttpPost("{id:guid}/approve")]
     public async Task<ActionResult<ExchangeResponse>> Approve(Guid id, CancellationToken token) => await service.ApproveAsync(id, token);
     [HttpPost("{id:guid}/reject"), Authorize(Roles = ApiRoles.Manage)]
     public async Task<ActionResult<ExchangeResponse>> Reject(Guid id, ReturnReasonRequest request, CancellationToken token) => await service.RejectAsync(id, request, token);
@@ -32,9 +32,9 @@ public sealed class ExchangesController(ExchangeService service) : ControllerBas
     public async Task<ActionResult<ExchangeResponse>> Receive(Guid id, CancellationToken token) => await service.ReceiveAsync(id, token);
     [HttpPut("{id:guid}/items/{itemId:guid}/inspection")]
     public async Task<ActionResult<ExchangeResponse>> Inspect(Guid id, Guid itemId, ReturnInspectionRequest request, CancellationToken token) => await service.InspectAsync(id, itemId, request, token);
-    [HttpPost("{id:guid}/complete-inspection"), Authorize(Roles = ApiRoles.Manage)]
+    [HttpPost("{id:guid}/complete-inspection")]
     public async Task<ActionResult<ExchangeResponse>> FinishInspection(Guid id, CancellationToken token) => await service.FinishInspectionAsync(id, token);
-    [HttpPost("{id:guid}/complete"), Authorize(Roles = ApiRoles.Manage)]
+    [HttpPost("{id:guid}/complete")]
     public async Task<ActionResult<ExchangeResponse>> Complete(Guid id, CompleteExchangeRequest request, CancellationToken token) => await service.CompleteAsync(id, request, token);
 }
 

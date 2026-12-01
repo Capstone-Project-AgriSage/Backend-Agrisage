@@ -113,6 +113,29 @@ public class PayOsHttpTests(PayOsHttpTests.PayOsApiFactory factory) : IClassFixt
     }
 
     [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public async Task A_deployed_demo_can_explicitly_enable_simulated_payments_without_exposing_development_pages(string environment)
+    {
+        await using var app = new StaffHttpTests.StaffApiFactory().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            builder.UseSetting("PayOS:Mode", "Simulated");
+            builder.UseSetting("PayOS:AllowSimulatedOutsideDevelopment", "true");
+        });
+        using var client = app.CreateClient();
+
+        var simulator = app.Services.GetRequiredService<ISimulatedPaymentGateway>();
+        Assert.IsType<AgriSage.Infrastructure.Payments.SimulatedPaymentGateway>(simulator);
+        Assert.Same(simulator, app.Services.GetRequiredService<IPaymentGateway>());
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health", Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/swagger/index.html", Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/dev/sms-outbox/view", Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync($"/api/payments/{Id}/simulate-paid", null, Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/payments/payos/webhook", new StringContent("{}"), Token)).StatusCode);
+    }
+
+    [Theory]
     [InlineData("Production", "Simulated", "Development")]
     [InlineData("Staging", "simulated", "Development")]
     [InlineData("Development", "Fake", "Simulated")]

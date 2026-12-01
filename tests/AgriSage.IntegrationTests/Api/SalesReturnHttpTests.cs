@@ -118,7 +118,7 @@ public class SalesReturnHttpTests(StaffHttpTests.StaffApiFactory factory) : ICla
         public Task<SalesReturnResponse> CreateAsync(CreateReturnRequest request, CancellationToken token) => Response();
         public Task<SalesReturnResponse> GetAsync(Guid id, CancellationToken token) => Response();
         public Task<PagedResult<SalesReturnListItem>> ListAsync(SalesReturnListRequest request, CancellationToken token) => Task.FromResult(new PagedResult<SalesReturnListItem>([], 1, 20, 0));
-        public Task<PagedResult<SalesReturnListItem>> ListAsync(PaginationRequest request, CancellationToken token) => Task.FromResult(new PagedResult<SalesReturnListItem>([], 1, 20, 0));
+        public Task<PagedResult<SalesReturnListItem>> ListAsync(PaginationRequest request, CancellationToken token, Guid? orderId = null) => Task.FromResult(new PagedResult<SalesReturnListItem>([], 1, 20, 0));
         public Task<SalesReturnResponse> AddItemAsync(Guid id, ReturnItemRequest request, CancellationToken token) => Response();
         public Task<SalesReturnResponse> RemoveItemAsync(Guid id, Guid item, CancellationToken token) => Response();
         public Task<SalesReturnResponse> ApproveAsync(Guid id, CancellationToken token) => Response();

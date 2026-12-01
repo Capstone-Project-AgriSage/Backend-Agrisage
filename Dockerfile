@@ -7,7 +7,7 @@
 # Reference seed and the first Admin account run with the API image itself:
 #   docker run --rm --env-file staging.env agrisage-api --seed --create-admin
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.401 AS build
 WORKDIR /src
 COPY global.json dotnet-tools.json Directory.Build.props Directory.Packages.props ./
 COPY src/AgriSage.Domain/AgriSage.Domain.csproj src/AgriSage.Domain/
@@ -33,7 +33,7 @@ ENTRYPOINT ["./efbundle"]
 # Default target. TLS ends at the host's proxy: forwarded headers give the real scheme and client address.
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS api
 # Npgsql probes GSSAPI on connect; without this library it logs "Cannot load library libgssapi_krb5.so.2".
-RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-2 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-2 curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app .
 ENV ASPNETCORE_HTTP_PORTS=8080 \

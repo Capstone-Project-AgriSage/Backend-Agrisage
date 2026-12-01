@@ -503,6 +503,8 @@ public class OrdersDatabaseTests
 
         var byFarmer = await env.Orders.ListAsync(new OrderListRequest { FarmerProfileId = farmer.ProfileId }, Token);
         var item = Assert.Single(byFarmer.Items);
+        Assert.NotNull(item.Products);
+        Assert.Equal(second.Items.Select(i => new OrderListProduct(i.ProductName, i.PackagingName, i.Quantity)), item.Products);
         Assert.Equal((second.Id, 2, "CREDIT", "DELIVERY", "REGISTERED", "COUNTER"), (item.Id, item.ItemCount, item.SettlementType, item.FulfillmentType, item.CustomerType, item.Source));
 
         Assert.Equal(first.Id, Assert.Single((await env.Orders.ListAsync(new OrderListRequest { Search = marker.ToUpperInvariant() }, Token)).Items).Id);
