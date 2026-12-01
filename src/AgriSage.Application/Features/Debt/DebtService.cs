@@ -7,6 +7,7 @@ using AgriSage.Application.Features.Orders;
 using AgriSage.Application.Features.Payments;
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Features.Credit.Enums;
+using AgriSage.Domain.Features.Debt;
 using AgriSage.Domain.Features.Debt.Entities;
 using AgriSage.Domain.Features.Debt.Enums;
 using AgriSage.Domain.Features.Identity.Enums;
@@ -278,6 +279,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
             case "KEEP": entry.Keep(reason.Trim(), actor); break;
             case "CHANGE_DUE_DATE":
                 if (dueDate == null || dueDate < Today) throw new BusinessRuleException("The new due date cannot be in the past.");
+                if (!DebtLimits.WithinDueDateRange(dueDate.Value, Today))
+                    throw new BusinessRuleException("The due date must be within three years of today.");
                 // §1.1: owner-only, so it may go past the store's total extension limit (counted from the original due date);
                 // that is recorded. It is not a rollover: the rollover count does not change.
                 var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
@@ -341,6 +344,9 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         {
             due = request.DueDate ?? throw new BusinessRuleException("A due date is required without a season.");
         }
+
+        if (!DebtLimits.WithinDueDateRange(due, Today))
+            throw new BusinessRuleException("The due date must be within three years of today.");
 
         var posting = account.CreateManualAdjustmentEntry(number, request.Amount, due, actor, clock.UtcNow, note: request.Reason.Trim(),
             originCropSeasonId: season?.Id, dueBasis: basis);

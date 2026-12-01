@@ -76,6 +76,7 @@ public sealed class CropSeasonService(
         await RequireSeasonalRuleAsync(store, request.SeasonalRuleId, token);
         var grace = request.GraceDays ?? await db.StoreDebtPolicies.AsNoTracking().Where(p => p.StoreId == store)
             .Select(p => (int?)p.DefaultGraceDays).SingleOrDefaultAsync(token) ?? 30;
+        RequireWithinHorizon(request.HarvestEnd);
         var season = new CropSeason(store, code, request.Name, string.IsNullOrWhiteSpace(request.CropType) ? "RICE" : request.CropType,
             windowStart.Value, request.HarvestStart, request.HarvestEnd, grace, request.SeasonalRuleId);
         SeasonCalendar.ValidateSequence(seasons.Append(season));
@@ -106,6 +107,8 @@ public sealed class CropSeasonService(
         }
 
         await RequireSeasonalRuleAsync(store, request.SeasonalRuleId, token);
+        // Only a new date is checked, so a season stored before the limit can still be renamed or brought back in range.
+        if (request.HarvestEnd != season.HarvestEnd) RequireWithinHorizon(request.HarvestEnd);
         season.Update(request.Name, request.HarvestStart, request.HarvestEnd, request.GraceDays);
         season.LinkSeasonalRule(request.SeasonalRuleId);
         // The next season's order window starts on this harvest start: move it in the same transaction (D3).
@@ -128,6 +131,12 @@ public sealed class CropSeasonService(
         await db.SaveChangesAsync(token);
         await tx.CommitAsync(token);
         return (await GetAsync(season.Id, token)) with { DebtExtension = extension };
+    }
+
+    private void RequireWithinHorizon(DateOnly harvestEnd)
+    {
+        if (harvestEnd > Today.AddDays(DebtLimits.MaxHorizonDays))
+            throw new BusinessRuleException(CropSeasonLimits.HorizonMessage);
     }
 
     public async Task<MyCurrentCropSeasonResponse> MyCurrentAsync(CancellationToken token)

@@ -1,3 +1,4 @@
+using AgriSage.Domain.Features.Debt;
 using AgriSage.Domain.Features.Debt.Entities;
 using FluentValidation;
 
@@ -47,15 +48,16 @@ public sealed class UpdateDebtPolicyRequestValidator : AbstractValidator<UpdateD
         RuleFor(r => r.ReminderOffsets).NotNull();
         When(r => r.ReminderOffsets is not null, () =>
         {
-            RuleFor(r => r.ReminderOffsets.N2).LessThan(0).OverridePropertyName("reminderOffsets.n2");
-            RuleFor(r => r.ReminderOffsets.N4).GreaterThan(0).OverridePropertyName("reminderOffsets.n4");
-            RuleFor(r => r.ReminderOffsets.N5).GreaterThan(r => r.ReminderOffsets.N4).OverridePropertyName("reminderOffsets.n5");
+            RuleFor(r => r.ReminderOffsets.N2).InclusiveBetween(-DebtLimits.MaxTermDays, -1).OverridePropertyName("reminderOffsets.n2");
+            RuleFor(r => r.ReminderOffsets.N4).InclusiveBetween(1, DebtLimits.MaxTermDays).OverridePropertyName("reminderOffsets.n4");
+            RuleFor(r => r.ReminderOffsets.N5).GreaterThan(r => r.ReminderOffsets.N4).LessThanOrEqualTo(DebtLimits.MaxTermDays)
+                .OverridePropertyName("reminderOffsets.n5");
         });
-        RuleFor(r => r.StaffRolloverLimit).GreaterThanOrEqualTo(0);
-        RuleFor(r => r.OwnerReviewAfterRollovers).GreaterThanOrEqualTo(r => r.StaffRolloverLimit).GreaterThanOrEqualTo(1);
-        RuleFor(r => r.OnTimeSeasonsForLimitRaise).GreaterThanOrEqualTo(1);
-        RuleFor(r => r.MaxCreditTermDays).GreaterThanOrEqualTo(1).When(r => r.MaxCreditTermDays.HasValue);
-        RuleFor(r => r.MaxTotalExtensionDays).GreaterThanOrEqualTo(1);
+        RuleFor(r => r.StaffRolloverLimit).InclusiveBetween(0, DebtLimits.MaxCount);
+        RuleFor(r => r.OwnerReviewAfterRollovers).GreaterThanOrEqualTo(r => r.StaffRolloverLimit).InclusiveBetween(1, DebtLimits.MaxCount);
+        RuleFor(r => r.OnTimeSeasonsForLimitRaise).InclusiveBetween(1, DebtLimits.MaxCount);
+        RuleFor(r => r.MaxCreditTermDays).InclusiveBetween(1, DebtLimits.MaxTermDays).When(r => r.MaxCreditTermDays.HasValue);
+        RuleFor(r => r.MaxTotalExtensionDays).InclusiveBetween(1, DebtLimits.MaxHorizonDays);
         RuleFor(r => r.Version).GreaterThanOrEqualTo(0);
         RuleFor(r => r.Reason).MaximumLength(1000);
     }
