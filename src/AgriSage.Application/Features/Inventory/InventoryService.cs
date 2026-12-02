@@ -94,10 +94,15 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
         return await GetLotAsync(id, cancellationToken);
     }
 
-    public async Task<PagedResult<StockMovementListItem>> ListMovementsAsync(StockMovementListRequest request, CancellationToken cancellationToken)
+    public async Task<StockMovementPage> ListMovementsAsync(StockMovementListRequest request, CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var query = context.StockMovements.AsNoTracking().Where(m => m.StoreId == storeId);
+        if (request.MovementNumber?.Trim() is { Length: > 0 } number)
+        {
+            var term = number.ToUpperInvariant();
+            query = query.Where(m => m.MovementNumber.ToUpper().Contains(term));
+        }
 
         if (EnumText.TryParse<StockMovementType>(request.Type, out var type))
         {
@@ -121,7 +126,13 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
             query = query.Where(m => m.OccurredAt < end);
         }
 
-        var total = await query.LongCountAsync(cancellationToken);
+        var counts = await query.GroupBy(m => m.Status)
+            .Select(g => new { Status = g.Key, Count = g.LongCount() })
+            .ToDictionaryAsync(g => g.Status, g => g.Count, cancellationToken);
+        var total = counts.Values.Sum();
+        var posted = counts.GetValueOrDefault(StockMovementStatus.Posted);
+        var reversed = counts.GetValueOrDefault(StockMovementStatus.Reversed);
+        var summary = new StockMovementSummary(posted, reversed, total - posted - reversed);
         var rows = await query.OrderByDescending(m => m.OccurredAt).ThenByDescending(m => m.Id)
             .Skip(request.Skip).Take(request.PageSize)
             .Select(m => new
@@ -132,15 +143,29 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
                 m.Status,
                 m.OccurredAt,
                 m.GoodsReceiptId,
+                m.OrderId,
+                m.DeliveryId,
+                m.StocktakeId,
+                m.SalesReturnId,
+                m.ReversalOfMovementId,
+                m.ReasonCode,
+                OperatorId = m.PostedBy ?? m.CreatedBy,
                 ItemCount = m.Items.Count
             })
             .ToListAsync(cancellationToken);
 
-        var items = rows.Select(m => new StockMovementListItem(
+        var keys = rows.Select(m => StockMovementReferences.Key(m.GoodsReceiptId, m.OrderId, m.DeliveryId,
+            m.StocktakeId, m.SalesReturnId, m.ReversalOfMovementId)).ToArray();
+        var numbers = await StockMovementReferences.LoadAsync(context, keys, cancellationToken);
+        var operatorIds = rows.Select(m => m.OperatorId).Distinct().ToArray();
+        var operators = await context.Users.AsNoTracking().IgnoreQueryFilters().Where(u => operatorIds.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, cancellationToken);
+        var items = rows.Select((m, index) => new StockMovementListItem(
             m.Id, m.MovementNumber, EnumText.Format(m.MovementType), EnumText.Format(m.Status), m.OccurredAt,
-            m.GoodsReceiptId, m.ItemCount)).ToList();
+            m.GoodsReceiptId, m.ItemCount, StockMovementReferences.Resolve(keys[index], numbers),
+            operators.GetValueOrDefault(m.OperatorId), m.ReasonCode)).ToList();
 
-        return new PagedResult<StockMovementListItem>(items, request.Page, request.PageSize, total);
+        return new StockMovementPage(items, request.Page, request.PageSize, total, summary);
     }
 
     public async Task<StockMovementResponse> GetMovementAsync(Guid id, CancellationToken cancellationToken)
@@ -152,20 +177,28 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
 
         var items = await (
             from item in context.StockMovementItems.AsNoTracking()
-            where item.StockMovementId == id
+            where item.StockMovementId == id && item.DeletedAt == null
             join lot in context.InventoryLots.IgnoreQueryFilters().AsNoTracking() on item.InventoryLotId equals lot.Id
+            where lot.StoreProduct.StoreId == storeId
             orderby item.Id
             select new StockMovementItemResponse(
                 item.Id, lot.Id, lot.LotNumber, lot.ExpiryDate, lot.StoreProduct.Product.Sku, lot.StoreProduct.Product.Name,
                 item.QuantityDeltaBase, item.UnitCostSnapshot, item.TotalCostSnapshot, item.QuantityOnHandAfter,
-                item.TotalCostValueAfter, item.Note))
+                item.TotalCostValueAfter, item.Note,
+                lot.StoreProduct.Product.Packagings.Where(p => p.IsBaseUnit).Select(p => p.Unit.Code).FirstOrDefault()))
             .ToListAsync(cancellationToken);
+        var key = StockMovementReferences.Key(movement.GoodsReceiptId, movement.OrderId, movement.DeliveryId,
+            movement.StocktakeId, movement.SalesReturnId, movement.ReversalOfMovementId);
+        var numbers = await StockMovementReferences.LoadAsync(context, [key], cancellationToken);
+        var operatorName = await context.Users.AsNoTracking().IgnoreQueryFilters()
+            .Where(u => u.Id == (movement.PostedBy ?? movement.CreatedBy)).Select(u => u.FullName)
+            .FirstOrDefaultAsync(cancellationToken);
 
         return new StockMovementResponse(
             movement.Id, movement.MovementNumber, EnumText.Format(movement.MovementType), EnumText.Format(movement.Status),
             movement.OccurredAt, movement.GoodsReceiptId, movement.OrderId, movement.DeliveryId, movement.StocktakeId,
             movement.ReversalOfMovementId, movement.ReasonCode, movement.Reason, movement.CreatedBy, movement.PostedAt,
-            movement.PostedBy, items);
+            movement.PostedBy, items, StockMovementReferences.Resolve(key, numbers), operatorName);
     }
 
     private static IQueryable<LotRow> Project(IQueryable<AgriSage.Domain.Features.Inventory.Entities.InventoryLot> query) =>

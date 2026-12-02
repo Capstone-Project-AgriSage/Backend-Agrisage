@@ -223,7 +223,7 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
                               select new { a.OrderId, a.AllocatedAmount, p.PaymentMethod };
         var rows = orders.Select(o => new
         {
-            o.Id, o.OrderNumber, o.CreatedAt, o.TotalAmount, o.Status,
+            o.Id, o.OrderNumber, o.CreatedAt, o.TotalAmount, o.Status, ItemCount = o.Items.Count(),
             Paid = paidAllocations.Where(a => a.OrderId == o.Id).Sum(a => (decimal?)a.AllocatedAmount) ?? 0m
         });
         var filter = request.PaymentStatus?.ToUpperInvariant();
@@ -237,7 +237,8 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
             .Select(a => new { Id = a.OrderId!.Value, a.PaymentMethod }).Distinct().ToListAsync(token);
         var items = page.Select(o => new CustomerOrderResponse(o.Id, o.OrderNumber, o.CreatedAt, o.TotalAmount,
             methods.Where(m => m.Id == o.Id).Select(m => PaymentText.Format(m.PaymentMethod)).Order().ToList(),
-            o.Paid >= o.TotalAmount ? "PAID" : o.Paid > 0 ? "PARTIALLY_PAID" : "UNPAID", EnumText.Format(o.Status))).ToList();
+            o.Paid >= o.TotalAmount ? "PAID" : o.Paid > 0 ? "PARTIALLY_PAID" : "UNPAID", EnumText.Format(o.Status),
+            o.ItemCount)).ToList();
         return new PagedResult<CustomerOrderResponse>(items, request.Page, request.PageSize, total);
     }
 

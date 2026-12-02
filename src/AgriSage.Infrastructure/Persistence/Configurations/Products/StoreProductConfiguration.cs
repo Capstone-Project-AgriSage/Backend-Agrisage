@@ -1,5 +1,6 @@
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Stores.Entities;
+using AgriSage.Domain.Features.Suppliers.Entities;
 using AgriSage.Infrastructure.Persistence.Configurations.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -20,6 +21,12 @@ internal sealed class StoreProductConfiguration : EntityConfiguration<StoreProdu
         builder.Property(p => p.LeadTimeDays).HasDbDefault(7);
         builder.Property(p => p.TargetCoverageDays).HasDbDefault(14);
         builder.Property(p => p.SafetyStockBase).HasDbDefault(0L);
+        builder.Property(p => p.ReplenishmentMethod).HasMaxLength(12).HasDbDefault("MIN_MAX");
+        builder.HasReference<StoreProduct, Supplier>(p => p.PreferredSupplierId);
+        builder.ToTable(t => t.HasCheckConstraint("ck_store_product_fallback_min_stock",
+            "fallback_min_stock_level_base IS NULL OR fallback_min_stock_level_base >= 0"));
+        builder.ToTable(t => t.HasCheckConstraint("ck_store_product_order_terms",
+            "replenishment_method IN ('MIN_MAX', 'DEMAND_BASED') AND (minimum_order_quantity_base IS NULL OR minimum_order_quantity_base > 0) AND (order_multiple_base IS NULL OR order_multiple_base > 0)"));
         builder.ToTable(t => t.HasCheckConstraint("ck_store_product_replenishment",
             "(min_stock_level_base IS NULL OR min_stock_level_base >= 0) AND (target_stock_level_base IS NULL OR (target_stock_level_base >= 0 AND (min_stock_level_base IS NULL OR target_stock_level_base >= min_stock_level_base))) AND lead_time_days BETWEEN 0 AND 365 AND safety_stock_base >= 0 AND target_coverage_days BETWEEN 1 AND 90"));
 

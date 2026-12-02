@@ -34,7 +34,7 @@ public sealed class Report5NewFeatureMatrixTests
             ("CropSeasonValidation",12),("SeasonDueDate",8),("SeasonCalendarResolve",7),("SeasonSequence",6),
             ("DebtPolicyValidation",8),("DebtFollowUpValidation",12),("DebtPromiseStatus",8),
             ("AiProviderConfiguration",10),("ArticleValidation",10),("ContactRequestValidation",9),
-            ("SeasonalSuggestionTarget",6),("SeasonalDemandFactor",8),("PermissionInheritance",5),
+            ("SeasonalSuggestionTarget",6),("PermissionInheritance",5),
             ("ProblemSearchRank",7),("SeasonalSuggestionRun",8)];
         foreach (var (name,count) in functions)
             for (var id=1;id<=count;id++) yield return [name,id];
@@ -65,7 +65,6 @@ public sealed class Report5NewFeatureMatrixTests
             case "ArticleValidation": Article(utcId); break;
             case "ContactRequestValidation": Contact(utcId); break;
             case "SeasonalSuggestionTarget": Target(utcId); break;
-            case "SeasonalDemandFactor": DemandFactor(utcId); break;
             case "PermissionInheritance": Permission(utcId); break;
             case "ProblemSearchRank": Search(utcId); break;
             case "SeasonalSuggestionRun": SuggestionRun(utcId); break;
@@ -269,14 +268,6 @@ public sealed class Report5NewFeatureMatrixTests
         long?[] sold=[600,600,600,600,140,null];int[] saleDays=[10,10,10,2,3,0];int[] observed=[60,60,13,60,14,0];
         long?[] expected=[215,300,null,null,215,null];
         Assert.Equal(expected[id-1],SeasonalSuggestionRules.SuggestedTarget(sold[id-1],saleDays[id-1],observed[id-1],id==2?300:id==6?100:null,7,14,5));
-    }
-    private static void DemandFactor(int id)
-    {
-        (decimal? Season,decimal? Baseline)[] pairs=id switch {
-            1=>[(4.8m,2m)],2=>[(1.5m,1m),(2m,1m),(3m,1m)],3=>[(1.2m,1m),(1.6m,1m),(2.2m,1m),(4m,1m)],
-            4=>[(1.25m,1m)],5=>[(40m,1m)],6=>[(0m,3m)],7=>[],8=>[(null,2m),(3m,null),(3m,0m),(6m,2m)],_=>throw new ArgumentOutOfRangeException(nameof(id))};
-        decimal[] expected=[2.4m,2m,1.9m,1.3m,5m,0.1m,1.5m,3m];int[] count=[1,3,4,1,1,1,0,1];
-        Assert.Equal(new SeasonalSuggestionRules.DemandFactorResult(expected[id-1],id!=7,count[id-1]),SeasonalSuggestionRules.DemandFactor(pairs));
     }
     private static void Permission(int id)
     {

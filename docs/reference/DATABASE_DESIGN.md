@@ -695,6 +695,11 @@ target_stock_level_base bigint NULL
 lead_time_days         integer NOT NULL DEFAULT 7
 safety_stock_base      bigint NOT NULL DEFAULT 0
 target_coverage_days   integer NOT NULL DEFAULT 14
+replenishment_method   varchar(12) NOT NULL DEFAULT 'MIN_MAX' -- MIN_MAX or DEMAND_BASED
+minimum_order_quantity_base bigint NULL -- positive, base units
+order_multiple_base    bigint NULL -- positive, base units
+fallback_min_stock_level_base bigint NULL -- nonnegative, demand-based without sufficient history
+preferred_supplier_id  uuid NULL FK suppliers(id)
 
 is_sellable             boolean NOT NULL DEFAULT true
 is_active               boolean NOT NULL DEFAULT true
@@ -720,9 +725,11 @@ region varchar(150) NULL, starts_on/ends_on date, prepare_days integer (0–90),
 numeric(6,3) (0.1–5), is_active boolean default true, version bigint default 0 (concurrency),
 standard audit and soft-delete columns. Check ends_on >= starts_on; index (store_id,is_active,starts_on).
 `inventory_seasonal_rule_items`: uuid PK, seasonal_rule_id FK inventory_seasonal_rules,
-store_product_id FK store_products, target_stock_level_base bigint NULL CHECK >=0, standard audit
+store_product_id FK store_products, target_stock_level_base bigint NULL CHECK >=0,
+priority varchar(6) NOT NULL DEFAULT 'MEDIUM' CHECK (priority IN ('HIGH','MEDIUM','LOW')), standard audit
 and soft-delete columns. Unique (seasonal_rule_id,store_product_id) WHERE deleted_at IS NULL.
-All FKs use Restrict/NoAction. Rules may overlap; computation uses max target/factor, not sum.
+All FKs use Restrict/NoAction. Overlapping rules use the highest applicable stock target. The legacy
+`demand_factor` column is retained for compatibility, with a neutral value of 1 for new rules.
 The new migration is additive, preserving historical inventory/financial ledgers and existing settings.
 
 ## 17. `product_reviews`

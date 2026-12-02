@@ -37,7 +37,8 @@ public static class ReceiptItemRules
         string? supplierLotNumber,
         DateOnly? manufacturingDate,
         DateOnly? expiryDate,
-        DateOnly today)
+        DateOnly today,
+        DateOnly? receivedOn = null)
     {
         if (product.Status == ProductStatus.Discontinued)
         {
@@ -72,6 +73,11 @@ public static class ReceiptItemRules
         if (manufacturingDate is not null && manufacturingDate > today)
         {
             return new(ReceiptItemField.ManufacturingDate, "The manufacturing date cannot be in the future.");
+        }
+
+        if (manufacturingDate is not null && receivedOn is not null && manufacturingDate > receivedOn)
+        {
+            return new(ReceiptItemField.ManufacturingDate, "The manufacturing date cannot be after the received date.");
         }
 
         if (manufacturingDate is not null && expiryDate is not null && manufacturingDate > expiryDate)

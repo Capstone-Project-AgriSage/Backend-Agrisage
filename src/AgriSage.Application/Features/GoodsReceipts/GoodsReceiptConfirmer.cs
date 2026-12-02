@@ -1,6 +1,7 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.GoodsReceipts.Import;
 using AgriSage.Domain.Features.GoodsReceipts.Enums;
 using AgriSage.Domain.Features.Inventory.Entities;
 using AgriSage.Domain.Features.Inventory.Enums;
@@ -58,15 +59,40 @@ public sealed class GoodsReceiptConfirmer(
             throw new BusinessRuleException($"Goods receipt '{receipt.ReceiptNumber}' has no items to confirm.");
         }
 
+        var isExcel = receipt.SourceType == GoodsReceiptSourceType.ExcelTemplate;
+        DateOnly? receivedOn = isExcel ? BusinessCalendar.Today(receipt.ReceivedAt) : null;
+        var importLines = new HashSet<GoodsReceiptItemRequest>();
+        if (isExcel && await ReceiptImportChecks.FindInvoiceAsync(
+                context, storeId, receipt.SupplierId, receipt.SupplierInvoiceNumber, receipt.Id, cancellationToken) is { } duplicate)
+        {
+            throw new ConflictException($"Supplier invoice is already used by receipt {duplicate}.");
+        }
+
         foreach (var (item, index) in items.Select((item, index) => (item, index)))
         {
-            var violation = ReceiptItemRules.GetViolation(
+            var violation = ReceiptItemRules.Check(
                 item.StoreProduct.Product, item.ProductPackaging, item.SupplierLotNumber,
-                item.ManufacturingDate, item.ExpiryDate, today);
+                item.ManufacturingDate, item.ExpiryDate, today, receivedOn);
 
             if (violation is not null)
             {
-                throw new BusinessRuleException($"Line {index + 1}: {violation}");
+                throw new BusinessRuleException($"Line {index + 1}: {violation.Message}");
+            }
+
+            if (isExcel)
+            {
+                if (!item.StoreProduct.IsActive)
+                {
+                    throw new BusinessRuleException($"Line {index + 1}: The store product is inactive.");
+                }
+
+                var key = ReceiptImportChecks.DuplicateKey(new GoodsReceiptItemRequest(
+                    item.StoreProductId, item.ProductPackagingId, item.ReceivedQuantity, item.PurchaseUnitCost,
+                    item.SupplierLotNumber, item.ManufacturingDate, item.ExpiryDate));
+                if (!importLines.Add(key))
+                {
+                    throw new BusinessRuleException($"Line {index + 1}: Duplicate receipt line.");
+                }
             }
         }
 

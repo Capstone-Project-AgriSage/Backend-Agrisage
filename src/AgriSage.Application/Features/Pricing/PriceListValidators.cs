@@ -64,7 +64,7 @@ public sealed class UpsertPriceListItemsRequestValidator : AbstractValidator<Ups
         {
             item.RuleFor(i => i.StoreProductId).NotEmpty();
             item.RuleFor(i => i.ProductPackagingId).NotEmpty();
-            item.RuleFor(i => i.SellingPrice).MustBeMoney();
+            item.RuleFor(i => i.SellingPrice).GreaterThan(0).LessThan(10_000_000_000_000_000m).MustBeMoney();
         }).When(r => r.Items is not null);
     }
 }

@@ -50,6 +50,7 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
         Assert.Equal("DRAFT", draft.GetProperty("status").GetString());
         var confirmed = await OkAsync(await staff.PostAsync($"/api/goods-receipts/{draft.GetProperty("id").GetGuid()}/confirm", null, token), token);
         Assert.Equal("CONFIRMED", confirmed.GetProperty("status").GetString());
+        Assert.False((await staff.PostAsync($"/api/goods-receipts/{draft.GetProperty("id").GetGuid()}/confirm", null, token)).IsSuccessStatusCode);
         var lotId = confirmed.GetProperty("items")[0].GetProperty("inventoryLotId").GetGuid();
         Assert.NotEqual(e.LotId, lotId);
 
@@ -109,6 +110,15 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
         Assert.Equal(3, outQty);
         Assert.Equal(card.GetProperty("openingBaseQuantity").GetInt64() + inQty - outQty, card.GetProperty("closingBaseQuantity").GetInt64());
         Assert.Equal(97, card.GetProperty("closingBaseQuantity").GetInt64());
+        using var export = await staff.GetAsync(
+            $"/api/inventory/stock-card/export?storeProductId={e.StoreProductId}&inventoryLotId={lotId}&fromDate={today:yyyy-MM-dd}&toDate={today:yyyy-MM-dd}", token);
+        export.EnsureSuccessStatusCode();
+        using var exported = new XLWorkbook(await export.Content.ReadAsStreamAsync(token));
+        var ledger = exported.Worksheet("Thẻ kho");
+        var total = ledger.LastRowUsed()!;
+        Assert.Equal(100, total.Cell(6).GetValue<long>());
+        Assert.Equal(3, total.Cell(7).GetValue<long>());
+        Assert.Equal(97, total.Cell(8).GetValue<long>());
         using (var s = e.Scope())
             Assert.Equal(97, (await s.ServiceProvider.GetRequiredService<AgriSageDbContext>().InventoryLotBalances.AsNoTracking()
                 .SingleAsync(b => b.InventoryLotId == lotId, token)).QuantityOnHand);

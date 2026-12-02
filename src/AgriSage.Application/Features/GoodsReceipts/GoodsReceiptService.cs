@@ -28,7 +28,8 @@ public sealed class GoodsReceiptService(
         CreateGoodsReceiptRequest request,
         GoodsReceiptSourceType sourceType,
         string? sourceFileName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? receiptId = null)
     {
         var actorId = ActorId();
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
@@ -45,7 +46,8 @@ public sealed class GoodsReceiptService(
             sourceFileName: sourceFileName,
             supplierInvoiceNumber: Texts.Clean(request.SupplierInvoiceNumber),
             supplierInvoiceDate: request.SupplierInvoiceDate,
-            note: Texts.Clean(request.Note));
+            note: Texts.Clean(request.Note),
+            receiptId: receiptId);
 
         var items = request.Items ?? [];
         var storeProductIds = items.Select(i => i.StoreProductId).Distinct().ToList();

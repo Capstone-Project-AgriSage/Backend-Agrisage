@@ -7238,6 +7238,13 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("deleted_by");
 
+                    b.Property<string>("Priority")
+                        .IsRequired()
+                        .HasMaxLength(6)
+                        .HasColumnType("character varying(6)")
+                        .HasDefaultValue("MEDIUM")
+                        .HasColumnName("priority");
+
                     b.Property<Guid>("SeasonalRuleId")
                         .HasColumnType("uuid")
                         .HasColumnName("seasonal_rule_id");
@@ -7270,6 +7277,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("inventory_seasonal_rule_items", null, t =>
                         {
+                            t.HasCheckConstraint("ck_inventory_seasonal_rule_items_priority", "priority IN ('LOW', 'MEDIUM', 'HIGH')");
+
                             t.HasCheckConstraint("ck_seasonal_item_target", "target_stock_level_base >= 0");
                         });
                 });
@@ -9973,6 +9982,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("deleted_by");
 
+                    b.Property<long?>("FallbackMinStockLevelBase")
+                        .HasColumnType("bigint")
+                        .HasColumnName("fallback_min_stock_level_base");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean")
                         .HasDefaultValue(true)
@@ -9992,6 +10005,18 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("min_stock_level_base");
 
+                    b.Property<long?>("MinimumOrderQuantityBase")
+                        .HasColumnType("bigint")
+                        .HasColumnName("minimum_order_quantity_base");
+
+                    b.Property<long?>("OrderMultipleBase")
+                        .HasColumnType("bigint")
+                        .HasColumnName("order_multiple_base");
+
+                    b.Property<Guid?>("PreferredSupplierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("preferred_supplier_id");
+
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid")
                         .HasColumnName("product_id");
@@ -10000,6 +10025,13 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(true)
                         .HasColumnName("replenishment_enabled");
+
+                    b.Property<string>("ReplenishmentMethod")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)")
+                        .HasDefaultValue("MIN_MAX")
+                        .HasColumnName("replenishment_method");
 
                     b.Property<long>("SafetyStockBase")
                         .HasColumnType("bigint")
@@ -10031,6 +10063,9 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_store_products");
 
+                    b.HasIndex("PreferredSupplierId")
+                        .HasDatabaseName("ix_store_products_preferred_supplier_id");
+
                     b.HasIndex("ProductId")
                         .HasDatabaseName("ix_store_products_product_id");
 
@@ -10043,6 +10078,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("store_products", null, t =>
                         {
+                            t.HasCheckConstraint("ck_store_product_fallback_min_stock", "fallback_min_stock_level_base IS NULL OR fallback_min_stock_level_base >= 0");
+
+                            t.HasCheckConstraint("ck_store_product_order_terms", "replenishment_method IN ('MIN_MAX', 'DEMAND_BASED') AND (minimum_order_quantity_base IS NULL OR minimum_order_quantity_base > 0) AND (order_multiple_base IS NULL OR order_multiple_base > 0)");
+
                             t.HasCheckConstraint("ck_store_product_replenishment", "(min_stock_level_base IS NULL OR min_stock_level_base >= 0) AND (target_stock_level_base IS NULL OR (target_stock_level_base >= 0 AND (min_stock_level_base IS NULL OR target_stock_level_base >= min_stock_level_base))) AND lead_time_days BETWEEN 0 AND 365 AND safety_stock_base >= 0 AND target_coverage_days BETWEEN 1 AND 90");
                         });
                 });
@@ -13332,6 +13371,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasForeignKey("DeletedBy")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_store_products_deleted_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Suppliers.Entities.Supplier", null)
+                        .WithMany()
+                        .HasForeignKey("PreferredSupplierId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_store_products_preferred_supplier_id");
 
                     b.HasOne("AgriSage.Domain.Features.Products.Entities.Product", "Product")
                         .WithMany()

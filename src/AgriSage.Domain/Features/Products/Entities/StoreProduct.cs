@@ -33,6 +33,12 @@ public sealed class StoreProduct : SoftDeletableEntity
     public int LeadTimeDays { get; private set; } = 7;
     public long SafetyStockBase { get; private set; }
     public int TargetCoverageDays { get; private set; } = 14;
+    public string ReplenishmentMethod { get; private set; } = "MIN_MAX";
+    // Legacy columns retained for existing data. Planning does not use these values.
+    public long? MinimumOrderQuantityBase { get; private set; }
+    public long? OrderMultipleBase { get; private set; }
+    public Guid? PreferredSupplierId { get; private set; }
+    public long? FallbackMinStockLevelBase { get; private set; }
 
     public void ConfigureReplenishment(bool enabled, long? target, int leadTimeDays, long safety, int coverageDays)
     {
@@ -47,6 +53,15 @@ public sealed class StoreProduct : SoftDeletableEntity
     }
 
     public bool IsSellable { get; private set; }
+
+    public void ConfigurePlanningMethod(string method, Guid? supplierId, long? fallbackMinStockLevelBase)
+    {
+        if (method is not ("MIN_MAX" or "DEMAND_BASED") || fallbackMinStockLevelBase is < 0)
+            throw new AgriSage.Domain.Common.Exceptions.DomainException("Invalid replenishment method or fallback minimum.");
+        ReplenishmentMethod = method;
+        PreferredSupplierId = supplierId;
+        FallbackMinStockLevelBase = fallbackMinStockLevelBase;
+    }
 
     public bool IsActive { get; private set; }
 

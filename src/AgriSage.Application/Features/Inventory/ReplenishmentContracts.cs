@@ -19,7 +19,7 @@ public sealed record ReplenishmentRequest : PaginationRequest
 }
 public sealed record ForecastPoint(DateOnly Date, decimal ExpectedBaseQuantity);
 public sealed record SeasonalInfluence(Guid Id, string Name, string CropType, string? Region,
-    DateOnly StartsOn, DateOnly EndsOn, decimal DemandFactor, long? TargetStockLevelBase);
+    DateOnly StartsOn, DateOnly EndsOn, int PrepareDays, long? TargetStockLevelBase, string Priority);
 public sealed record ReplenishmentItem(Guid StoreProductId, string Sku, string ProductName, string BaseUnit,
     long OnHandBaseQuantity, long ReservedBaseQuantity, long SellableBaseQuantity, long? MinStockLevelBase,
     long? TargetBaseQuantity, long? SuggestedBaseQuantity, long? SuggestedPurchaseQuantity,
@@ -28,7 +28,8 @@ public sealed record ReplenishmentItem(Guid StoreProductId, string Sku, string P
     DateOnly? EstimatedStockoutDate, DateOnly? SuggestedOrderDate, int LeadTimeDays,
     long SoldBaseQuantity, int ObservedDays, int SaleDays, string Priority, string DataStatus,
     IReadOnlyList<string> ReasonCodes, string Explanation, IReadOnlyList<string> Warnings,
-    IReadOnlyList<SeasonalInfluence> Seasons, IReadOnlyList<ForecastPoint> Forecast);
+    IReadOnlyList<SeasonalInfluence> Seasons, IReadOnlyList<ForecastPoint> Forecast,
+    string Method, string? PreferredSupplierName);
 public sealed record ReplenishmentSummary(long TotalProducts, long OutOfStock, long HighPriority,
     long NeedsConfiguration, long InsufficientHistory, long SeasonalProducts);
 public sealed record ReplenishmentPage(IReadOnlyList<ReplenishmentItem> Items, int Page, int PageSize,

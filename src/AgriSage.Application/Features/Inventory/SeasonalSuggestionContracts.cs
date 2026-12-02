@@ -107,14 +107,6 @@ public sealed record SeasonalRuleDraftResponse(
     DateOnly StartsOn,
     DateOnly EndsOn,
     int PrepareDays,
-    decimal DemandFactor,
-    // LAST_SEASON (from last year's sales) or DEFAULT (1.5, no product with enough history).
-    string DemandFactorBasis,
-    int DemandFactorProducts,
-    DateOnly ComparedFrom,
-    DateOnly ComparedTo,
-    DateOnly BaselineFrom,
-    DateOnly BaselineTo,
     SeasonalCoveringRule? CoveringRule,
     IReadOnlyList<SeasonalRuleDraftLine> Items,
     IReadOnlyList<SeasonalRuleDraftSkipped> Skipped);

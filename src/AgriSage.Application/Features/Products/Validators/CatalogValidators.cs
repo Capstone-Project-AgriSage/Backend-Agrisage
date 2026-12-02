@@ -220,6 +220,8 @@ public sealed class UpdateStoreProductRequestValidator : AbstractValidator<Updat
             RuleFor(r => r.Replenishment!.LeadTimeDays).InclusiveBetween(0, 365);
             RuleFor(r => r.Replenishment!.SafetyStockBase).GreaterThanOrEqualTo(0);
             RuleFor(r => r.Replenishment!.TargetCoverageDays).InclusiveBetween(1, 90);
+            RuleFor(r => r.Replenishment!.Method).Must(m => m is null or "MIN_MAX" or "DEMAND_BASED");
+            RuleFor(r => r.Replenishment!.FallbackMinStockLevelBase).GreaterThanOrEqualTo(0);
             RuleFor(r => r.Replenishment!.TargetStockLevelBase).Must(t => t is null || t >= 0);
             RuleFor(r => r).Must(r => r.Replenishment!.TargetStockLevelBase is null || r.MinStockLevelBase is null
                 || r.Replenishment.TargetStockLevelBase >= r.MinStockLevelBase)

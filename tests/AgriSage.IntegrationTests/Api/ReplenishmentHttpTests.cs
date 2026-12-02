@@ -74,8 +74,11 @@ public class ReplenishmentHttpTests : IClassFixture<StaffHttpTests.StaffApiFacto
         using var client = Client(factory, "STORE_OWNER");
         var id = Guid.NewGuid();
         var request = new { name = "Season", cropType = "RICE", startsOn = "2026-11-20", endsOn = "2026-11-01",
-            prepareDays = 100, demandFactor = 0, items = new[] { new { storeProductId = id }, new { storeProductId = id } } };
+            prepareDays = 100, items = new[] { new { storeProductId = id }, new { storeProductId = id } } };
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/inventory/seasonal-rules", request, Token)).StatusCode);
+        var invalidPriority = new { name = "Season", cropType = "RICE", startsOn = "2026-11-01", endsOn = "2026-11-20",
+            prepareDays = 14, items = new[] { new { storeProductId = id, priority = "URGENT" } } };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/inventory/seasonal-rules", invalidPriority, Token)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/inventory/seasonal-rules?fromDate=2026-12-01&toDate=2026-11-01", Token)).StatusCode);
     }
     private sealed class PlanningStub : IReplenishmentService

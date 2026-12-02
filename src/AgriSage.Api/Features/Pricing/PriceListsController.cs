@@ -13,7 +13,7 @@ namespace AgriSage.Api.Features.Pricing;
 public sealed class PriceListsController(IPriceListService service) : ControllerBase
 {
     [HttpGet]
-    public async Task<ActionResult<PagedResult<PriceListResponse>>> List(
+    public async Task<ActionResult<PriceListPage>> List(
         [FromQuery] PriceListListRequest request, CancellationToken cancellationToken) =>
         await service.ListAsync(request, cancellationToken);
 
@@ -62,6 +62,12 @@ public sealed class PriceListsController(IPriceListService service) : Controller
     public async Task<ActionResult<PagedResult<PriceListItemResponse>>> ListItems(
         Guid id, [FromQuery] PriceListItemListRequest request, CancellationToken cancellationToken) =>
         await service.ListItemsAsync(id, request, cancellationToken);
+
+    [HttpGet("{id:guid}/item-options")]
+    [Authorize(Roles = ApiRoles.Manage)]
+    public async Task<ActionResult<IReadOnlyList<PriceListItemOption>>> ListItemOptions(
+        Guid id, [FromQuery] Guid storeProductId, CancellationToken cancellationToken) =>
+        Ok(await service.ListItemOptionsAsync(id, storeProductId, cancellationToken));
 
     // Bulk upsert, at most 500 lines; answers how many lines were created and updated.
     [HttpPut("{id:guid}/items")]

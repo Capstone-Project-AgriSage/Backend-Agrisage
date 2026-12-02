@@ -47,7 +47,7 @@ Milestone **M1** = F1.1–F1.3 merged; **M2** = F1.4–F1.5 merged (README §6).
 
 | Method | Route | Roles | Body | Response |
 |---|---|---|---|---|
-| GET | `/api/price-lists` | Operate | query: `status`, `isWalkInDefault`, `search`, `page`, `pageSize` | `200 PagedResult<PriceListResponse>` |
+| GET | `/api/price-lists` | Operate | query: `status`, `isWalkInDefault`, `search`, `page`, `pageSize` | `200 PriceListPage` (paged results plus summary) |
 | GET | `/api/price-lists/{id}` | Operate | — | `200 PriceListResponse` |
 | POST | `/api/price-lists` | Manage | `PriceListRequest` | `201 PriceListResponse` (DRAFT) |
 | PUT | `/api/price-lists/{id}` | Manage | `UpdatePriceListRequest` (= `PriceListRequest` without `code`) | `200 PriceListResponse` |
@@ -55,7 +55,8 @@ Milestone **M1** = F1.1–F1.3 merged; **M2** = F1.4–F1.5 merged (README §6).
 | POST | `/api/price-lists/{id}/deactivate` | Manage | — | `200 PriceListResponse` |
 | DELETE | `/api/price-lists/{id}` | Manage | — | `204` |
 | GET | `/api/price-lists/{id}/items` | Operate | query: `search`, `page`, `pageSize` | `200 PagedResult<PriceListItemResponse>` |
-| PUT | `/api/price-lists/{id}/items` | Manage | `{ items: [ { storeProductId, productPackagingId, sellingPrice } ] }` | `200 { created, updated }` |
+| GET | `/api/price-lists/{id}/item-options` | Manage + PRICING.UPDATE | query: `storeProductId` | `200 PriceListItemOption[]` (eligible packagings absent from the list) |
+| PUT | `/api/price-lists/{id}/items` | Manage + PRICING.UPDATE | `{ items: [ { storeProductId, productPackagingId, sellingPrice, confirmBelowCost? } ] }` | `200 { created, updated }` |
 | DELETE | `/api/price-lists/{id}/items/{itemId}` | Manage | — | `204` |
 
 The group ↔ price list routes (`PUT /api/customer-groups/{id}/price-list`, `GET /api/customer-groups/{id}/price-lists`)
@@ -67,16 +68,23 @@ belong to L3 (FLOW_3 §3).
 itemCount, groups [{id, code, name}], createdAt`.
 
 `PriceListItemResponse`: `id, storeProductId, productPackagingId, sku, productName, packagingName,
-sellingPrice`.
+sellingPrice, averageCost, defaultSellingPrice`. Costs are read-only and only returned to users with
+`PRICING.UPDATE`. Average cost uses inventory value / on-hand base quantity × packaging conversion;
+unknown cost is null. Default price is the current walk-in list price for that exact packaging.
+The list response adds `effectiveStatus` to each item and a `summary` of status counts over the filtered result before pagination.
 
 Rules:
 - `code` unique per store, ignoring case (409), immutable. There is no unique index on it, so the check is done by
   the Application (decision Q3 of the FLOW_1 plan). `effectiveTo` > `effectiveFrom` when given.
-- Items: only ACTIVE **sale** packagings of the given store product; `sellingPrice` ≥ 0, ≤ 2 decimals;
+- Items: only ACTIVE **sale** packagings of the given store product; `sellingPrice` > 0, ≤ 2 decimals;
   one row per (store product, packaging) — the bulk PUT upserts; at most 500 lines per call; a pair repeated in
   one call → 400. Lines that cannot be priced → 422 with `errors: { "items[3]": [reason] }` and nothing is saved.
   Pricing a removed pair again revives its row (`PriceListItem.Reinstate`; the unique index counts deleted rows).
   `created` counts new and revived lines, `updated` the lines whose price changed.
+  Below-cost writes require explicit confirmation on each affected line, audited with the server's cost.
+  Stock receipts and price lists currently store VND amounts without separate VAT fields; the estimate uses
+  those recorded amounts on the same basis. Same-group price-list links use non-overlapping effective
+  periods; active price-list changes also reject overlapping applicable rows.
   Prices in VND should be whole numbers: payOS accepts only whole VND (decision C-D9), so a fractional total must
   be settled partly in cash. The UI should warn on a fractional price; the API still accepts up to 2 decimals.
 - Items may change while the list is ACTIVE; this affects carts and **new** orders only (order lines keep

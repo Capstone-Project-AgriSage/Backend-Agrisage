@@ -67,6 +67,9 @@ public class ReplenishmentDatabaseTests
         Assert.Equal("SUFFICIENT", row.DataStatus);
         Assert.Equal(30, row.Forecast.Count);
         Assert.Contains("LOW_STOCK", row.ReasonCodes);
+        await products.UpdateAsync(product.Id, new(null, 20, new(true, 80, 4, 10, 10, "MIN_MAX")), Token);
+        Assert.Empty((await service.GetAsync("suggestions", new() { Search = "PLAN-A" }, Token)).Items);
+        await products.UpdateAsync(product.Id, new(null, 30, new(true, 80, 4, 10, 10, "MIN_MAX")), Token);
         var overview = new InventoryService(db, clock, new RowLockService(db));
         Assert.Empty((await overview.GetStockSummaryAsync(new() { Search = "PLAN-A", HasSellableStock = false }, Token)).Items);
         lot.ChangeStatus(InventoryLotStatus.Blocked);
@@ -84,6 +87,14 @@ public class ReplenishmentDatabaseTests
         Assert.Null(unavailable.SuggestedBaseQuantity);
         Assert.Null(unavailable.ExpectedDemandBaseQuantity);
         Assert.Contains("NEEDS_CONFIGURATION", unavailable.ReasonCodes);
+        var fallbackSettings = await products.UpdateAsync(emptyStoreProduct.Id, new(null, null,
+            new(Method: "DEMAND_BASED", FallbackMinStockLevelBase: 100)), Token);
+        Assert.Equal(100, fallbackSettings.Replenishment!.FallbackMinStockLevelBase);
+        var sparseHistory = Assert.Single((await service.GetAsync("suggestions", new() { Search = "PLAN-B" }, Token)).Items);
+        Assert.Equal("INSUFFICIENT_HISTORY", sparseHistory.DataStatus);
+        Assert.Equal(100, sparseHistory.SuggestedBaseQuantity);
+        Assert.Contains("LOW_STOCK", sparseHistory.ReasonCodes);
+        Assert.Empty(sparseHistory.Forecast);
         Assert.Single((await overview.GetAlertsAsync(new() { Search = "PLAN-B", Type = "OUT_OF_STOCK" }, Token)).Items);
         var firstPage = await service.GetAsync("suggestions", new() { Search = "PLAN-", PageSize = 1 }, Token);
         var secondPage = await service.GetAsync("suggestions", new() { Search = "PLAN-", PageSize = 1, Page = 2 }, Token);
@@ -91,18 +102,58 @@ public class ReplenishmentDatabaseTests
         Assert.Equal(2, firstPage.Summary.TotalProducts);
         Assert.Equal(1, firstPage.Summary.OutOfStock);
         Assert.NotEqual(firstPage.Items[0].StoreProductId, secondPage.Items[0].StoreProductId);
+        var otherSeasonal = new Product(category.Id, "PLAN-0", "Planning medium priority");
+        otherSeasonal.AddPackaging(unit.Id, 1, true, true, true, "ACTIVE");
+        var otherSeasonalProduct = new StoreProduct(store.Id, otherSeasonal.Id);
+        db.AddRange(otherSeasonal, otherSeasonalProduct);
+        await db.SaveChangesAsync(Token);
         var audit = new AuditTrail(db, session.CurrentUser, clock);
         var rules = new SeasonalRuleService(db, clock, session.CurrentUser, audit);
-        var saved = await rules.SaveAsync(null, new("Prepare", "RICE", "Test", today.AddDays(2), today.AddDays(20),
-            14, 2m, [new(product.Id, 200)]), Token);
+        var saved = await rules.SaveAsync(null, new("Prepare", "RICE", "Test", today.AddDays(14), today.AddDays(20),
+            14, [new(product.Id, 200, "LOW"), new(otherSeasonalProduct.Id, 100)]), Token);
+        Assert.Equal(unit.Code, Assert.Single(saved.Items, item => item.StoreProductId == product.Id).BaseUnit);
+        Assert.Equal("MEDIUM", Assert.Single(saved.Items, item => item.StoreProductId == otherSeasonalProduct.Id).Priority);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE inventory_seasonal_rules SET demand_factor = {5m} WHERE id = {saved.Id}", Token);
+        var overlapping = await rules.SaveAsync(null, new("Overlap", "RICE", null, today, today,
+            0, [new(product.Id, 180, "HIGH")]), Token);
+        await rules.SaveAsync(null, new("Starts tomorrow", "RICE", null, today.AddDays(15), today.AddDays(30),
+            14, [new(product.Id, 500, "HIGH")]), Token);
         var seasonal = Assert.Single((await service.GetAsync("seasonal", new() { Search = "PLAN-A" }, Token)).Items);
         Assert.Equal(200, seasonal.TargetBaseQuantity);
         Assert.Equal(180, seasonal.SuggestedBaseQuantity);
+        Assert.Equal(2, seasonal.Seasons.Count);
+        Assert.Equal("HIGH", seasonal.Priority);
         Assert.Contains("SEASONAL", seasonal.ReasonCodes);
+        Assert.Equal(row.Forecast.ToArray(), seasonal.Forecast.ToArray());
+        Assert.Equal(row.EstimatedStockoutDate, seasonal.EstimatedStockoutDate);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE store_products SET minimum_order_quantity_base = {500L}, order_multiple_base = {100L} WHERE id = {product.Id}",
+            Token);
+        var demandSettings = await products.UpdateAsync(product.Id, new(null, 1,
+            new(true, 80, 4, 10, 10, "DEMAND_BASED", FallbackMinStockLevelBase: 500)), Token);
+        Assert.Equal("DEMAND_BASED", demandSettings.Replenishment!.Method);
+        var demand = Assert.Single((await service.GetAsync("suggestions", new() { Search = "PLAN-A" }, Token)).Items);
+        Assert.Equal("DEMAND_BASED", demand.Method);
+        Assert.Equal(180, demand.SuggestedBaseQuantity);
+        Assert.Contains("LEAD_TIME_RISK", demand.ReasonCodes);
+        Assert.DoesNotContain("LOW_STOCK", demand.ReasonCodes);
+        await products.UpdateAsync(product.Id, new(null, 30, new(true, 80, 4, 10, 10, "MIN_MAX")), Token);
+        var prioritized = await service.GetAsync("suggestions", new() { Search = "PLAN-" }, Token);
+        Assert.Equal([product.Id, otherSeasonalProduct.Id, emptyStoreProduct.Id], prioritized.Items.Select(item => item.StoreProductId));
+        Assert.Contains("OUT_OF_STOCK", prioritized.Items[2].ReasonCodes);
+        await rules.DeactivateAsync(overlapping.Id, Token);
+        prioritized = await service.GetAsync("suggestions", new() { Search = "PLAN-" }, Token);
+        Assert.Equal([otherSeasonalProduct.Id, product.Id, emptyStoreProduct.Id], prioritized.Items.Select(item => item.StoreProductId));
         await rules.SaveAsync(saved.Id, new("Prepare updated", "RICE", "Test", saved.StartsOn, saved.EndsOn,
-            14, 2, [new(product.Id, 220)], Version: saved.Version), Token);
+            14, [new(product.Id)], Version: saved.Version), Token);
+        var fallback = Assert.Single((await service.GetAsync("seasonal", new() { Search = "PLAN-A" }, Token)).Items);
+        Assert.Equal(80, fallback.TargetBaseQuantity);
+        Assert.Equal(60, fallback.SuggestedBaseQuantity);
+        Assert.Equal("LOW", fallback.Priority);
+        Assert.Contains("SEASONAL", fallback.ReasonCodes);
         await Assert.ThrowsAsync<ConflictException>(() => rules.SaveAsync(saved.Id,
-            new("Stale", "RICE", null, saved.StartsOn, saved.EndsOn, 14, 1, [new(product.Id, 500)], Version: saved.Version), Token));
+            new("Stale", "RICE", null, saved.StartsOn, saved.EndsOn, 14, [new(product.Id, 500)], Version: saved.Version), Token));
         var list = await rules.ListAsync(new() { Search = "Prepare", PageSize = 1 }, Token);
         Assert.Equal(1, list.Summary.Active);
         await rules.DeactivateAsync(saved.Id, Token);

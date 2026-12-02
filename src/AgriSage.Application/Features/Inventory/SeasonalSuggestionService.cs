@@ -4,17 +4,14 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Domain.Features.Diagnosis;
-using AgriSage.Domain.Features.Inventory;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Inventory;
 
 // F4.7 seasonal product suggestions (FLOW_4 "Seasonal product suggestions"): reads the runs the reminder prepared and
 // fills in a seasonal rule from one of them. Nothing here changes data.
-public sealed class SeasonalSuggestionService(IAgriSageDbContext context, InventoryPlanningData planning) : ISeasonalSuggestionService
+public sealed class SeasonalSuggestionService(IAgriSageDbContext context) : ISeasonalSuggestionService
 {
-    public const string FactorFromLastSeason = "LAST_SEASON";
-    public const string FactorDefault = "DEFAULT";
     public const string SkippedNotCarried = "NOT_CARRIED";
 
     public async Task<PagedResult<SeasonalSuggestionListItem>> ListAsync(SeasonalSuggestionListRequest request, CancellationToken token)
@@ -44,20 +41,16 @@ public sealed class SeasonalSuggestionService(IAgriSageDbContext context, Invent
     }
 
     // FLOW_4 "Seasonal product suggestions", rule 6: the season's crop, days and preparation, the suggested products the
-    // store carries with their suggested target, and a demand factor from last year's sales (1.5 without history).
+    // store carries with their suggested stock targets.
     public async Task<SeasonalRuleDraftResponse> RuleDraftAsync(Guid id, CancellationToken token)
     {
         var store = await ActiveStore.GetIdAsync(context, token);
         var run = await ReadAsync(store, id, token) ?? throw new NotFoundException("Seasonal suggestion", id);
         var carried = run.Items.Where(i => i.StoreProductId is not null).ToList();
-        var (baselineFrom, baselineTo) = SeasonalSuggestionRules.BaselineWindow(run.ComparedFrom);
-        var factor = await DemandFactorAsync(store, carried.Select(i => i.StoreProductId!.Value).ToList(),
-            run.ComparedFrom, run.ComparedTo, baselineFrom, baselineTo, token);
         return new SeasonalRuleDraftResponse(
             run.Id, SeasonalSuggestionRules.RuleName(run.CropName, run.StartsOn, run.EndsOn), run.CropType, run.CropName,
             run.Region, run.StartsOn, run.EndsOn, run.PrepareDays,
-            factor.Factor, factor.FromHistory ? FactorFromLastSeason : FactorDefault, factor.Products,
-            run.ComparedFrom, run.ComparedTo, baselineFrom, baselineTo, run.CoveringRule,
+            run.CoveringRule,
             carried.Select(i => new SeasonalRuleDraftLine(i.StoreProductId!.Value, i.Sku, i.ProductName, i.BaseUnit,
                 i.SuggestedTargetBase)).ToList(),
             run.Items.Where(i => i.StoreProductId is null)
@@ -65,29 +58,6 @@ public sealed class SeasonalSuggestionService(IAgriSageDbContext context, Invent
     }
 
     private static string CropName(string code) => CropCatalog.Find(code)?.Name ?? code;
-
-    // Daily demand of each product in last year's season and in the 90 days before it, by the forecast's rules
-    // (posted SALE less RETURN_IN and their reversals; ≥ 14 observed days and ≥ 3 sale days).
-    private async Task<SeasonalSuggestionRules.DemandFactorResult> DemandFactorAsync(Guid store, IReadOnlyList<Guid> products,
-        DateOnly seasonFrom, DateOnly seasonTo, DateOnly baselineFrom, DateOnly baselineTo, CancellationToken token)
-    {
-        if (products.Count == 0) return SeasonalSuggestionRules.DemandFactor([]);
-        var season = (await planning.SalesBetweenAsync(store, products, BusinessCalendar.StartOfDay(seasonFrom),
-            BusinessCalendar.StartOfDay(seasonTo.AddDays(1)), token)).ToDictionary(s => s.ProductId);
-        var baseline = (await planning.SalesBetweenAsync(store, products, BusinessCalendar.StartOfDay(baselineFrom),
-            BusinessCalendar.StartOfDay(baselineTo.AddDays(1)), token)).ToDictionary(s => s.ProductId);
-        return SeasonalSuggestionRules.DemandFactor(products.Select(p => (
-            Rate(season.GetValueOrDefault(p), seasonFrom, seasonTo),
-            Rate(baseline.GetValueOrDefault(p), baselineFrom, baselineTo))));
-    }
-
-    private static decimal? Rate(InventoryPlanningData.WindowSale? sale, DateOnly from, DateOnly to)
-    {
-        if (sale is null) return null;
-        var first = sale.FirstMovementAt is { } at ? BusinessCalendar.Today(at) : (DateOnly?)null;
-        return ReplenishmentMath.DailyDemand(Math.Max(0, sale.NetQuantity),
-            SeasonalSuggestionRules.ObservedDays(from, to, first), sale.SaleDays);
-    }
 
     private sealed record ActiveRule(Guid Id, string Name, string? Crop, DateOnly StartsOn, DateOnly EndsOn);
 

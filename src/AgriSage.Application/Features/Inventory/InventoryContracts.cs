@@ -1,4 +1,5 @@
 using AgriSage.Application.Common.Models;
+using AgriSage.Application.Features.Reports;
 
 namespace AgriSage.Application.Features.Inventory;
 
@@ -22,6 +23,7 @@ public sealed record ChangeLotStatusRequest(string Status);
 // Type: STOCK_IN / SALE / RETURN_IN / ADJUSTMENT_IN / ADJUSTMENT_OUT / REVERSAL. FromDate / ToDate: Vietnam days (inclusive).
 public sealed record StockMovementListRequest : PaginationRequest
 {
+    public string? MovementNumber { get; init; }
     public string? Type { get; init; }
 
     public DateOnly? FromDate { get; init; }
@@ -55,7 +57,15 @@ public sealed record StockMovementListItem(
     string Status,
     DateTimeOffset OccurredAt,
     Guid? GoodsReceiptId,
-    int ItemCount);
+    int ItemCount, StockCardReference? Reference = null, string? OperatorName = null, string? ReasonCode = null);
+
+public sealed record StockMovementSummary(long Posted, long Reversed, long Unposted);
+
+public sealed record StockMovementPage(
+    IReadOnlyList<StockMovementListItem> Items, int Page, int PageSize, long TotalCount, StockMovementSummary Summary)
+{
+    public int TotalPages => (int)Math.Ceiling((decimal)TotalCount / PageSize);
+}
 
 public sealed record StockMovementItemResponse(
     Guid Id,
@@ -69,7 +79,10 @@ public sealed record StockMovementItemResponse(
     decimal TotalCostSnapshot,
     long? QuantityOnHandAfter,
     decimal? TotalCostValueAfter,
-    string? Note);
+    string? Note, string? BaseUnit = null)
+{
+    public long? QuantityOnHandBefore => QuantityOnHandAfter - QuantityDeltaBase;
+}
 
 public sealed record StockMovementResponse(
     Guid Id,
@@ -87,7 +100,7 @@ public sealed record StockMovementResponse(
     Guid CreatedBy,
     DateTimeOffset? PostedAt,
     Guid? PostedBy,
-    IReadOnlyList<StockMovementItemResponse> Items);
+    IReadOnlyList<StockMovementItemResponse> Items, StockCardReference? Reference = null, string? OperatorName = null);
 
 public interface IInventoryService
 {
@@ -103,7 +116,7 @@ public interface IInventoryService
 
     Task<InventoryLotResponse> ChangeLotStatusAsync(Guid id, ChangeLotStatusRequest request, CancellationToken cancellationToken);
 
-    Task<PagedResult<StockMovementListItem>> ListMovementsAsync(StockMovementListRequest request, CancellationToken cancellationToken);
+    Task<StockMovementPage> ListMovementsAsync(StockMovementListRequest request, CancellationToken cancellationToken);
 
     Task<StockMovementResponse> GetMovementAsync(Guid id, CancellationToken cancellationToken);
 }

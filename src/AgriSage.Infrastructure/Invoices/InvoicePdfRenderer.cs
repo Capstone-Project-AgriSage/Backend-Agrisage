@@ -8,16 +8,15 @@ namespace AgriSage.Infrastructure.Invoices;
 
 public sealed class InvoicePdfRenderer : IInvoicePdfRenderer
 {
-    public InvoicePdfRenderer()
-    {
-        // This repository is a capstone/learning project. See INVOICES.md before commercial deployment.
-        QuestPDF.Settings.License = LicenseType.Community;
-    }
     private static string Money(decimal value) => value.ToString(value % 1 == 0 ? "N0" : "N2", CultureInfo.GetCultureInfo("vi-VN")) + " đ";
     private static string Date(DateTimeOffset value) => value.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm");
 
     public byte[] Render(string invoiceNumber, DateTimeOffset issuedAt, InvoiceSnapshot snapshot)
     {
+        // Loading QuestPDF here keeps invoice queries available when its native libraries fail to load.
+        // This capstone uses the Community license. See INVOICES.md before commercial deployment.
+        QuestPDF.Settings.License = LicenseType.Community;
+
         var order = snapshot.Order;
         return Document.Create(document => document.Page(page =>
         {

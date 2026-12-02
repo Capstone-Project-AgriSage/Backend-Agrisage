@@ -113,6 +113,13 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
             storeProduct.TargetStockLevelBase, storeProduct.LeadTimeDays, storeProduct.SafetyStockBase, storeProduct.TargetCoverageDays);
         storeProduct.ConfigureReplenishment(settings.Enabled, settings.TargetStockLevelBase,
             settings.LeadTimeDays, settings.SafetyStockBase, settings.TargetCoverageDays);
+        if (settings.Method is { } method)
+        {
+            if (settings.PreferredSupplierId is { } supplierId && supplierId != storeProduct.PreferredSupplierId
+                && !await context.Suppliers.AnyAsync(s => s.Id == supplierId && s.IsActive, cancellationToken))
+                throw new BusinessRuleException("Preferred supplier must be active.");
+            storeProduct.ConfigurePlanningMethod(method, settings.PreferredSupplierId, settings.FallbackMinStockLevelBase);
+        }
         audit?.Record("STORE_PRODUCT_UPDATED", "STORE_PRODUCT", storeProduct.Id, storeProduct.StoreId, before, Snapshot(storeProduct));
         await context.SaveChangesAsync(cancellationToken);
 
@@ -158,7 +165,9 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
 
     private static object Snapshot(StoreProduct sp) => new { sp.Product.Sku, sp.Product.Name,
         sp.StoreSku, sp.MinStockLevelBase, sp.IsActive, sp.IsSellable, sp.ReplenishmentEnabled,
-        sp.TargetStockLevelBase, sp.LeadTimeDays, sp.SafetyStockBase, sp.TargetCoverageDays };
+        sp.TargetStockLevelBase, sp.LeadTimeDays, sp.SafetyStockBase, sp.TargetCoverageDays,
+        sp.ReplenishmentMethod, sp.PreferredSupplierId,
+        sp.FallbackMinStockLevelBase };
 
     private async Task<StoreProduct> FindAsync(Guid id, CancellationToken cancellationToken)
     {
@@ -184,7 +193,8 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
         sp.Id, sp.ProductId, sp.Product.Sku, sp.Product.Name, sp.Product.ImageUrl, sp.Product.Status,
         sp.StoreSku, sp.MinStockLevelBase, sp.IsSellable, sp.IsActive,
         new ReplenishmentSettings(sp.ReplenishmentEnabled, sp.TargetStockLevelBase, sp.LeadTimeDays,
-            sp.SafetyStockBase, sp.TargetCoverageDays)));
+            sp.SafetyStockBase, sp.TargetCoverageDays, sp.ReplenishmentMethod,
+            sp.PreferredSupplierId, sp.FallbackMinStockLevelBase)));
 
     private static StoreProductResponse ToResponse(Row r) => new(
         r.Id, r.ProductId, r.Sku, r.Name, r.ImageUrl, ProductService.StatusText(r.ProductStatus),

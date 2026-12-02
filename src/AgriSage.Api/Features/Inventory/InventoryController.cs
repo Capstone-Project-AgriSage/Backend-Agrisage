@@ -45,7 +45,7 @@ public sealed class InventoryController(IInventoryService service) : ControllerB
         await service.ChangeLotStatusAsync(id, request, cancellationToken);
 
     [HttpGet("stock-movements")]
-    public async Task<ActionResult<PagedResult<StockMovementListItem>>> ListMovements(
+    public async Task<ActionResult<StockMovementPage>> ListMovements(
         [FromQuery] StockMovementListRequest request, CancellationToken cancellationToken) =>
         await service.ListMovementsAsync(request, cancellationToken);
 

@@ -52,7 +52,10 @@ public class InitialCreateMigrationTests
                 "20261201090000_ExchangeStaffDefaults",
                 "20261201104847_ReturnCollection",
                 "20261201135311_ReturnPickupAttempts",
-                "20261201151515_StocktakeApprovalWorkflow"
+                "20261201151515_StocktakeApprovalWorkflow",
+                "20261202031813_SeasonalRuleItemPriority",
+                "20261202034028_ReplenishmentOrderTerms",
+                "20261202034918_DemandBasedFallbackMinimum"
             ],
             context.Database.GetMigrations());
     }

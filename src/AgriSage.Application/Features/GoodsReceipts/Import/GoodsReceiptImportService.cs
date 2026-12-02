@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
@@ -13,6 +15,7 @@ namespace AgriSage.Application.Features.GoodsReceipts.Import;
 // Rows are checked with the same ReceiptItemRules as manual entry; the draft is created by GoodsReceiptService.
 public sealed class GoodsReceiptImportService(
     IAgriSageDbContext context,
+    IRowLockService locks,
     IDateTimeProvider clock,
     IReceiptSpreadsheet spreadsheet,
     GoodsReceiptService receipts) : IGoodsReceiptImportService
@@ -52,17 +55,60 @@ public sealed class GoodsReceiptImportService(
     public async Task<ReceiptImportPreviewResponse> PreviewAsync(
         ReceiptImportRequest request, ReceiptImportFile? file, CancellationToken cancellationToken)
     {
-        var (fileName, rows) = await AnalyseAsync(request, file, cancellationToken);
-        var valid = rows.Where(r => r.Row.Errors.Count == 0).ToList();
+        var sheetRows = await ReadAsync(file, cancellationToken);
+        var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
+        var rows = await AnalyseAsync(request, sheetRows, storeId, cancellationToken);
+        var valid = rows.Where(r => r.Item is not null).ToList();
+        var duplicateInvoice = await ReceiptImportChecks.FindInvoiceAsync(
+            context, storeId, request.SupplierId, request.SupplierInvoiceNumber, null, cancellationToken);
 
         return new ReceiptImportPreviewResponse(
-            fileName, rows.Count, valid.Count, valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row).ToList());
+            ReceiptImportValues.FileName(file!.FileName), rows.Count, valid.Count,
+            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row).ToList(), duplicateInvoice);
     }
 
     public async Task<GoodsReceiptResponse> ImportAsync(
         ReceiptImportRequest request, ReceiptImportFile? file, CancellationToken cancellationToken)
     {
-        var (fileName, rows) = await AnalyseAsync(request, file, cancellationToken);
+        var sheetRows = await ReadAsync(file, cancellationToken);
+        var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
+        await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        await locks.LockStoreAsync(storeId, cancellationToken);
+
+        var submission = new
+        {
+            StoreId = storeId,
+            request.SupplierId,
+            ReceivedAt = request.ReceivedAt?.ToUniversalTime(),
+            Invoice = Texts.Clean(request.SupplierInvoiceNumber)?.ToUpperInvariant(),
+            request.SupplierInvoiceDate,
+            Note = Texts.Clean(request.Note),
+            Rows = sheetRows.Select(row => row with { RowNumber = 0 })
+        };
+        var receiptId = SubmissionId(JsonSerializer.SerializeToUtf8Bytes(submission));
+        while (true)
+        {
+            var previous = await context.GoodsReceipts.IgnoreQueryFilters().AsNoTracking()
+                .Where(r => r.Id == receiptId && r.StoreId == storeId)
+                .Select(r => new { r.DeletedAt, r.Status })
+                .SingleOrDefaultAsync(cancellationToken);
+            if (previous is null)
+            {
+                break;
+            }
+
+            if (previous.DeletedAt is null && previous.Status != GoodsReceiptStatus.Cancelled)
+            {
+                var existing = await receipts.GetAsync(receiptId, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return existing;
+            }
+
+            // A deliberately cancelled/deleted receipt can be replaced. Retries resolve to the same replacement.
+            receiptId = SubmissionId(receiptId.ToByteArray());
+        }
+
+        var rows = await AnalyseAsync(request, sheetRows, storeId, cancellationToken);
         var invalid = rows.Where(r => r.Row.Errors.Count > 0).ToList();
         if (invalid.Count > 0)
         {
@@ -73,30 +119,82 @@ public sealed class GoodsReceiptImportService(
                     r => r.Row.Errors.Select(e => $"{e.Column}: {e.Message}").ToArray()));
         }
 
+        var duplicateInvoice = await ReceiptImportChecks.FindInvoiceAsync(
+            context, storeId, request.SupplierId, request.SupplierInvoiceNumber, null, cancellationToken);
+        if (duplicateInvoice is not null)
+        {
+            throw new ConflictException($"Supplier invoice is already used by receipt {duplicateInvoice}.");
+        }
+
         var draft = new CreateGoodsReceiptRequest(
             request.SupplierId, request.ReceivedAt, request.SupplierInvoiceNumber, request.SupplierInvoiceDate, request.Note,
             rows.Select(r => r.Item!).ToList());
 
-        return await receipts.CreateAsync(draft, GoodsReceiptSourceType.ExcelTemplate, fileName, cancellationToken);
+        var created = await receipts.CreateAsync(draft, GoodsReceiptSourceType.ExcelTemplate,
+            ReceiptImportValues.FileName(file!.FileName), cancellationToken, receiptId);
+        await transaction.CommitAsync(cancellationToken);
+        return created;
+    }
+
+    private static Guid SubmissionId(byte[] submission)
+    {
+        // Keep deterministic import IDs in the version 8 namespace, distinct from normal UUID v7 IDs.
+        var hash = SHA256.HashData(submission);
+        hash[6] = (byte)((hash[6] & 0x0f) | 0x80);
+        hash[8] = (byte)((hash[8] & 0x3f) | 0x80);
+        return new Guid(hash.AsSpan(0, 16), bigEndian: true);
     }
 
     private sealed record AnalysedRow(ReceiptImportRow Row, GoodsReceiptItemRequest? Item);
 
-    private async Task<(string FileName, List<AnalysedRow> Rows)> AnalyseAsync(
-        ReceiptImportRequest request, ReceiptImportFile? file, CancellationToken cancellationToken)
+    private async Task<List<AnalysedRow>> AnalyseAsync(
+        ReceiptImportRequest request, IReadOnlyList<ReceiptSheetRow> sheetRows, Guid storeId,
+        CancellationToken cancellationToken)
     {
-        var sheetRows = await ReadAsync(file, cancellationToken);
-
-        // Header first: an unknown or inactive supplier fails the whole file like a manual draft (404 / 422).
-        var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         await receipts.EnsureSupplierUsableAsync(storeId, request.SupplierId, cancellationToken);
         var now = clock.UtcNow;
-        GoodsReceiptService.EnsureNotFuture(request.ReceivedAt ?? now, now);
+        var receivedAt = request.ReceivedAt ?? now;
+        GoodsReceiptService.EnsureNotFuture(receivedAt, now);
         var today = BusinessCalendar.Today(now);
+        var receivedOn = BusinessCalendar.Today(receivedAt);
 
         var catalog = await LoadCatalogAsync(storeId, sheetRows, cancellationToken);
+        var rows = sheetRows.Select(row => Analyse(row, catalog, today, receivedOn)).ToList();
+        var matchingRows = rows.Where(r => r.Item is not null)
+            .ToLookup(r => ReceiptImportChecks.DuplicateKey(r.Item!), r => r.Row.RowNumber);
 
-        return (ReceiptImportValues.FileName(file!.FileName), sheetRows.Select(row => Analyse(row, catalog, today)).ToList());
+        var subtotal = 0m;
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (row.Item is null)
+            {
+                continue;
+            }
+
+            ReceiptImportError? error = null;
+            var otherRow = matchingRows[ReceiptImportChecks.DuplicateKey(row.Item)]
+                .FirstOrDefault(number => number != row.Row.RowNumber);
+            if (otherRow != 0)
+            {
+                error = new(ReceiptSheetColumns.Row, $"Duplicate of Excel row {otherRow}.");
+            }
+            else if (subtotal + row.Row.LineTotalAmount!.Value > ReceiptImportChecks.MaxAmount)
+            {
+                error = new(ReceiptSheetColumns.Row, "The receipt total exceeds the allowed limit.");
+            }
+            else
+            {
+                subtotal += row.Row.LineTotalAmount.Value;
+            }
+
+            if (error is not null)
+            {
+                rows[index] = new(row.Row with { Errors = [error] }, null);
+            }
+        }
+
+        return rows;
     }
 
     private async Task<IReadOnlyList<ReceiptSheetRow>> ReadAsync(ReceiptImportFile? file, CancellationToken cancellationToken)
@@ -149,7 +247,7 @@ public sealed class GoodsReceiptImportService(
             .ToListAsync(cancellationToken);
     }
 
-    private static AnalysedRow Analyse(ReceiptSheetRow row, List<StoreProduct> catalog, DateOnly today)
+    private static AnalysedRow Analyse(ReceiptSheetRow row, List<StoreProduct> catalog, DateOnly today, DateOnly receivedOn)
     {
         var errors = new List<ReceiptImportError>();
         void Error(string column, string message) => errors.Add(new ReceiptImportError(column, message));
@@ -173,7 +271,7 @@ public sealed class GoodsReceiptImportService(
         {
             Error(ReceiptSheetColumns.UnitCost, "Required.");
         }
-        else if (ReceiptImportValues.TryParseMoney(row.UnitCost, out var parsedCost))
+        else if (ReceiptImportValues.TryParseMoney(row.UnitCost, out var parsedCost) && parsedCost <= ReceiptImportChecks.MaxAmount)
         {
             unitCost = parsedCost;
         }
@@ -193,10 +291,33 @@ public sealed class GoodsReceiptImportService(
 
         var storeProduct = FindStoreProduct(row.Sku, catalog, Error);
         var packaging = storeProduct is null ? null : FindPackaging(row.Packaging, storeProduct.Product, Error);
+        if (storeProduct is { IsActive: false })
+        {
+            Error(ReceiptSheetColumns.Sku, "The store product is inactive.");
+        }
+
+        if (packaging is not null && quantity > long.MaxValue / packaging.ConversionToBase)
+        {
+            Error(ReceiptSheetColumns.Quantity, "The quantity exceeds the allowed limit for this packaging.");
+        }
+
+        decimal? lineTotal = null;
+        if (quantity is long count && unitCost is decimal cost)
+        {
+            if (cost > ReceiptImportChecks.MaxAmount / count)
+            {
+                Error(ReceiptSheetColumns.UnitCost, "The line total exceeds the allowed limit.");
+            }
+            else
+            {
+                lineTotal = count * cost;
+            }
+        }
 
         if (storeProduct is not null && packaging is not null && expiryValid && manufactureValid)
         {
-            var violation = ReceiptItemRules.Check(storeProduct.Product, packaging, lotNumber, manufactureDate, expiryDate, today);
+            var violation = ReceiptItemRules.Check(
+                storeProduct.Product, packaging, lotNumber, manufactureDate, expiryDate, today, receivedOn);
             if (violation is not null)
             {
                 Error(ColumnOf(violation.Field), violation.Message);
@@ -206,7 +327,7 @@ public sealed class GoodsReceiptImportService(
         var result = new ReceiptImportRow(
             row.RowNumber, Texts.Clean(row.Sku), Texts.Clean(row.Packaging), storeProduct?.Id, packaging?.Id,
             storeProduct?.Product.Name, quantity, unitCost, lotNumber, expiryDate, manufactureDate,
-            quantity * unitCost, errors);
+            lineTotal, errors);
 
         var item = errors.Count == 0
             ? new GoodsReceiptItemRequest(

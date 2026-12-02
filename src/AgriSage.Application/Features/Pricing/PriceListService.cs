@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
+using AgriSage.Application.Features.Permissions;
 using AgriSage.Domain.Features.Pricing.Entities;
 using AgriSage.Domain.Features.Pricing.Enums;
 using AgriSage.Domain.Features.Products.Enums;
@@ -15,7 +16,9 @@ public sealed class PriceListService(
     IAgriSageDbContext context,
     IDateTimeProvider clock,
     IDatabaseErrorClassifier databaseErrors,
-    AuditTrail audit) : IPriceListService
+    AuditTrail audit,
+    IPermissionEvaluator? permissions = null,
+    IRowLockService? locks = null) : IPriceListService
 {
     private const string EntityType = "PRICE_LIST";
 
@@ -37,6 +40,7 @@ public sealed class PriceListService(
 
     public async Task<PriceListResponse> UpdateAsync(Guid id, UpdatePriceListRequest request, CancellationToken cancellationToken)
     {
+        await using var transaction = await BeginPricingWriteAsync(cancellationToken);
         var list = await FindAsync(id, cancellationToken);
         var before = Snapshot(list);
 
@@ -48,8 +52,11 @@ public sealed class PriceListService(
         list.Update(request.Name.Trim(), Texts.Clean(request.Description));
         list.ChangeValidity(request.EffectiveFrom, request.EffectiveTo);
         list.SetWalkInDefault(request.IsWalkInDefault);
+        if (list.Status == PriceListStatus.Active)
+            await EnsureNoGroupOverlapAsync(list, [], cancellationToken);
         audit.Record("PRICE_LIST_UPDATED", EntityType, list.Id, list.StoreId, before, Snapshot(list));
         await SaveAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
 
         return await GetAsync(id, cancellationToken);
     }
@@ -64,7 +71,7 @@ public sealed class PriceListService(
         return (await ToResponsesAsync([list], cancellationToken))[0];
     }
 
-    public async Task<PagedResult<PriceListResponse>> ListAsync(PriceListListRequest request, CancellationToken cancellationToken)
+    public async Task<PriceListPage> ListAsync(PriceListListRequest request, CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var query = context.PriceLists.AsNoTracking().Where(p => p.StoreId == storeId);
@@ -85,17 +92,26 @@ public sealed class PriceListService(
             query = query.Where(p => p.Code.ToLower().Contains(term) || p.Name.ToLower().Contains(term));
         }
 
-        var total = await query.LongCountAsync(cancellationToken);
+        var now = clock.UtcNow;
+        var counts = await query.GroupBy(_ => 1)
+            .Select(g => new {
+                Total = g.LongCount(),
+                Draft = g.LongCount(p => p.Status == PriceListStatus.Draft),
+                Active = g.LongCount(p => p.Status == PriceListStatus.Active
+                    && p.EffectiveFrom <= now && (p.EffectiveTo == null || p.EffectiveTo > now)),
+                Inactive = g.LongCount(p => p.Status == PriceListStatus.Inactive)
+            }).SingleOrDefaultAsync(cancellationToken);
         var lists = await query.OrderByDescending(p => p.EffectiveFrom).ThenBy(p => p.Code)
             .Skip(request.Skip).Take(request.PageSize)
             .ToListAsync(cancellationToken);
 
-        return new PagedResult<PriceListResponse>(
-            await ToResponsesAsync(lists, cancellationToken), request.Page, request.PageSize, total);
+        return new PriceListPage(await ToResponsesAsync(lists, cancellationToken), request.Page, request.PageSize,
+            counts?.Total ?? 0, new PriceListSummary(counts?.Draft ?? 0, counts?.Active ?? 0, counts?.Inactive ?? 0));
     }
 
     public async Task<PriceListResponse> ActivateAsync(Guid id, CancellationToken cancellationToken)
     {
+        await using var transaction = await BeginPricingWriteAsync(cancellationToken);
         var list = await FindAsync(id, cancellationToken);
         if (list.IsWalkInDefault)
         {
@@ -103,8 +119,10 @@ public sealed class PriceListService(
         }
 
         list.Activate();
+        await EnsureNoGroupOverlapAsync(list, [], cancellationToken);
         audit.Record("PRICE_LIST_ACTIVATED", EntityType, list.Id, list.StoreId);
         await SaveAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
 
         return await GetAsync(id, cancellationToken);
     }
@@ -147,31 +165,60 @@ public sealed class PriceListService(
     public async Task<PagedResult<PriceListItemResponse>> ListItemsAsync(
         Guid id, PriceListItemListRequest request, CancellationToken cancellationToken)
     {
-        await FindAsync(id, cancellationToken, tracking: false);
+        var list = await FindAsync(id, cancellationToken, tracking: false);
         var query = context.PriceListItems.AsNoTracking().Where(i => i.PriceListId == id);
 
         if (!string.IsNullOrWhiteSpace(request.Search))
         {
             var term = request.Search.Trim().ToLower();
             query = query.Where(i => i.StoreProduct.Product.Name.ToLower().Contains(term)
-                || i.StoreProduct.Product.Sku.ToLower().Contains(term));
+                || i.StoreProduct.Product.Sku.ToLower().Contains(term)
+                || (i.ProductPackaging.PackagingName ?? i.ProductPackaging.Unit.Name).ToLower().Contains(term));
         }
 
         var total = await query.LongCountAsync(cancellationToken);
         var items = await query
             .OrderBy(i => i.StoreProduct.Product.Name).ThenBy(i => i.ProductPackaging.ConversionToBase).ThenBy(i => i.Id)
             .Skip(request.Skip).Take(request.PageSize)
-            .Select(i => new PriceListItemResponse(
+            .Select(i => new {
                 i.Id, i.StoreProductId, i.ProductPackagingId, i.StoreProduct.Product.Sku, i.StoreProduct.Product.Name,
-                i.ProductPackaging.PackagingName ?? i.ProductPackaging.Unit.Name, i.SellingPrice))
+                PackagingName = i.ProductPackaging.PackagingName ?? i.ProductPackaging.Unit.Name,
+                i.ProductPackaging.ConversionToBase, i.SellingPrice })
             .ToListAsync(cancellationToken);
 
-        return new PagedResult<PriceListItemResponse>(items, request.Page, request.PageSize, total);
+        var productIds = items.Select(i => i.StoreProductId).Distinct().ToArray();
+        var costs = permissions is not null && await permissions.HasAsync("PRICING.UPDATE", cancellationToken)
+            ? await GetAverageCostsAsync(list.StoreId, productIds, cancellationToken) : [];
+        var defaults = await GetDefaultPricesAsync(list.StoreId, productIds, cancellationToken);
+        return new PagedResult<PriceListItemResponse>(items.Select(i => new PriceListItemResponse(
+            i.Id, i.StoreProductId, i.ProductPackagingId, i.Sku, i.Name, i.PackagingName, i.SellingPrice,
+            PackagingCost(costs, i.StoreProductId, i.ConversionToBase),
+            defaults.GetValueOrDefault((i.StoreProductId, i.ProductPackagingId)))).ToList(), request.Page, request.PageSize, total);
+    }
+
+    public async Task<IReadOnlyList<PriceListItemOption>> ListItemOptionsAsync(Guid id, Guid storeProductId, CancellationToken cancellationToken)
+    {
+        var list = await FindAsync(id, cancellationToken, tracking: false);
+        var product = await context.StoreProducts.AsNoTracking()
+            .Where(sp => sp.Id == storeProductId && sp.StoreId == list.StoreId)
+            .Select(sp => new { sp.ProductId, sp.Product.Sku, sp.Product.Name }).FirstOrDefaultAsync(cancellationToken)
+            ?? throw new NotFoundException("Store product", storeProductId);
+        var options = await context.ProductPackagings.AsNoTracking()
+            .Where(p => p.ProductId == product.ProductId && p.Status == PackagingStatus.Active && p.IsSaleUnit
+                && !context.PriceListItems.Any(i => i.PriceListId == id && i.StoreProductId == storeProductId && i.ProductPackagingId == p.Id))
+            .OrderBy(p => p.ConversionToBase).ThenBy(p => p.Id)
+            .Select(p => new { p.Id, p.ConversionToBase, Name = p.PackagingName ?? p.Unit.Name })
+            .ToListAsync(cancellationToken);
+        var costs = await GetAverageCostsAsync(list.StoreId, [storeProductId], cancellationToken);
+        var defaults = await GetDefaultPricesAsync(list.StoreId, [storeProductId], cancellationToken);
+        return options.Select(p => new PriceListItemOption(storeProductId, p.Id, product.Sku, product.Name,
+            p.Name, PackagingCost(costs, storeProductId, p.ConversionToBase), defaults.GetValueOrDefault((storeProductId, p.Id)))).ToList();
     }
 
     public async Task<UpsertPriceListItemsResult> UpsertItemsAsync(
         Guid id, UpsertPriceListItemsRequest request, CancellationToken cancellationToken)
     {
+        await using var transaction = await BeginPricingWriteAsync(cancellationToken);
         var list = await FindAsync(id, cancellationToken);
         var inputs = request.Items;
         var storeProductIds = inputs.Select(i => i.StoreProductId).Distinct().ToList();
@@ -212,6 +259,30 @@ public sealed class PriceListService(
             .Where(i => i.PriceListId == id && storeProductIds.Contains(i.StoreProductId))
             .ToDictionaryAsync(i => (i.StoreProductId, i.ProductPackagingId), cancellationToken);
 
+        var costs = await GetAverageCostsAsync(list.StoreId, storeProductIds, cancellationToken);
+        var confirmedLosses = new List<object>();
+        for (var index = 0; index < inputs.Count; index++)
+        {
+            var input = inputs[index];
+            if (input.SellingPrice <= 0)
+            {
+                errors[$"items[{index}]"] = ["Giá bán phải lớn hơn 0."];
+                continue;
+            }
+            if (existing.TryGetValue((input.StoreProductId, input.ProductPackagingId), out var current)
+                && !current.IsDeleted && input.SellingPrice == current.SellingPrice) continue;
+            var cost = PackagingCost(costs, input.StoreProductId, packagings[input.ProductPackagingId].ConversionToBase);
+            if (cost is not { } averageCost || input.SellingPrice >= averageCost) continue;
+            if (!input.ConfirmBelowCost)
+                errors[$"items[{index}]"] = ["Giá bán thấp hơn giá vốn hiện tại. Cần xác nhận bán dưới giá vốn."];
+            else
+                confirmedLosses.Add(new { input.StoreProductId, input.ProductPackagingId, input.SellingPrice, AverageCost = averageCost });
+        }
+        if (errors.Count > 0)
+            throw new BusinessRuleException("Có dòng chưa hợp lệ. Chưa lưu thay đổi nào.", errors);
+        if (list.Status == PriceListStatus.Active)
+            await EnsureNoGroupOverlapAsync(list, storeProductIds, cancellationToken);
+
         var created = new List<object>();
         var updated = new List<object>();
         foreach (var input in inputs)
@@ -242,10 +313,11 @@ public sealed class PriceListService(
 
         if (created.Count + updated.Count > 0)
         {
-            audit.Record("PRICE_LIST_ITEMS_CHANGED", EntityType, id, list.StoreId, newValues: new { created, updated });
+            audit.Record("PRICE_LIST_ITEMS_CHANGED", EntityType, id, list.StoreId, newValues: new { created, updated, confirmedLosses });
         }
 
         await SaveAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
 
         return new UpsertPriceListItemsResult(created.Count, updated.Count);
     }
@@ -286,7 +358,63 @@ public sealed class PriceListService(
             counts.GetValueOrDefault(l.Id),
             groups.Where(g => g.PriceListId == l.Id).OrderBy(g => g.Code)
                 .Select(g => new PriceListGroupReference(g.Id, g.Code, g.Name)).ToList(),
-            l.CreatedAt)).ToList();
+            l.CreatedAt, l.Status != PriceListStatus.Active ? EnumText.Format(l.Status)
+                : l.EffectiveFrom > now ? "SCHEDULED" : l.EffectiveTo <= now ? "EXPIRED" : "ACTIVE")).ToList();
+    }
+
+    private async Task<Dictionary<Guid, decimal>> GetAverageCostsAsync(Guid storeId, IReadOnlyCollection<Guid> productIds, CancellationToken token)
+    {
+        if (productIds.Count == 0) return [];
+        return await context.InventoryLots.AsNoTracking()
+            .Where(l => l.StoreProduct.StoreId == storeId && productIds.Contains(l.StoreProductId) && l.Balance.QuantityOnHand > 0)
+            .GroupBy(l => l.StoreProductId)
+            .Select(g => new { Id = g.Key, Cost = g.Sum(l => l.Balance.TotalCostValue) / g.Sum(l => l.Balance.QuantityOnHand) })
+            .ToDictionaryAsync(g => g.Id, g => g.Cost, token);
+    }
+
+    private static decimal? PackagingCost(Dictionary<Guid, decimal> costs, Guid productId, long conversion) =>
+        costs.TryGetValue(productId, out var cost) ? decimal.Round(cost * conversion, 2, MidpointRounding.AwayFromZero) : null;
+
+    private async Task<Dictionary<(Guid, Guid), decimal?>> GetDefaultPricesAsync(Guid storeId, IReadOnlyCollection<Guid> productIds, CancellationToken token)
+    {
+        if (productIds.Count == 0) return [];
+        var listId = await PriceResolver.WalkInDefaultIdAsync(context, storeId, clock.UtcNow, token);
+        if (listId is null) return [];
+        return await context.PriceListItems.AsNoTracking().Where(i => i.PriceListId == listId && productIds.Contains(i.StoreProductId))
+            .ToDictionaryAsync(i => (i.StoreProductId, i.ProductPackagingId), i => (decimal?)i.SellingPrice, token);
+    }
+
+    private async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginPricingWriteAsync(CancellationToken token)
+    {
+        if (locks is null) return null;
+        var store = await ActiveStore.GetIdAsync(context, token);
+        var transaction = await context.BeginTransactionAsync(token);
+        try { await locks.LockStoreAsync(store, token); return transaction; }
+        catch { await transaction.DisposeAsync(); throw; }
+    }
+
+    private async Task EnsureNoGroupOverlapAsync(PriceList list, IReadOnlyCollection<Guid> proposedProducts, CancellationToken token)
+    {
+        var start = list.EffectiveFrom > clock.UtcNow ? list.EffectiveFrom : clock.UtcNow;
+        var end = list.EffectiveTo ?? DateTimeOffset.MaxValue;
+        if (end <= start) return;
+        var links = context.CustomerGroupPriceLists.AsNoTracking();
+        var conflict = await (from own in links
+            join other in links on own.CustomerGroupId equals other.CustomerGroupId
+            where own.PriceListId == list.Id && other.PriceListId != list.Id
+                && other.PriceList.StoreId == list.StoreId && other.PriceList.Status == PriceListStatus.Active
+            let ownFrom = own.EffectiveFrom > start ? own.EffectiveFrom : start
+            let through = own.EffectiveTo != null && own.EffectiveTo < end ? own.EffectiveTo.Value : end
+            let otherFrom = other.EffectiveFrom > other.PriceList.EffectiveFrom ? other.EffectiveFrom : other.PriceList.EffectiveFrom
+            where ownFrom < through && otherFrom < through
+                && (other.EffectiveTo == null || (other.EffectiveTo > ownFrom && other.EffectiveTo > otherFrom))
+                && (other.PriceList.EffectiveTo == null || (other.PriceList.EffectiveTo > ownFrom && other.PriceList.EffectiveTo > otherFrom))
+            where context.PriceListItems.Any(i => i.PriceListId == other.PriceListId
+                && (proposedProducts.Contains(i.StoreProductId)
+                    || context.PriceListItems.Any(current => current.PriceListId == list.Id && current.StoreProductId == i.StoreProductId)))
+            select other.PriceList.Code).FirstOrDefaultAsync(token);
+        if (conflict is not null)
+            throw new BusinessRuleException($"Trùng sản phẩm, nhóm khách hàng và thời gian áp dụng với bảng giá {conflict}.");
     }
 
     private async Task<PriceList> FindAsync(Guid id, CancellationToken cancellationToken, bool tracking = true)

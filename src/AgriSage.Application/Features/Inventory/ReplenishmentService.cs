@@ -11,12 +11,13 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
     {
         var snapshot = await data.LoadAsync(request.HistoryDays, request.Search, request.CategoryId, request.StoreProductId, token);
         var today = snapshot.Today;
-        var through = today.AddDays(Math.Max(request.HorizonDays, 90));
+        var through = today.AddDays(90);
         var rules = await (from r in context.SeasonalRules.AsNoTracking()
                            where r.StoreId == snapshot.StoreId && r.IsActive && r.EndsOn >= today && r.StartsOn <= through
                            join i in context.SeasonalRuleItems on r.Id equals i.SeasonalRuleId
-                           select new { i.StoreProductId, Rule = new SeasonalInfluence(r.Id, r.Name, r.CropType,
-                               r.Region, r.StartsOn, r.EndsOn, r.DemandFactor, i.TargetStockLevelBase), r.PrepareDays })
+                           orderby r.StartsOn, r.Id
+                           select new { i.StoreProductId, r.Id, r.Name, r.CropType, r.Region, r.StartsOn, r.EndsOn,
+                               r.PrepareDays, i.TargetStockLevelBase, i.Priority })
                            .ToListAsync(token);
         var lots = snapshot.Lots.ToLookup(l => l.ProductId);
         var sales = snapshot.Sales.ToLookup(s => s.ProductId);
@@ -35,50 +36,60 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
             var saleDays = sales[p.Id].Count(s => s.SaleQuantity > 0);
             var rate = ReplenishmentMath.DailyDemand(sold, days, saleDays);
             var status = rate is null ? "INSUFFICIENT_HISTORY" : rate == 0 ? "NO_DEMAND" : "SUFFICIENT";
-            var applicable = seasonal[p.Id].Where(r => today >= r.Rule.StartsOn.AddDays(-r.PrepareDays)).ToArray();
-            var factor = applicable.Select(r => r.Rule.DemandFactor).DefaultIfEmpty(1m).Max();
-            long? seasonalTarget = applicable.Where(r => r.Rule.TargetStockLevelBase.HasValue)
-                .Select(r => r.Rule.TargetStockLevelBase).DefaultIfEmpty(null).Max();
-            var target = ReplenishmentMath.Target(p.Target, p.Minimum, rate, p.Lead, p.Coverage, p.Safety, factor, seasonalTarget);
-            var quantity = ReplenishmentMath.PurchaseQuantity(target, sellable, p.Multiple);
-            var currentRate = rate * seasonal[p.Id].Where(r => r.Rule.StartsOn <= today && r.Rule.EndsOn >= today)
-                .Select(r => r.Rule.DemandFactor).DefaultIfEmpty(1m).Max();
-            var daysOfStock = sellable == 0 ? 0m : ReplenishmentMath.DaysRemaining(sellable, currentRate);
+            var applicable = seasonal[p.Id].Where(r => r.StartsOn.DayNumber - today.DayNumber <= r.PrepareDays).ToArray();
+            var seasonalTarget = applicable.Select(r => r.TargetStockLevelBase).Max();
+            var demandBased = p.Method == "DEMAND_BASED";
+            var effectiveMinimum = demandBased ? (rate is null ? p.FallbackMinimum : null) : p.Minimum;
+            var target = demandBased
+                ? ReplenishmentMath.Target(null, effectiveMinimum, rate, p.Lead, p.Coverage, p.Safety, seasonalTarget)
+                : ReplenishmentMath.Target(p.Target, p.Minimum, null, p.Lead, p.Coverage, 0, seasonalTarget);
+            var belowMinimum = effectiveMinimum.HasValue && sellable < effectiveMinimum;
+            var leadRisk = demandBased && rate.HasValue && sellable <= rate.Value * p.Lead + p.Safety;
+            var seasonalShortage = applicable.Length > 0 && target > sellable;
+            var shouldOrder = sellable == 0 || belowMinimum || leadRisk || seasonalShortage;
+            var quantity = shouldOrder ? ReplenishmentMath.PurchaseQuantity(target, sellable, p.Multiple)
+                : target.HasValue ? 0L : (long?)null;
+            var daysOfStock = sellable == 0 ? 0m : ReplenishmentMath.DaysRemaining(sellable, rate);
             // Dates are estimates under the current sales rate, not promises of a supplier arrival.
             DateOnly? stockout = sellable == 0 ? today : daysOfStock is { } d && d <= 3650
                 ? today.AddDays((int)decimal.Floor(d)) : null;
             DateOnly? orderDate = stockout?.AddDays(-p.Lead);
-            var leadRisk = currentRate is > 0 && sellable <= currentRate * p.Lead + p.Safety;
             var reasons = new List<string>();
             if (sellable <= 0) reasons.Add("OUT_OF_STOCK");
-            if (p.Minimum.HasValue && sellable < p.Minimum) reasons.Add("LOW_STOCK");
+            if (belowMinimum) reasons.Add("LOW_STOCK");
             if (leadRisk) reasons.Add("LEAD_TIME_RISK");
-            if (applicable.Length > 0 && target > sellable) reasons.Add("SEASONAL");
+            if (seasonalShortage) reasons.Add("SEASONAL");
             if (target is null || p.PackagingId is null) reasons.Add("NEEDS_CONFIGURATION");
             if (view == "suggestions" && !reasons.Any(r => r != "NEEDS_CONFIGURATION")) continue;
             if (view == "seasonal" && applicable.Length == 0) continue;
             var priority = sellable == 0 || (daysOfStock.HasValue && daysOfStock <= p.Lead)
                 ? "HIGH" : reasons.Any(r => r is "LOW_STOCK" or "LEAD_TIME_RISK" or "SEASONAL") ? "MEDIUM" : "LOW";
+            if (seasonalShortage && (view is "suggestions" or "seasonal"))
+                priority = EnumText.Format(applicable.Max(r => r.Priority));
             var warnings = new List<string> { "Dự báo từ lượng bán thực tế; chưa khôi phục nhu cầu bị mất trong những ngày hết hàng." };
             if (rate is null) warnings.Add("Cần ít nhất 14 ngày theo dõi và 3 ngày có xuất bán để dự báo.");
+            if (demandBased && rate is null && effectiveMinimum.HasValue)
+                warnings.Add($"Đang dùng mức tồn tối thiểu dự phòng: {effectiveMinimum} {p.Unit}.");
             if (p.PackagingId is null) warnings.Add("Chưa cấu hình quy cách mua đang hoạt động; không thể quy đổi lượng đặt nhập.");
+            if (shouldOrder && target.HasValue && quantity is null)
+                warnings.Add("Số lượng sau khi làm tròn theo quy cách mua vượt giới hạn.");
+            if (p.PreferredSupplierId.HasValue && p.PreferredSupplierName is null)
+                warnings.Add("Nhà cung cấp ưu tiên đã ngừng hoạt động. Kiểm tra lại cấu hình nhập hàng.");
             if (productLots.Any(l => l.Expiry != null && l.OnHand > 0))
                 warnings.Add("Ngày hết hàng ước tính theo tốc độ bán hiện tại, chưa trừ tổn thất hết hạn hoặc thay đổi nhu cầu sắp tới. Xem báo cáo rủi ro hạn dùng.");
-            var forecast = rate.HasValue ? Enumerable.Range(0, request.HorizonDays).Select(offset => {
-                var day = today.AddDays(offset);
-                var f = seasonal[p.Id].Where(r => r.Rule.StartsOn <= day && r.Rule.EndsOn >= day)
-                    .Select(r => r.Rule.DemandFactor).DefaultIfEmpty(1m).Max();
-                return new ForecastPoint(day, Math.Round(rate.Value * f, 3));
-            }).ToArray() : [];
+            var forecast = rate is { } dailyRate ? Enumerable.Range(0, request.HorizonDays)
+                .Select(offset => new ForecastPoint(today.AddDays(offset), Math.Round(dailyRate, 3))).ToArray() : [];
             var explanation = target is null ? "Chưa đủ dữ liệu hoặc mức tồn mục tiêu để đề xuất số lượng nhập."
                 : $"Còn {sellable} {p.Unit} có thể bán; mục tiêu {target} {p.Unit}; chờ nhập {p.Lead} ngày."
                     + (applicable.Length > 0 ? " Đã xét quy tắc mùa vụ theo mức cao nhất, không cộng trùng." : "");
-            rows.Add(new(p.Id, p.Sku, p.Name, p.Unit, onHand, reserved, sellable, p.Minimum, target,
+            rows.Add(new(p.Id, p.Sku, p.Name, p.Unit, onHand, reserved, sellable, effectiveMinimum, target,
                 quantity, p.PackagingId is null || quantity is null ? null : quantity / Math.Max(1, p.Multiple),
                 p.PackagingId, p.PurchaseUnit, p.Multiple, rate is { } value ? Math.Round(value, 4) : null,
                 rate.HasValue ? forecast.Sum(f => f.ExpectedBaseQuantity) : null, daysOfStock, stockout,
                 orderDate, p.Lead, sold, days, saleDays, priority, status, reasons, explanation, warnings,
-                applicable.Select(r => r.Rule).ToArray(), forecast));
+                applicable.Select(r => new SeasonalInfluence(r.Id, r.Name, r.CropType, r.Region, r.StartsOn, r.EndsOn,
+                    r.PrepareDays, r.TargetStockLevelBase, EnumText.Format(r.Priority))).ToArray(), forecast,
+                p.Method, p.PreferredSupplierName));
         }
         IEnumerable<ReplenishmentItem> filtered = rows;
         if (!string.IsNullOrWhiteSpace(request.Priority)) filtered = filtered.Where(r => r.Priority == request.Priority.Trim().ToUpperInvariant());
@@ -94,7 +105,9 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
             "quantity" => r => r.SuggestedBaseQuantity ?? -1L,
             _ => r => r.Priority == "HIGH" ? 0 : r.Priority == "MEDIUM" ? 1 : 2
         };
-        var ordered = request.Descending ? rows.OrderByDescending(key) : rows.OrderBy(key);
+        var prioritizeSeasonal = view == "suggestions" && request.SortBy.Trim().Equals("priority", StringComparison.OrdinalIgnoreCase);
+        var ordered = rows.OrderBy(r => prioritizeSeasonal && !r.ReasonCodes.Contains("SEASONAL"));
+        ordered = request.Descending ? ordered.ThenByDescending(key) : ordered.ThenBy(key);
         return new(ordered.ThenBy(r => r.Sku).ThenBy(r => r.StoreProductId).Skip(request.Skip).Take(request.PageSize).ToArray(),
             request.Page, request.PageSize, rows.Count, summary, snapshot.GeneratedAt,
             today.AddDays(-request.HistoryDays), today.AddDays(-1), request.HorizonDays);

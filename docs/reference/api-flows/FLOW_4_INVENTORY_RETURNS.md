@@ -6,7 +6,8 @@ The inventory extension keeps one operational store and never posts stock from a
 Existing `alerts` adds OUT_OF_STOCK, search and category filters; stock-summary adds `hasSellableStock`
 without changing `hasStock` (physical stock). LOW_STOCK remains sellable stock < configured minimum.
 Store-product PUT accepts an optional nested `replenishment` object; omission preserves configuration.
-The object contains enabled, targetStockLevelBase?, leadTimeDays, safetyStockBase, targetCoverageDays.
+The object contains enabled, method (MIN_MAX or DEMAND_BASED), targetStockLevelBase?,
+leadTimeDays, safetyStockBase, targetCoverageDays, preferredSupplierId?, and fallbackMinStockLevelBase?.
 An explicit null target clears the fixed target. Defaults: enabled=true, lead=7, safety=0, coverage=14.
 An unconfigured target is not invented when sales history is insufficient.
 
@@ -22,13 +23,27 @@ Exception: zero sellable stock is already known to be unavailable; daysOfStock=0
 even when history is insufficient. This is a current stock fact, not a demand forecast.
 Forecast is a simple historical average, not a claim of recovered unmet demand; missing availability
 history is disclosed. Reservations are subtracted once in sellable stock. Draft receipts are not inbound.
-Fixed target or average demand over lead+coverage plus safety determines the target; seasonal targets
-use max, never additive double counting. Packaging rounds suggested purchasing quantities up.
-Overlapping active rules for the same product take the highest target/factor, not the sum.
+Min-Max triggers below the stock minimum and replenishes up to the fixed target (or minimum
+when no target is stored). Demand-based planning uses average sales × lead time + safety as
+its reorder point, and average sales × (lead time + coverage) + safety as its target.
+With insufficient sales history, the optional fallback minimum acts as both threshold and
+regular target. Once history is sufficient, the demand-based calculation takes over.
+Seasonal targets use max, never additive double counting. Positive shortages are rounded up
+to the selected purchase packaging.
+An enabled seasonal rule applies from `startsOn − prepareDays` through `endsOn`, inclusive.
+Listed products below their effective target are marked `SEASONAL` and appear before ordinary shortage rows
+in the default suggestions sort. Within the seasonal group, sort by the highest priority among active rules
+for the product. The seasonal and suggestions views expose that level for shortage rows. Sales forecasts and stockout estimates use
+the ordinary sales rate. The effective target is the greatest of the regular target and any applicable
+seasonal stock targets. Omitted seasonal targets use the regular target.
 
 Seasonal rules: GET/POST `/api/inventory/seasonal-rules`, GET/PUT `/{id}`, POST `/{id}/deactivate`.
-Rule writes contain name, cropType, region?, startsOn, endsOn, prepareDays (0–90), demandFactor
-(0.1–5), and items [{storeProductId, targetStockLevelBase?}]. PUT also accepts isActive and version.
+Rule writes contain name, cropType, region?, startsOn, endsOn, prepareDays (0–90), and items
+[{storeProductId, targetStockLevelBase?, priority? (HIGH|MEDIUM|LOW)}]. PUT also accepts isActive and version.
+Existing items receive MEDIUM during migration. New items without a priority default to MEDIUM.
+When an update omits `priority`, the stored level is kept for that item.
+Existing rules keep their dates and products. The legacy `demand_factor` column is retained for existing
+deployments and has no effect on suggestions, forecasts, or the API contract.
 Dates are explicit per season/year; there is no automatic annual repetition. The inventory rules are
 independent of the proposed credit crop-season APIs. The seasonal list supports search, isActive,
 fromDate, toDate and paging; detail contains all items. Writes are audited, optimistic concurrency
@@ -66,7 +81,7 @@ Decisions (lead and L4 owner with the user, 2026-11-25):
 - 2026-11-26 (the lead's "step 2", with the user): from a suggestion the owner opens the seasonal-rule form filled in by
   the server (`rule-draft`, rule 6) and saves it with the existing `POST /api/inventory/seasonal-rules`; the server never
   saves a rule by itself. A season an active rule covers is reported as `coveringRule` and left off the web notices
-  (rule 7). No migration: the draft and its factor are computed when read.
+  (rule 7). The draft is prepared when read.
 
 | Method | Route | Permission | Body / query | Response |
 |---|---|---|---|---|
@@ -86,8 +101,7 @@ SEASONAL_RULES.MANAGE, the permission that saves the rule.
 - `SeasonalSuggestionPage`: the usual paged shape of list rows `id, cropType, cropName, startsOn, endsOn, itemCount,
   createdAt, coveringRule? {id, name}`.
 - `SeasonalRuleDraftResponse`: `suggestionId, name, cropType, cropName, region?, startsOn, endsOn, prepareDays,
-  demandFactor, demandFactorBasis (LAST_SEASON|DEFAULT), demandFactorProducts, comparedFrom, comparedTo, baselineFrom,
-  baselineTo, coveringRule? {id, name}, items[] {storeProductId, sku, productName, baseUnit, targetStockLevelBase?},
+  coveringRule? {id, name}, items[] {storeProductId, sku, productName, baseUnit, targetStockLevelBase?},
   skipped[] {productId, sku, productName, reason (NOT_CARRIED)}`. The body of `POST /api/inventory/seasonal-rules` is
   made from it as the owner edits it.
 
@@ -115,14 +129,8 @@ Rules:
 5. Audit: `SEASONAL_SUGGESTION_CREATED`.
 6. Rule draft (`GET …/{id}/rule-draft`, nothing saved): name `Vụ {crop name} {startsOn} – {endsOn}` (dd/MM/yyyy), the
    run's crop code, region, days and preparation days. Lines: the suggested products the Store carries now, in rank
-   order, target = `suggestedTargetBase` (null lets the forecast compute it); products not carried are listed in
-   `skipped` (NOT_CARRIED) and the store adds them first. `demandFactor`: for each line, the daily demand
-   (`ReplenishmentMath.DailyDemand`: ≥ 14 observed days and ≥ 3 sale days, sold as in rule 1) in the history window and
-   in the 90 days before it (`baselineFrom`–`baselineTo`, the span the forecast reads by default); the factor is the
-   median of season ÷ baseline over the products that have both and some off-season sales (units differ, so quantities
-   are never added up), rounded to one decimal and kept in 0.1–5 (`LAST_SEASON`, `demandFactorProducts` = how many).
-   Without such a product: 1.5 (`DEFAULT`). The forecast multiplies its usual demand by the rule's factor and takes the
-   line target as a floor (`ReplenishmentMath.Target`), so factor and target never multiply each other.
+   order, with `suggestedTargetBase` as an editable stock target. The owner can clear the target to use
+   regular replenishment settings. Products not carried are listed in `skipped` (NOT_CARRIED).
 7. Covered season: an active seasonal rule of the same crop whose days overlap the run's season (the reminder's test in
    rule 4). List rows, the detail and the draft return it as `coveringRule`; the web shows only uncovered seasons and,
    when the draft is already covered, says so instead of opening the form.
@@ -133,7 +141,7 @@ Must prove (F4.7): history-window dates (leap day), eligibility (crop protection
 suggested; products not carried only through an approved link), null quantity on sparse history, reminders (upcoming
 detection, one scheduled run per season, each notice once, none when a rule exists), permission map and roles, no
 endpoint that creates or changes a run, migration review; rule draft (carried lines and targets, skipped products,
-default and last-season factor, covering rule, MANAGE only, nothing saved).
+optional target, covering rule, MANAGE only, nothing saved).
 
 Version 2.0 — 2026-10-03. Conventions, shared shapes, interfaces and ownership rules: [README.md](README.md).
 Sources: `DATABASE_DESIGN.md` §21–29, §52–54, §7.1, §7.5, §VIII, §XXI–XXII, §35.8–35.11, §35.17–35.19, §35.24;
@@ -146,7 +154,9 @@ The sale itself (FEFO reservation, SALE movement) belongs to L1/L2.
 
 Already on `main` and now maintained by L4: `/api/suppliers`, `/api/goods-receipts` (create/edit/confirm DRAFT
 receipts, `GR-` numbers), `GET /api/inventory/lots`, `GET /api/inventory/lots/{id}`,
-`POST /api/inventory/lots/{id}/status`, `GET /api/inventory/stock-movements` (+ `/{id}`). Minimum stock levels are
+`POST /api/inventory/lots/{id}/status`, `GET /api/inventory/stock-movements` (+ `/{id}`). Movement search accepts
+`movementNumber` before paging. The list returns `summary` with posted, reversed and unposted counts
+across matching results. List and detail include the source document and operator. Minimum stock levels are
 set on store products (`/api/store-products`, field `minStockLevelBase`).
 
 ---
@@ -365,17 +375,23 @@ Formula cells are read as their value.
 
 `rowNumber` is the actual visible Excel row (first new-template data row = 6, old template = 2);
 `errors[].column` is one of the canonical sheet columns (or `Row`); `subtotalAmount` sums the
-valid rows only.
+valid rows only. `duplicateInvoiceReceiptNumber` is null or the number of an active receipt
+that already uses the same invoice number for this supplier (trimmed, case-insensitive).
 
 Rules:
 - Every line rule of manual receiving applies unchanged (`ReceiptItemRules`: lot/expiry flags, no expired goods, no
   DISCONTINUED product, ACTIVE purchase packaging only, money rule); each error names its column.
+- Excel receiving also rejects inactive store products, production dates after the received date (Vietnam time),
+  and repeated lines with the same resolved product, packaging, normalized lot, dates, quantity and unit cost.
 - File-level problems answer **400** with `errors.file`: no file, not `.xlsx`, over 2 MB, not a readable workbook
   (or unpacking beyond 50 MB / 500 entries), a required column missing (named), more than 500 rows, no data row.
 - `import` refuses with **422** when any row has an error — `detail` = "N of M rows are invalid…", `errors` =
   `{ "row 3": ["LotNumber: A lot number is required for this product."] }` — and saves nothing. A successful import
   creates one DRAFT receipt with `source_type = EXCEL_TEMPLATE` and `source_file_name` = the uploaded name without
   any client path (the file itself is not stored); it is then edited and confirmed with the existing endpoints.
+- Import validates again in its transaction. A repeated submission of the same header and Excel data returns
+  the existing active receipt. A reused supplier invoice on a different active receipt returns **409**.
+- Confirmation rechecks Excel line rules and invoice reuse within the existing inventory posting transaction.
 - The workbook is read in memory with ClosedXML only inside `Infrastructure/Spreadsheets/ClosedXmlReceiptSpreadsheet`
   behind `IReceiptSpreadsheet` (Application, `Features/GoodsReceipts/Import`).
 
@@ -501,6 +517,11 @@ completes them (decision F-D4).
 ---
 
 ## 8. F4.6 — Stock card and inventory reports (new)
+
+`GET /api/inventory/stock-card/export` uses the same period, product, lot, and access rules as the
+stock card and returns a Vietnamese Excel workbook. The posted ledger includes an original
+movement marked REVERSED together with the separately posted reversal. Stock card totals
+cover the full period.
 
 | Method | Route | Roles | Query | Response |
 |---|---|---|---|---|

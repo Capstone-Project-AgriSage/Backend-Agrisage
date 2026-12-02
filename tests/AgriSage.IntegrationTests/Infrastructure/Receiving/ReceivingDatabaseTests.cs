@@ -75,7 +75,7 @@ public class ReceivingDatabaseTests
             Suppliers = new SupplierService(Context, errors);
             var confirmer = new GoodsReceiptConfirmer(Context, Locks, user, clock, errors, new AuditTrail(Context, user, clock));
             Receipts = new GoodsReceiptService(Context, user, clock, errors, confirmer);
-            Import = new GoodsReceiptImportService(Context, clock, new ClosedXmlReceiptSpreadsheet(), Receipts);
+            Import = new GoodsReceiptImportService(Context, Locks, clock, new ClosedXmlReceiptSpreadsheet(), Receipts);
             Inventory = new InventoryService(Context, clock, Locks);
             Products = new ProductService(Context, errors);
             StoreProducts = new StoreProductService(Context, errors);
@@ -759,6 +759,64 @@ public class ReceivingDatabaseTests
         // Same logical lot (lot number ignoring case/spaces + same expiry) → one lot of 18 bottles.
         Assert.Equal("CONFIRMED", confirmed.Status);
         Assert.Single(confirmed.Items.Select(i => i.InventoryLotId).Distinct());
+    }
+
+    [RealDbFact]
+    public async Task Excel_preview_marks_duplicate_lines_and_production_after_receipt()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var env = await PrepareAsync(session);
+        var supplier = await NewSupplierAsync(env);
+        var stocked = await NewStockedProductAsync(env);
+        var sku = stocked.Product.Sku;
+        var expiry = Date(Today.AddMonths(1));
+
+        var preview = await env.Import.PreviewAsync(
+            new ReceiptImportRequest(supplier.Id, BusinessCalendar.StartOfDay(Today.AddDays(-2))),
+            Sheet(
+                [sku, "Box", 1, 10_000, "LOT-A", expiry],
+                [sku.ToLowerInvariant(), "box", 1, 10_000, "lot-a ", expiry],
+                [sku, "Box", 2, 10_000, "LOT-B", expiry, Date(Today.AddDays(-1))]),
+            Token);
+
+        Assert.Equal((3, 0, 0m), (preview.RowCount, preview.ValidRowCount, preview.SubtotalAmount));
+        Assert.Contains("3", Assert.Single(preview.Rows[0].Errors).Message);
+        Assert.Contains("2", Assert.Single(preview.Rows[1].Errors).Message);
+        Assert.Equal("ManufactureDate", Assert.Single(preview.Rows[2].Errors).Column);
+        Assert.Equal(0, await ReceiptCountAsync(env, supplier.Id));
+    }
+
+    [RealDbFact]
+    public async Task Excel_import_replays_the_same_draft_and_rejects_invoice_reuse()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var env = await PrepareAsync(session);
+        var supplier = await NewSupplierAsync(env);
+        var stocked = await NewStockedProductAsync(env);
+        var request = new ReceiptImportRequest(supplier.Id, SupplierInvoiceNumber: "HD-RETRY");
+        var duplicateInvoice = request with { SupplierInvoiceNumber = " hd-retry " };
+        var expiry = Date(Today.AddMonths(1));
+        ReceiptImportFile Workbook(int count) =>
+            Sheet([stocked.Product.Sku, "Box", count, 10_000, "LOT-A", expiry]);
+
+        var draft = await env.Import.ImportAsync(request, Workbook(1), Token);
+        var replay = await env.Import.ImportAsync(request, Workbook(1), Token);
+        var preview = await env.Import.PreviewAsync(duplicateInvoice, Workbook(2), Token);
+
+        Assert.Equal(draft.Id, replay.Id);
+        Assert.Equal(draft.ReceiptNumber, preview.DuplicateInvoiceReceiptNumber);
+        await Assert.ThrowsAsync<ConflictException>(() => env.Import.ImportAsync(duplicateInvoice, Workbook(2), Token));
+        Assert.Equal(1, await ReceiptCountAsync(env, supplier.Id));
+        Assert.Null(draft.StockMovementId);
+        Assert.False(await env.Context.InventoryLots.AnyAsync(lot => lot.StoreProductId == stocked.StoreProductId, Token));
+
+        await env.Receipts.UpdateItemAsync(draft.Id, Assert.Single(draft.Items).Id,
+            new UpdateGoodsReceiptItemRequest(1, 10_000, "LOT-A", Today, Today.AddMonths(1)), Token);
+        await env.Receipts.UpdateHeaderAsync(draft.Id,
+            new UpdateGoodsReceiptRequest(supplier.Id, BusinessCalendar.StartOfDay(Today.AddDays(-1)), "HD-RETRY"), Token);
+        var failure = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Receipts.ConfirmAsync(draft.Id, Token));
+        Assert.Contains("after the received date", failure.Message);
+        Assert.False(await env.Context.StockMovements.AnyAsync(movement => movement.GoodsReceiptId == draft.Id, Token));
     }
 
     [RealDbFact]

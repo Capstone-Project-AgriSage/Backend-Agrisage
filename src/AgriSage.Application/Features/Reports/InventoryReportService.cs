@@ -1,6 +1,7 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Features.Inventory.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -29,6 +30,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         public StockMovementType Type { get; init; }
         public DateTimeOffset PostedAt { get; init; }
         public long Quantity { get; init; }
+        public string? ReasonCode { get; init; }
         public decimal Cost { get; init; }
         public decimal UnitCost { get; init; }
         public Guid? ReceiptId { get; init; }
@@ -36,6 +38,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         public Guid? DeliveryId { get; init; }
         public Guid? StocktakeId { get; init; }
         public Guid? ReturnId { get; init; }
+        public Guid? ReversalId { get; init; }
     }
 
     private IQueryable<ProductInfo> Products(Guid storeId, Guid? categoryId = null, string? search = null)
@@ -59,7 +62,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
 
     private IQueryable<LedgerEntry> Ledger(Guid storeId) =>
         from m in context.StockMovements.AsNoTracking()
-        where m.StoreId == storeId && m.Status == StockMovementStatus.Posted
+        where m.StoreId == storeId && (m.Status == StockMovementStatus.Posted || m.Status == StockMovementStatus.Reversed)
         join i in context.StockMovementItems on m.Id equals i.StockMovementId
         join l in context.InventoryLots on i.InventoryLotId equals l.Id
         select new LedgerEntry
@@ -73,13 +76,15 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
             Type = m.MovementType,
             PostedAt = m.PostedAt!.Value,
             Quantity = i.QuantityDeltaBase,
+            ReasonCode = m.ReasonCode,
             Cost = i.QuantityDeltaBase > 0 ? i.TotalCostSnapshot : -i.TotalCostSnapshot,
             UnitCost = i.UnitCostSnapshot,
             ReceiptId = m.GoodsReceiptId,
             OrderId = m.OrderId,
             DeliveryId = m.DeliveryId,
             StocktakeId = m.StocktakeId,
-            ReturnId = m.SalesReturnId
+            ReturnId = m.SalesReturnId,
+            ReversalId = m.ReversalOfMovementId
         };
 
     public async Task<StockCardResponse> GetStockCardAsync(StockCardRequest request, CancellationToken cancellationToken)
@@ -100,45 +105,21 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         var opening = await ledger.Where(l => l.PostedAt < start).SumAsync(l => l.Quantity, cancellationToken);
         var entries = await ledger.Where(l => l.PostedAt >= start && l.PostedAt < end)
             .OrderBy(l => l.PostedAt).ThenBy(l => l.MovementId).ThenBy(l => l.ItemId).ToListAsync(cancellationToken);
-        var references = await ReferencesAsync(entries, cancellationToken);
+        var references = await StockMovementReferences.LoadAsync(context, entries.Select(ReferenceKey), cancellationToken);
         var balance = opening;
         var lines = entries.Select(l =>
         {
             balance += l.Quantity;
             var reference = ReferenceKey(l);
             return new StockCardLine(l.PostedAt, l.MovementId, l.Number, EnumText.Format(l.Type),
-                reference is { } key ? new(key.Type, key.Id, references.GetValueOrDefault(key)) : null,
-                l.LotNumber, Math.Max(l.Quantity, 0), l.Quantity < 0 ? -l.Quantity : 0, balance, l.UnitCost);
+                StockMovementReferences.Resolve(reference, references),
+                l.LotNumber, Math.Max(l.Quantity, 0), l.Quantity < 0 ? -l.Quantity : 0, balance, l.UnitCost, l.ReasonCode);
         }).ToList();
         return new(product.Id, product.Sku, product.Name, product.Unit, from, to, opening, lines, balance);
     }
 
-    // Resolve source labels in batches, including archived documents so a historical card keeps its reference.
-    // The most specific source wins: return, stocktake, receipt, delivery, then order.
     private static (string Type, Guid Id)? ReferenceKey(LedgerEntry e) =>
-        e.ReturnId is { } r ? ("SALES_RETURN", r) : e.StocktakeId is { } s ? ("STOCKTAKE", s) :
-        e.ReceiptId is { } g ? ("GOODS_RECEIPT", g) : e.DeliveryId is { } d ? ("DELIVERY", d) :
-        e.OrderId is { } o ? ("ORDER", o) : null;
-
-    private async Task<Dictionary<(string Type, Guid Id), string>> ReferencesAsync(List<LedgerEntry> entries, CancellationToken ct)
-    {
-        var keys = entries.Select(ReferenceKey).OfType<(string Type, Guid Id)>().Distinct().ToList();
-        var result = new Dictionary<(string Type, Guid Id), string>();
-        foreach (var group in keys.GroupBy(k => k.Type))
-        {
-            var ids = group.Select(k => k.Id).ToArray();
-            var query = group.Key switch
-            {
-                "SALES_RETURN" => context.SalesReturns.AsNoTracking().IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).Select(x => new { x.Id, Number = x.ReturnNumber }),
-                "STOCKTAKE" => context.Stocktakes.AsNoTracking().IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).Select(x => new { x.Id, Number = x.StocktakeNumber }),
-                "GOODS_RECEIPT" => context.GoodsReceipts.AsNoTracking().IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).Select(x => new { x.Id, Number = x.ReceiptNumber }),
-                "DELIVERY" => context.Deliveries.AsNoTracking().IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).Select(x => new { x.Id, Number = x.DeliveryNumber }),
-                _ => context.Orders.AsNoTracking().IgnoreQueryFilters().Where(x => ids.Contains(x.Id)).Select(x => new { x.Id, Number = x.OrderNumber })
-            };
-            foreach (var row in await query.ToListAsync(ct)) result.Add((group.Key, row.Id), row.Number);
-        }
-        return result;
-    }
+        StockMovementReferences.Key(e.ReceiptId, e.OrderId, e.DeliveryId, e.StocktakeId, e.ReturnId, e.ReversalId);
 
     public async Task<InventoryMovementReportResponse> GetMovementAsync(InventoryMovementReportRequest request, CancellationToken cancellationToken)
     {

@@ -71,6 +71,7 @@ TotalOrders counts non-cancelled orders. TotalPurchaseAmount is the sum of COMPL
 Order history: search order number, status, paymentStatus (UNPAID/PARTIALLY_PAID/PAID), fromDate/toDate inclusive
 Vietnam days, paging. Payment status is derived from active ORDER allocations of PAID payments; zero-total
 orders are PAID. PaymentMethods contains distinct confirmed methods because one order can have several payments.
+ItemCount counts order lines. Inline expansion reads the existing `GET /api/orders/{id}` under `ORDERS.READ`.
 Debt payment history fixes the route's customer and DEBT_REPAYMENT context, reuses PaymentQueries and returns
 confirmation actor plus all debt allocations (including reversed allocations with their actual status).
 

@@ -62,14 +62,13 @@ public sealed class SeasonalSuggestionHttpTests(StaffHttpTests.StaffApiFactory f
         Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync($"{Route}/{Guid.NewGuid()}", token)).StatusCode);
         Assert.Equal(JsonValueKind.Null, detail.GetProperty("coveringRule").ValueKind);
 
-        // The rule draft fills in the season and its products, with the default factor (no sales last year); saving
+        // The rule draft fills in the season, its products and optional stock targets; saving
         // it is the usual seasonal-rule create, after which the season shows as covered.
         var draft = await OkAsync(await owner.GetAsync($"{Route}/{runId}/rule-draft", token), token);
         Assert.Equal("RICE", draft.GetProperty("cropType").GetString());
         Assert.StartsWith("Vụ Lúa ", draft.GetProperty("name").GetString());
         Assert.Equal(14, draft.GetProperty("prepareDays").GetInt32());
-        Assert.Equal(1.5m, draft.GetProperty("demandFactor").GetDecimal());
-        Assert.Equal("DEFAULT", draft.GetProperty("demandFactorBasis").GetString());
+        Assert.False(draft.TryGetProperty("demandFactor", out _));
         var draftLine = Assert.Single(draft.GetProperty("items").EnumerateArray());
         Assert.Equal(e.StoreProductId, draftLine.GetProperty("storeProductId").GetGuid());
         Assert.Equal(104, draftLine.GetProperty("targetStockLevelBase").GetInt64());
@@ -80,11 +79,14 @@ public sealed class SeasonalSuggestionHttpTests(StaffHttpTests.StaffApiFactory f
             name = draft.GetProperty("name").GetString(), cropType = draft.GetProperty("cropType").GetString(),
             region = draft.GetProperty("region").GetString(), startsOn = draft.GetProperty("startsOn").GetString(),
             endsOn = draft.GetProperty("endsOn").GetString(), prepareDays = draft.GetProperty("prepareDays").GetInt32(),
-            demandFactor = draft.GetProperty("demandFactor").GetDecimal(), isActive = true,
-            items = new[] { new { storeProductId = e.StoreProductId, targetStockLevelBase = (long?)104 } },
+            isActive = true,
+            items = new[] { new { storeProductId = e.StoreProductId, targetStockLevelBase = (long?)104, priority = "HIGH" } },
         }, token);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        var ruleId = (await created.Content.ReadFromJsonAsync<JsonElement>(token)).GetProperty("id").GetGuid();
+        var createdRule = await created.Content.ReadFromJsonAsync<JsonElement>(token);
+        Assert.False(createdRule.TryGetProperty("demandFactor", out _));
+        Assert.Equal("HIGH", Assert.Single(createdRule.GetProperty("items").EnumerateArray()).GetProperty("priority").GetString());
+        var ruleId = createdRule.GetProperty("id").GetGuid();
         var row = Assert.Single((await OkAsync(await owner.GetAsync(Route, token), token)).GetProperty("items").EnumerateArray());
         Assert.Equal(ruleId, row.GetProperty("coveringRule").GetProperty("id").GetGuid());
 

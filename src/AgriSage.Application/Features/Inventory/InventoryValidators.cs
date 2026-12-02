@@ -55,6 +55,9 @@ public sealed class StockMovementListRequestValidator : AbstractValidator<StockM
     public StockMovementListRequestValidator()
     {
         Include(new PaginationRequestValidator());
+        RuleFor(r => r.MovementNumber).MaximumLength(50);
+        RuleFor(r => r.FromDate).NotEqual(DateOnly.MinValue);
+        RuleFor(r => r.ToDate).NotEqual(DateOnly.MaxValue);
         RuleFor(r => r.Type).Must(t => EnumText.TryParse<StockMovementType>(t, out _))
             .WithMessage("Type must be STOCK_IN, SALE, RETURN_IN, ADJUSTMENT_IN, ADJUSTMENT_OUT or REVERSAL.")
             .When(r => !string.IsNullOrWhiteSpace(r.Type));

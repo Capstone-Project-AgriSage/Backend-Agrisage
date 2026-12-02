@@ -4,6 +4,10 @@ namespace AgriSage.Domain.Common;
 
 public abstract class SoftDeletableEntity : AuditableEntity
 {
+    protected SoftDeletableEntity() { }
+
+    protected SoftDeletableEntity(Guid id) : base(id) { }
+
     public DateTimeOffset? DeletedAt { get; private set; }
 
     public Guid? DeletedBy { get; private set; }

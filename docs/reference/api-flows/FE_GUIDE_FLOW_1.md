@@ -463,15 +463,16 @@ Tham khảo thiết kế: `InventoryPage` có form "Ghi nhận biến động kh
 
 ### M12. Bảng giá (Đại lý)
 
-Chưa có thiết kế; cần một màn mới cho Chủ cửa hàng/Admin (nhân viên bán hàng chỉ **đọc**).
+Chủ cửa hàng/Admin có quyền `PRICING.UPDATE` xem giá vốn và sửa giá; nhân viên bán hàng có quyền đọc tra cứu giá bán.
 
 | Chức năng | API |
 |---|---|
 | Danh sách bảng giá (lọc trạng thái, tìm theo mã/tên) | `GET /api/price-lists?status=&isWalkInDefault=&search=` |
 | Tạo bảng giá (nháp) | `POST /api/price-lists` `{ code, name, effectiveFrom, effectiveTo?, isWalkInDefault, description? }` — `code` duy nhất, không đổi được sau khi tạo |
 | Sửa thông tin | `PUT /api/price-lists/{id}` |
-| Nhập/sửa giá hàng loạt (≤ 500 dòng/lần) | `PUT /api/price-lists/{id}/items` `{ "items": [ { storeProductId, productPackagingId, sellingPrice } ] }` → `{ created, updated }` |
-| Xem giá | `GET /api/price-lists/{id}/items?search=` |
+| Nhập/sửa giá hàng loạt (≤ 500 dòng/lần) | `PUT /api/price-lists/{id}/items` `{ "items": [ { storeProductId, productPackagingId, sellingPrice, confirmBelowCost? } ] }` → `{ created, updated }` |
+| Thêm quy cách chưa có trong bảng | `GET /api/price-lists/{id}/item-options?storeProductId=` |
+| Xem giá | `GET /api/price-lists/{id}/items?search=`; kèm `averageCost` và `defaultSellingPrice` nếu có dữ liệu và quyền phù hợp |
 | Xoá một dòng giá | `DELETE /api/price-lists/{id}/items/{itemId}` |
 | Kích hoạt / ngưng | `POST /api/price-lists/{id}/activate`, `…/deactivate` |
 | Xoá bảng giá | `DELETE /api/price-lists/{id}` (chỉ bảng nháp chưa từng dùng) |

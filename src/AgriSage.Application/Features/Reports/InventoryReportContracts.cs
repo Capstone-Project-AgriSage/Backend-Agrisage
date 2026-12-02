@@ -29,10 +29,14 @@ public sealed record InventoryValuationReportRequest
 public sealed record StockCardReference(string Type, Guid Id, string? Number);
 public sealed record StockCardLine(DateTimeOffset PostedAt, Guid MovementId, string MovementNumber,
     string MovementType, StockCardReference? Reference, string? LotNumber, long InBaseQuantity,
-    long OutBaseQuantity, long BalanceBaseQuantity, decimal UnitCost);
+    long OutBaseQuantity, long BalanceBaseQuantity, decimal UnitCost, string? ReasonCode = null);
 public sealed record StockCardResponse(Guid StoreProductId, string Sku, string ProductName, string BaseUnit,
     DateOnly FromDate, DateOnly ToDate, long OpeningBaseQuantity, IReadOnlyList<StockCardLine> Lines,
-    long ClosingBaseQuantity);
+    long ClosingBaseQuantity)
+{
+    public long TotalInBaseQuantity => Lines.Sum(l => l.InBaseQuantity);
+    public long TotalOutBaseQuantity => Lines.Sum(l => l.OutBaseQuantity);
+}
 
 // Each movement bucket carries signed base quantity and signed cost value; totals contain values only.
 public sealed record InventoryMovementAmount(long Quantity, decimal Value);
@@ -66,6 +70,7 @@ public sealed class InventoryPeriodRequestValidator : AbstractValidator<Inventor
         RuleFor(r => r.FromDate).NotNull().WithMessage("fromDate is required.");
         RuleFor(r => r.FromDate).Must(d => d != DateOnly.MinValue).WithMessage("fromDate must be after 0001-01-01.");
         RuleFor(r => r.ToDate).NotNull().WithMessage("toDate is required.");
+        RuleFor(r => r.ToDate).NotEqual(DateOnly.MaxValue);
         RuleFor(r => r.ToDate).GreaterThanOrEqualTo(r => r.FromDate!.Value)
             .When(r => r.FromDate.HasValue && r.ToDate.HasValue);
         RuleFor(r => r).Must(r => r.ToDate!.Value.DayNumber - r.FromDate!.Value.DayNumber + 1 <= 366)

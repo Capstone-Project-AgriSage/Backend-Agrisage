@@ -1,4 +1,5 @@
 using AgriSage.Domain.Features.Inventory.Entities;
+using AgriSage.Domain.Features.Inventory.Enums;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Stores.Entities;
 using AgriSage.Infrastructure.Persistence.Configurations.Common;
@@ -15,7 +16,7 @@ internal sealed class SeasonalRuleConfiguration : EntityConfiguration<SeasonalRu
         builder.Property(r => r.Name).HasMaxLength(150).IsRequired();
         builder.Property(r => r.CropType).HasMaxLength(50).IsRequired();
         builder.Property(r => r.Region).HasMaxLength(150);
-        builder.Property(r => r.DemandFactor).HasPrecision(6, 3);
+        builder.Property<decimal>("DemandFactor").HasPrecision(6, 3);
         builder.Property(r => r.Version).IsConcurrencyToken().HasDbDefault(0L);
         builder.Property(r => r.IsActive).HasDbDefault(true);
         builder.HasOne<Store>().WithMany().HasForeignKey(r => r.StoreId).OnDelete(DeleteBehavior.Restrict);
@@ -34,6 +35,7 @@ internal sealed class SeasonalRuleItemConfiguration : EntityConfiguration<Season
     protected override string TableName => "inventory_seasonal_rule_items";
     protected override void ConfigureEntity(EntityTypeBuilder<SeasonalRuleItem> builder)
     {
+        builder.Property(i => i.Priority).HasMaxLength(6).HasDbDefault(SeasonalPriority.Medium);
         builder.HasOne<StoreProduct>().WithMany().HasForeignKey(i => i.StoreProductId).OnDelete(DeleteBehavior.Restrict);
         builder.HasIndex(i => new { i.SeasonalRuleId, i.StoreProductId }).IsUnique().HasFilter("deleted_at IS NULL");
         builder.ToTable(t => t.HasCheckConstraint("ck_seasonal_item_target", "target_stock_level_base >= 0"));

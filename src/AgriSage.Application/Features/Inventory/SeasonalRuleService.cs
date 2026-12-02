@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Domain.Features.Inventory.Entities;
+using AgriSage.Domain.Features.Inventory.Enums;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Inventory;
@@ -50,18 +51,18 @@ public sealed class SeasonalRuleService(IAgriSageDbContext context, IDateTimePro
             if (request.Version is null || request.Version != rule.Version)
                 throw new ConflictException("The seasonal rule changed. Reload it before saving.");
             rule.Update(request.Name, request.CropType, request.Region, request.StartsOn, request.EndsOn,
-                request.PrepareDays, request.DemandFactor, request.IsActive);
+                request.PrepareDays, request.IsActive);
             // Child-only edits must participate in root optimistic concurrency too.
             context.SeasonalRules.Entry(rule).Property(r => r.Name).IsModified = true;
         } else {
             rule = new(store, request.Name, request.CropType, request.Region, request.StartsOn, request.EndsOn,
-                request.PrepareDays, request.DemandFactor);
+                request.PrepareDays);
             if (!request.IsActive) rule.Deactivate();
             context.SeasonalRules.Add(rule);
         }
-        rule.SetItems(request.Items.Select(i => (i.StoreProductId, i.TargetStockLevelBase)).ToArray(), actor, clock.UtcNow);
+        rule.SetItems(request.Items.Select(i => (i.StoreProductId, i.TargetStockLevelBase, ParsePriority(i.Priority))).ToArray(), actor, clock.UtcNow);
         audit.Record(id is null ? "SEASONAL_RULE_CREATED" : "SEASONAL_RULE_UPDATED", "SEASONAL_RULE", rule.Id,
-            store, newValues: new { rule.Name, rule.StartsOn, rule.EndsOn, rule.DemandFactor, request.Items, rule.IsActive });
+            store, newValues: new { rule.Name, rule.StartsOn, rule.EndsOn, rule.PrepareDays, request.Items, rule.IsActive });
         await context.SaveChangesAsync(token);
         await tx.CommitAsync(token);
         return await GetAsync(rule.Id, token);
@@ -80,11 +81,20 @@ public sealed class SeasonalRuleService(IAgriSageDbContext context, IDateTimePro
     {
         return await context.SeasonalRules.AsNoTracking().Where(r => r.StoreId == store && ids.Contains(r.Id))
             .Select(r => new SeasonalRuleResponse(r.Id, r.Name, r.CropType, r.Region, r.StartsOn, r.EndsOn,
-                r.PrepareDays, r.DemandFactor, r.IsActive, r.Version,
+                r.PrepareDays, r.IsActive, r.Version,
                 (from i in context.SeasonalRuleItems where i.SeasonalRuleId == r.Id
                  join p in context.StoreProducts on i.StoreProductId equals p.Id
                  orderby p.Product.Name
-                 select new SeasonalRuleProduct(p.Id, p.StoreSku ?? p.Product.Sku, p.Product.Name, i.TargetStockLevelBase)).ToList()))
+                 select new SeasonalRuleProduct(p.Id, p.StoreSku ?? p.Product.Sku, p.Product.Name,
+                     p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "",
+                     i.TargetStockLevelBase, EnumText.Format(i.Priority))).ToList()))
             .ToListAsync(token);
+    }
+
+    private static SeasonalPriority? ParsePriority(string? value)
+    {
+        if (value is null) return null;
+        return EnumText.TryParse<SeasonalPriority>(value, out var priority) ? priority
+            : throw new BusinessRuleException("Priority must be HIGH, MEDIUM or LOW.");
     }
 }

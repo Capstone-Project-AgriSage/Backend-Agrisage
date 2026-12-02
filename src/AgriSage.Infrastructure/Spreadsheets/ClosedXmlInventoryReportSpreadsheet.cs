@@ -5,6 +5,53 @@ namespace AgriSage.Infrastructure.Spreadsheets;
 
 public sealed class ClosedXmlInventoryReportSpreadsheet : IInventoryReportSpreadsheet
 {
+    public byte[] Export(StockCardResponse card)
+    {
+        using var book = new XLWorkbook();
+        var sheet = book.AddWorksheet("Thẻ kho");
+        VietnameseSpreadsheetStyle.Setup(sheet);
+        VietnameseSpreadsheetStyle.TextLine(sheet, 1, 9, $"THẺ KHO – {card.FromDate:dd/MM/yyyy} đến {card.ToDate:dd/MM/yyyy}", true);
+        VietnameseSpreadsheetStyle.TextLine(sheet, 2, 9, $"{card.Sku} · {card.ProductName} · {card.BaseUnit}");
+        VietnameseSpreadsheetStyle.Header(sheet, 3, ["Ghi sổ lúc", "Phiếu kho", "Loại giao dịch", "Chứng từ gốc",
+            "Lô", "Nhập", "Xuất", "Tồn", "Đơn giá vốn (đ)"]);
+        sheet.Cell(4, 1).Value = "Tồn đầu kỳ";
+        sheet.Cell(4, 8).Value = card.OpeningBaseQuantity;
+        var row = 5;
+        foreach (var line in card.Lines)
+        {
+            sheet.Cell(row, 1).Value = line.PostedAt.ToOffset(TimeSpan.FromHours(7)).DateTime;
+            sheet.Cell(row, 1).Style.DateFormat.Format = "dd/mm/yyyy hh:mm";
+            sheet.Cell(row, 2).Value = line.MovementNumber;
+            sheet.Cell(row, 3).Value = line.MovementType switch
+            {
+                "STOCK_IN" => "Nhập kho",
+                "SALE" => "Xuất bán",
+                "RETURN_IN" => "Khách trả hàng",
+                "ADJUSTMENT_IN" => "Điều chỉnh tăng",
+                "ADJUSTMENT_OUT" => "Điều chỉnh giảm",
+                "REVERSAL" => "Đảo phiếu",
+                _ => "Giao dịch kho"
+            };
+            sheet.Cell(row, 4).Value = line.Reference?.Number ?? "";
+            sheet.Cell(row, 5).Value = line.LotNumber ?? "";
+            sheet.Cell(row, 6).Value = line.InBaseQuantity;
+            sheet.Cell(row, 7).Value = line.OutBaseQuantity;
+            sheet.Cell(row, 8).Value = line.BalanceBaseQuantity;
+            sheet.Cell(row++, 9).Value = line.UnitCost;
+        }
+        sheet.Cell(row, 1).Value = "Cộng phát sinh / tồn cuối";
+        sheet.Cell(row, 6).Value = card.TotalInBaseQuantity;
+        sheet.Cell(row, 7).Value = card.TotalOutBaseQuantity;
+        sheet.Cell(row, 8).Value = card.ClosingBaseQuantity;
+        sheet.Range(4, 6, row, 8).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.QuantityFormat;
+        sheet.Range(4, 9, row, 9).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
+        sheet.Range(row, 1, row, 9).Style.Font.Bold = true;
+        sheet.Columns(1, 9).AdjustToContents(14, 36);
+        using var stream = new MemoryStream();
+        book.SaveAs(stream);
+        return stream.ToArray();
+    }
+
     public byte[] Export(InventoryMovementReportResponse report)
     {
         using var book = new XLWorkbook();

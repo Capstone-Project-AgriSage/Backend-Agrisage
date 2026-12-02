@@ -34,7 +34,7 @@ public sealed record PriceListItemListRequest : PaginationRequest
     public string? Search { get; init; }
 }
 
-public sealed record PriceListItemInput(Guid StoreProductId, Guid ProductPackagingId, decimal SellingPrice);
+public sealed record PriceListItemInput(Guid StoreProductId, Guid ProductPackagingId, decimal SellingPrice, bool ConfirmBelowCost = false);
 
 // Bulk upsert: one row per (store product, packaging); at most 500 lines per call.
 public sealed record UpsertPriceListItemsRequest(IReadOnlyList<PriceListItemInput> Items);
@@ -54,7 +54,16 @@ public sealed record PriceListResponse(
     string Status,
     int ItemCount,
     IReadOnlyList<PriceListGroupReference> Groups,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string EffectiveStatus);
+
+public sealed record PriceListSummary(long Draft, long Active, long Inactive);
+
+public sealed record PriceListPage(
+    IReadOnlyList<PriceListResponse> Items, int Page, int PageSize, long TotalCount, PriceListSummary Summary)
+{
+    public int TotalPages => (int)((TotalCount + PageSize - 1) / PageSize);
+}
 
 public sealed record PriceListItemResponse(
     Guid Id,
@@ -63,7 +72,12 @@ public sealed record PriceListItemResponse(
     string Sku,
     string ProductName,
     string PackagingName,
-    decimal SellingPrice);
+    decimal SellingPrice,
+    decimal? AverageCost,
+    decimal? DefaultSellingPrice);
+
+public sealed record PriceListItemOption(Guid StoreProductId, Guid ProductPackagingId, string Sku, string ProductName,
+    string PackagingName, decimal? AverageCost, decimal? DefaultSellingPrice);
 
 public interface IPriceListService
 {
@@ -73,7 +87,7 @@ public interface IPriceListService
 
     Task<PriceListResponse> GetAsync(Guid id, CancellationToken cancellationToken);
 
-    Task<PagedResult<PriceListResponse>> ListAsync(PriceListListRequest request, CancellationToken cancellationToken);
+    Task<PriceListPage> ListAsync(PriceListListRequest request, CancellationToken cancellationToken);
 
     // At most one ACTIVE walk-in default list per store (422 otherwise).
     Task<PriceListResponse> ActivateAsync(Guid id, CancellationToken cancellationToken);
@@ -85,6 +99,8 @@ public interface IPriceListService
 
     Task<PagedResult<PriceListItemResponse>> ListItemsAsync(
         Guid id, PriceListItemListRequest request, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<PriceListItemOption>> ListItemOptionsAsync(Guid id, Guid storeProductId, CancellationToken cancellationToken);
 
     // Only ACTIVE sale packagings of the store's products; affects carts and new orders only (orders keep snapshots).
     Task<UpsertPriceListItemsResult> UpsertItemsAsync(

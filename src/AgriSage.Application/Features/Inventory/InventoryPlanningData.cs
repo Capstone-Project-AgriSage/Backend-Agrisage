@@ -11,7 +11,8 @@ public sealed class InventoryPlanningData(IAgriSageDbContext context, IDateTimeP
 {
     public sealed record Product(Guid Id, string Sku, string Name, string Unit, Guid CategoryId,
         bool Enabled, long? Minimum, long? Target, int Lead, long Safety, int Coverage,
-        Guid? PackagingId, string? PurchaseUnit, long Multiple);
+        Guid? PackagingId, string? PurchaseUnit, long Multiple, string Method,
+        Guid? PreferredSupplierId, string? PreferredSupplierName, long? FallbackMinimum);
     public sealed record Lot(Guid Id, Guid ProductId, string? Number, DateOnly? Expiry, string Status,
         long OnHand, long Reserved, decimal Value);
     public sealed record SaleDay(Guid ProductId, DateOnly Day, long NetQuantity, long SaleQuantity);
@@ -43,7 +44,10 @@ public sealed class InventoryPlanningData(IAgriSageDbContext context, IDateTimeP
             p.LeadTimeDays, p.SafetyStockBase, p.TargetCoverageDays,
             p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderBy(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => (Guid?)u.Id).FirstOrDefault(),
             p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderBy(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => u.PackagingName ?? u.Unit.Name).FirstOrDefault(),
-            p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderBy(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => (long?)u.ConversionToBase).FirstOrDefault() ?? 1))
+            p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderBy(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => (long?)u.ConversionToBase).FirstOrDefault() ?? 1,
+            p.ReplenishmentMethod, p.PreferredSupplierId,
+            context.Suppliers.Where(s => s.Id == p.PreferredSupplierId && s.IsActive).Select(s => s.Name).FirstOrDefault(),
+            p.FallbackMinStockLevelBase))
             .ToListAsync(token);
         var ids = products.Select(p => p.Id).ToArray();
         var lots = await context.InventoryLots.AsNoTracking().Where(l => ids.Contains(l.StoreProductId))

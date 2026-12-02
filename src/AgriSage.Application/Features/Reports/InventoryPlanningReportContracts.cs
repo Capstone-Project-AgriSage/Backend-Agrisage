@@ -37,6 +37,7 @@ public interface IInventoryPlanningReportService
 }
 public interface IInventoryReportSpreadsheet
 {
+    byte[] Export(StockCardResponse card);
     byte[] Export(InventoryMovementReportResponse report);
 }
 public sealed class InventoryPlanningReportRequestValidator : AbstractValidator<InventoryPlanningReportRequest>

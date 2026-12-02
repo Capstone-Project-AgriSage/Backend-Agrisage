@@ -35,7 +35,8 @@ public sealed record ReceiptImportPreviewResponse(
     int RowCount,
     int ValidRowCount,
     decimal SubtotalAmount,
-    IReadOnlyList<ReceiptImportRow> Rows);
+    IReadOnlyList<ReceiptImportRow> Rows,
+    string? DuplicateInvoiceReceiptNumber = null);
 
 public sealed record DownloadFile(byte[] Content, string FileName, string ContentType);
 

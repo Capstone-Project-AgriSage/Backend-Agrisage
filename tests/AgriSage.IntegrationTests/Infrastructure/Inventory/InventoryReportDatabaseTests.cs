@@ -1,6 +1,7 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Application.Features.Reports;
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Features.Identity.Entities;
@@ -85,6 +86,7 @@ public class InventoryReportDatabaseTests
         f.Post(db, lot, StockMovementType.AdjustmentOut, -3, start.AddHours(4));
         f.Post(db, lot, StockMovementType.Reversal, -2, start.AddHours(5), reversalId: stockIn.Id);
         f.Post(db, second, StockMovementType.Reversal, 1, start.AddHours(6), reversalId: stockIn.Id);
+        stockIn.MarkReversed();
         await db.SaveChangesAsync(Token);
         var expectedTodayQuantity = lot.Balance.QuantityOnHand + second.Balance.QuantityOnHand;
         var expectedTodayValue = lot.Balance.TotalCostValue + second.Balance.TotalCostValue;
@@ -93,6 +95,16 @@ public class InventoryReportDatabaseTests
         var card = await service.GetStockCardAsync(Card(p.Id), Token);
         Assert.Equal(150, card.OpeningBaseQuantity);
         Assert.Equal(7, card.Lines.Count);
+        Assert.Equal(30, card.TotalInBaseQuantity);
+        Assert.Equal(35, card.TotalOutBaseQuantity);
+        Assert.All(card.Lines.Where(l => l.MovementType == "REVERSAL"), l =>
+            Assert.Equal(new StockCardReference("STOCK_MOVEMENT", stockIn.Id, stockIn.MovementNumber), l.Reference));
+        var movementPage = await new InventoryService(db, new Clock(), new RowLockService(db)).ListMovementsAsync(new()
+        {
+            FromDate = Today, ToDate = Today, Type = "STOCK_IN", PageSize = 1, MovementNumber = stockIn.MovementNumber
+        }, Token);
+        Assert.Contains(movementPage.Items, m => m.Id == stockIn.Id);
+        Assert.Equal(new StockMovementSummary(0, 1, 0), movementPage.Summary);
         Assert.Equal(expectedTodayQuantity, card.ClosingBaseQuantity);
         long running = card.OpeningBaseQuantity;
         foreach (var line in card.Lines)
@@ -168,12 +180,12 @@ public class InventoryReportDatabaseTests
         var lot = new InventoryLot(p.Id); var removed = new InventoryLot(p.Id, "deleted");
         var otherLot = new InventoryLot(other.Id, "other"); db.AddRange(lot, removed, otherLot);
         var take = new Stocktake(f.StoreId, $"ST-{f.Tag}", f.Actor.Id); db.Add(take);
-        f.Post(db, lot, StockMovementType.AdjustmentIn, 10, BusinessCalendar.StartOfDay(Today), stocktakeId: take.Id);
+        var posted = f.Post(db, lot, StockMovementType.AdjustmentIn, 10, BusinessCalendar.StartOfDay(Today), stocktakeId: take.Id);
         f.Post(db, removed, StockMovementType.StockIn, 99, BusinessCalendar.StartOfDay(Today));
         removed.MarkDeleted(null, new Clock().UtcNow);
         foreach (var cancel in new[] { false, true })
         {
-            var m = new StockMovement(f.StoreId, $"SM-{Guid.NewGuid():N}", StockMovementType.StockIn, new Clock().UtcNow, f.Actor.Id);
+            var m = new StockMovement(f.StoreId, $"SM-{f.Tag}-{cancel}", StockMovementType.StockIn, new Clock().UtcNow, f.Actor.Id);
             m.AddItem(lot.Id, new LotBalanceChange(999, 1, 999, 1009, 999));
             if (cancel) m.Cancel(); db.Add(m);
         }
@@ -183,6 +195,28 @@ public class InventoryReportDatabaseTests
         Assert.Equal(10, card.ClosingBaseQuantity);
         Assert.Null(line.LotNumber);
         Assert.Equal(new StockCardReference("STOCKTAKE", take.Id, take.StocktakeNumber), line.Reference);
+        var inventory = new InventoryService(db, new Clock(), new RowLockService(db));
+        var movements = await inventory.ListMovementsAsync(new()
+        {
+            MovementNumber = posted.MovementNumber.ToLowerInvariant(), Type = "ADJUSTMENT_IN",
+            FromDate = Today, ToDate = Today, PageSize = 1
+        }, Token);
+        Assert.Equal(1, movements.TotalCount);
+        Assert.Equal(new StockMovementSummary(1, 0, 0), movements.Summary);
+        var unposted = await inventory.ListMovementsAsync(new() { MovementNumber = $"SM-{f.Tag}-", PageSize = 1 }, Token);
+        Assert.Single(unposted.Items);
+        Assert.Equal(2, unposted.TotalCount);
+        Assert.Equal(new StockMovementSummary(0, 0, 2), unposted.Summary);
+        var row = Assert.Single(movements.Items);
+        Assert.Equal(f.Actor.FullName, row.OperatorName);
+        Assert.Equal(line.Reference, row.Reference);
+        var movement = await inventory.GetMovementAsync(posted.Id, Token);
+        Assert.Equal(row.Reference, movement.Reference);
+        Assert.Equal(row.OperatorName, movement.OperatorName);
+        var item = Assert.Single(movement.Items);
+        Assert.Equal(f.Unit.Code, item.BaseUnit);
+        Assert.Equal(0, item.QuantityOnHandBefore);
+        Assert.Equal(10, item.QuantityOnHandAfter);
         await Assert.ThrowsAsync<NotFoundException>(() => Service(db).GetStockCardAsync(Card(p.Id, otherLot.Id), Token));
         await Assert.ThrowsAsync<NotFoundException>(() => Service(db).GetStockCardAsync(Card(Guid.NewGuid()), Token));
     }

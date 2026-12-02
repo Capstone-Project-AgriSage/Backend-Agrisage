@@ -7,6 +7,7 @@ using AgriSage.Application.Features.Products.Services;
 using AgriSage.Domain.Features.Customers.Entities;
 using AgriSage.Domain.Features.Identity.Entities;
 using AgriSage.Domain.Features.Identity.Enums;
+using AgriSage.Domain.Features.Inventory.Entities;
 using AgriSage.Domain.Features.Pricing.Entities;
 using AgriSage.Domain.Features.Pricing.Enums;
 using AgriSage.Domain.Features.Products.Entities;
@@ -201,6 +202,38 @@ public class PricingDatabaseTests
     }
 
     // ----- Price lists -----
+
+    [RealDbFact]
+    public async Task Below_cost_batch_uses_weighted_warehouse_cost_by_packaging_and_requires_confirmation()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var env = await PrepareAsync(session);
+        var priced = await NewProductAsync(env);
+        var list = await NewListAsync(env, activate: false);
+        var noStock = await env.PriceLists.ListItemOptionsAsync(list.Id, priced.StoreProductId, Token);
+        Assert.All(noStock, option => Assert.Null(option.AverageCost));
+
+        var first = new InventoryLot(priced.StoreProductId, "A");
+        var second = new InventoryLot(priced.StoreProductId, "B");
+        first.ReceiveStock(40, 100_000m);
+        second.ReceiveStock(60, 120_000m);
+        env.Context.InventoryLots.AddRange(first, second);
+        await env.Context.SaveChangesAsync(Token);
+
+        var options = await env.PriceLists.ListItemOptionsAsync(list.Id, priced.StoreProductId, Token);
+        Assert.Equal(112_000m, options.Single(option => option.ProductPackagingId == priced.BottleId).AverageCost);
+        Assert.Equal(672_000m, options.Single(option => option.ProductPackagingId == priced.BoxId).AverageCost);
+        var regular = new PriceListItemInput(priced.StoreProductId, priced.BottleId, 112_000m);
+        var below = new PriceListItemInput(priced.StoreProductId, priced.BoxId, 670_000m);
+        await Assert.ThrowsAsync<BusinessRuleException>(() =>
+            env.PriceLists.UpsertItemsAsync(list.Id, new UpsertPriceListItemsRequest([regular, below]), Token));
+        Assert.Empty((await env.PriceLists.ListItemsAsync(list.Id, new PriceListItemListRequest(), Token)).Items);
+
+        var saved = await env.PriceLists.UpsertItemsAsync(list.Id,
+            new UpsertPriceListItemsRequest([regular, below with { ConfirmBelowCost = true }]), Token);
+        Assert.Equal(2, saved.Created);
+        Assert.Empty(await env.PriceLists.ListItemOptionsAsync(list.Id, priced.StoreProductId, Token));
+    }
 
     [RealDbFact]
     public async Task Price_lists_have_unique_codes_and_can_be_updated_listed_and_found()

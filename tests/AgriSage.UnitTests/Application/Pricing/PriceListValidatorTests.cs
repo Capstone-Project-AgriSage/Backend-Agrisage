@@ -30,7 +30,8 @@ public class PriceListValidatorTests
         var validator = new UpsertPriceListItemsRequestValidator();
         var line = Line();
 
-        Assert.True(validator.Validate(new UpsertPriceListItemsRequest([Line(), Line(0m), Line(12.5m)])).IsValid);
+        Assert.True(validator.Validate(new UpsertPriceListItemsRequest([Line(), Line(0.01m), Line(12.5m)])).IsValid);
+        Assert.False(validator.Validate(new UpsertPriceListItemsRequest([Line(0m)])).IsValid);
         Assert.False(validator.Validate(new UpsertPriceListItemsRequest([])).IsValid);
         Assert.False(validator.Validate(new UpsertPriceListItemsRequest([line, line with { SellingPrice = 1m }])).IsValid);
         Assert.False(validator.Validate(new UpsertPriceListItemsRequest([Line(1.234m)])).IsValid);

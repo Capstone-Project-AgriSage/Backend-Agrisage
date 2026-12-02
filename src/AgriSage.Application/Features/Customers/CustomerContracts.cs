@@ -65,7 +65,7 @@ public sealed record CustomerOrderListRequest : PaginationRequest
 }
 
 public sealed record CustomerOrderResponse(Guid OrderId, string OrderNumber, DateTimeOffset OrderDate,
-    decimal TotalAmount, IReadOnlyList<string> PaymentMethods, string PaymentStatus, string OrderStatus);
+    decimal TotalAmount, IReadOnlyList<string> PaymentMethods, string PaymentStatus, string OrderStatus, int ItemCount);
 
 public sealed record CustomerPaymentResponse(PaymentListItem Payment, Guid? ConfirmedBy,
     IReadOnlyList<PaymentAllocationResponse> DebtEntries);

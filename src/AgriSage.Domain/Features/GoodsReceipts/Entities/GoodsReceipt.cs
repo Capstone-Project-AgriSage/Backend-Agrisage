@@ -27,7 +27,8 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         string? sourceFileUrl = null,
         string? supplierInvoiceNumber = null,
         DateOnly? supplierInvoiceDate = null,
-        string? note = null)
+        string? note = null,
+        Guid? receiptId = null) : base(receiptId ?? TimeOrderedId.New())
     {
         StoreId = storeId;
         ReceiptNumber = Guard.NotNullOrWhiteSpace(receiptNumber);
