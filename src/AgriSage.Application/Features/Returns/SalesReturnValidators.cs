@@ -1,5 +1,6 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Validators;
+using AgriSage.Domain.Features.Returns.Entities;
 using AgriSage.Domain.Features.Returns.Enums;
 using FluentValidation;
 using AgriSage.Application.Features.Orders;
@@ -43,7 +44,48 @@ public sealed class CreateReturnRequestValidator : AbstractValidator<CreateRetur
 }
 public sealed class AssignReturnPickupRequestValidator : AbstractValidator<AssignReturnPickupRequest>
 {
-    public AssignReturnPickupRequestValidator() => RuleFor(r => r.StoreMemberId).NotEmpty();
+    public AssignReturnPickupRequestValidator()
+    {
+        RuleFor(r => r.StoreMemberId).NotEmpty();
+        RuleFor(r => r.Note).MaximumLength(SalesReturnPickup.MaxNoteLength);
+    }
+}
+
+// FLOW_4 §6 pickup attempts: staff change how the goods reach the store.
+public sealed class CollectionMethodRequestValidator : AbstractValidator<CollectionMethodRequest>
+{
+    public CollectionMethodRequestValidator()
+    {
+        RuleFor(r => r.CollectionMethod).Must(v => v?.Trim().ToUpperInvariant() is SalesReturn.StoreDropOff or SalesReturn.StaffPickup)
+            .WithMessage("Collection method must be STORE_DROP_OFF or STAFF_PICKUP.");
+        RuleFor(r => r.PickupAddressId).NotEqual(Guid.Empty);
+        RuleFor(r => r).Must(r => (r.PickupAddressId is null) != (r.PickupAddress is null))
+            .When(r => r.CollectionMethod?.Trim().ToUpperInvariant() == SalesReturn.StaffPickup)
+            .WithMessage("Staff pickup needs exactly one pickup address.");
+        RuleFor(r => r).Must(r => r.PickupAddressId is null && r.PickupAddress is null)
+            .When(r => r.CollectionMethod?.Trim().ToUpperInvariant() == SalesReturn.StoreDropOff)
+            .WithMessage("A store drop-off has no pickup address.");
+        RuleFor(r => r.PickupAddress!).SetValidator(new DeliveryAddressRequestValidator()).When(r => r.PickupAddress is not null);
+        RuleFor(r => r.PickupAddress!.RecipientPhone).Must(v => ContactNormalizer.TryNormalizePhone(v, out _))
+            .When(r => r.PickupAddress is not null).WithMessage("A valid Vietnamese mobile number is required.");
+    }
+}
+
+public sealed class ReturnPickedUpRequestValidator : AbstractValidator<ReturnPickedUpRequest>
+{
+    public ReturnPickedUpRequestValidator() =>
+        RuleFor(r => r.ProofImageUrl).NotEmpty().MaximumLength(SalesReturnPickup.MaxProofUrlLength);
+}
+
+public sealed class ReturnPickupListRequestValidator : AbstractValidator<ReturnPickupListRequest>
+{
+    public ReturnPickupListRequestValidator()
+    {
+        Include(new PaginationRequestValidator());
+        RuleFor(r => r.Status).Must(v => EnumText.TryParse<ReturnPickupStatus>(v, out _))
+            .When(r => !string.IsNullOrWhiteSpace(r.Status))
+            .WithMessage("Status must be ASSIGNED, PICKED_UP, FAILED or CANCELLED.");
+    }
 }
 public sealed class ReturnReasonRequestValidator : AbstractValidator<ReturnReasonRequest>
 {
@@ -67,6 +109,8 @@ public sealed class SalesReturnListRequestValidator : AbstractValidator<SalesRet
         RuleFor(r => r.OrderId).NotEqual(Guid.Empty);
         RuleFor(r => r.FarmerProfileId).NotEqual(Guid.Empty);
         RuleFor(r => r.Search).MaximumLength(100);
+        RuleFor(r => r.PickupStatus).Must(v => EnumText.TryParse<ReturnPickupStatus>(v, out _))
+            .When(r => !string.IsNullOrWhiteSpace(r.PickupStatus));
         RuleFor(r => r.FromDate).GreaterThan(DateOnly.MinValue);
         RuleFor(r => r.ToDate).GreaterThan(DateOnly.MinValue);
         RuleFor(r => r.ToDate).LessThan(DateOnly.MaxValue);

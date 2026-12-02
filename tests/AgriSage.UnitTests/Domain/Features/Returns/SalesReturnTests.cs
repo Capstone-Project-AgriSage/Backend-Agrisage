@@ -39,6 +39,9 @@ public class SalesReturnTests
         Assert.Equal(member, r.PickupAssignedStoreMemberId);
         Assert.Equal(StaffId, r.PickupAssignedBy);
         Assert.Equal(Now, r.PickupAssignedAt);
+        // A staff pickup is received only after the staff member collected the goods (FLOW_4 §6 pickup attempts).
+        Assert.Throws<DomainException>(() => r.MarkReceived(StaffId, Now));
+        r.CompletePickup(r.OpenPickup!.Id, Now, "https://storage.test/proof.jpg");
         r.MarkReceived(StaffId, Now);
         Assert.Throws<DomainException>(() => r.AssignPickup(Guid.NewGuid(), StaffId, Now));
     }

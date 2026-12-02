@@ -162,7 +162,8 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
         var storeId = log.StoreId!.Value;
         // Only Farmer checkout notifies the store team; counter sales do not create these alerts.
         if (log.Action == "ORDER_PLACED" && (log.EntityType != "ORDER" || !subject.FarmerCheckout)) return [];
-        if (log.Action == "DELIVERY_ASSIGNED")
+        // The staff member alone, from the snapshot of the event (a later reassignment cannot notify the wrong employee).
+        if (log.Action is "DELIVERY_ASSIGNED" or "RETURN_PICKUP_ASSIGNED" or "RETURN_PICKUP_CANCELLED")
         {
             // Use the assignment snapshot, so a later reassignment cannot notify the wrong employee.
             var values = log.NewValues is null ? default : JsonSerializer.Deserialize<JsonElement>(log.NewValues);
@@ -176,13 +177,15 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
         var owner = log.Action is "ORDER_PLACED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED" or "ORDER_CANCELLED"
             or "ORDER_ITEM_REMAINING_CANCELLED" or "RETURN_REQUESTED" or "REFUND_PENDING"
             or "CUSTOMER_CREDIT_LIMIT_CHANGED" or "DEBT_DISPUTE"
+            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED"
             || (subject.DebtPayment && log.Action is ("PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED"));
         var sales = log.Action is "ORDER_PLACED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED" or "ORDER_CANCELLED" or "ORDER_CONFIRMED"
             or "ORDER_ITEM_REMAINING_CANCELLED"
             or "ORDER_PREPARING_STARTED" or "ORDER_MARKED_READY" or "ORDER_PICKED_UP"
             or "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED"
             or "RETURN_REQUESTED" or "REFUND_PENDING" or "DELIVERY_CREATED" or "DELIVERY_DISPATCHED"
-            or "DELIVERY_ATTEMPT_COMPLETED" or "DELIVERY_CANCELLED" or "DEBT_DISPUTE";
+            or "DELIVERY_ATTEMPT_COMPLETED" or "DELIVERY_CANCELLED" or "DEBT_DISPUTE"
+            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED";
         List<RoleCode> roles = [];
         if (owner) roles.Add(RoleCode.StoreOwner);
         if (sales) roles.Add(RoleCode.SalesStaff);

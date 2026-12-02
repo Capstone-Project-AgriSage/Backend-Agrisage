@@ -51,6 +51,7 @@ public class InitialCreateMigrationTests
                 "20261130144925_SimulatedSmsMessages",
                 "20261201090000_ExchangeStaffDefaults",
                 "20261201104847_ReturnCollection",
+                "20261201135311_ReturnPickupAttempts",
                 "20261201151515_StocktakeApprovalWorkflow"
             ],
             context.Database.GetMigrations());

@@ -29,7 +29,7 @@ public class PersistenceModelTests
         "credit_tiers", "farmer_credit_profiles", "credit_limit_histories", "credit_reservations",
         "debt_accounts", "debt_entries", "debt_entry_actions", "debt_transactions",
         "crop_seasons", "store_debt_policies", "debt_follow_ups", "debt_sms_outbox", "simulated_sms_messages",
-        "sales_returns", "sales_return_items", "refunds", "sales_exchanges", "exchange_items",
+        "sales_returns", "sales_return_items", "sales_return_pickups", "refunds", "sales_exchanges", "exchange_items",
         "diseases", "disease_treatments", "ai_models", "ai_policy_configs", "diagnosis_cases",
         "diagnosis_images", "ai_inferences", "agent_reviews", "recommendation_items", "ai_provider_settings",
         "articles", "contact_requests", "notifications", "audit_logs",
@@ -63,7 +63,7 @@ public class PersistenceModelTests
     {
         var tables = Model.GetEntityTypes().Select(entityType => entityType.GetTableName()).ToList();
 
-        Assert.Equal(93, DocumentedTables.Length);
+        Assert.Equal(94, DocumentedTables.Length);
         Assert.Equal(DocumentedTables.Order(), tables.Order());
         Assert.DoesNotContain(Model.GetEntityTypes(), entityType => entityType.IsOwned());
     }

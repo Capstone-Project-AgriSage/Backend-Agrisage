@@ -4,9 +4,13 @@ namespace AgriSage.Application.Features.Returns;
 // (original COGS unit cost and the inventory cost of the returned goods). Pure functions, no I/O.
 public static class FarmerReturnView
 {
+    // Pickup proof photos are the store's evidence and stay internal too.
     public static SalesReturnResponse Redact(SalesReturnResponse response) =>
         response with
         {
+            Collection = response.Collection is { } c
+                ? c with { Pickups = c.Pickups?.Select(p => p with { ProofImageUrl = null }).ToList() }
+                : null,
             Items = response.Items
                 .Select(item => item with { OriginalCogsUnitCost = null, ReturnInventoryCostValue = null })
                 .ToList(),
