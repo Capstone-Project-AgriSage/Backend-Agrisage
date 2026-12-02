@@ -360,7 +360,8 @@ public class StocktakeAdjustmentDatabaseTests
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(draft.Id));
         await using var db = session.NewContext();
         Assert.Empty(await db.StockMovements.Where(m => m.StocktakeId == draft.Id).ToListAsync(Token));
-        Assert.Equal(StocktakeStatus.InProgress, await db.Stocktakes.Where(s => s.Id == draft.Id).Select(s => s.Status).SingleAsync(Token));
+        // Complete() submits first, so a refused approval leaves the sheet pending (BR-01–BR-05), not in progress.
+        Assert.Equal(StocktakeStatus.PendingApproval, await db.Stocktakes.Where(s => s.Id == draft.Id).Select(s => s.Status).SingleAsync(Token));
         Assert.All(await db.InventoryLotBalances.Where(b => env.LotIds.Take(2).Contains(b.InventoryLotId)).Select(b => b.QuantityOnHand).ToListAsync(Token), q => Assert.Equal(10, q));
     }
 
