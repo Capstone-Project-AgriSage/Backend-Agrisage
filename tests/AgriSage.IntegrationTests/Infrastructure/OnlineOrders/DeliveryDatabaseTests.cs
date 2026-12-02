@@ -76,7 +76,8 @@ public class DeliveryDatabaseTests
         public DeliveryAttemptService Attempts => new(Context, Access, Queries, new DeliveryProofUrls(new FakeStorage()),
             new FulfillmentPostingService(Context, Locks, new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
                 new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit)),
-            Locks, _clock, Audit);
+            Locks, _clock, Audit,
+            new AgriSage.Application.Features.Exchanges.ExchangeCashHandover(Context, Locks, Audit, new DeliveryProofUrls(new FakeStorage())));
 
         public DeliveryIncidentService Incidents => new(Context, Access, new DeliveryProofUrls(new FakeStorage()), Locks, _clock, Audit);
 

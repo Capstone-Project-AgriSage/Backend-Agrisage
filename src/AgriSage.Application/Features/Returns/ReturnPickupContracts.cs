@@ -13,7 +13,7 @@ public sealed record ReturnPickupListRequest : PaginationRequest
 public sealed record ReturnPickupListItem(Guid Id, Guid SalesReturnId, string ReturnNumber, string OrderNumber,
     string Status, string CustomerName, string ContactName, string ContactPhone, string AddressLine, string? Ward,
     string? District, string Province, DateTimeOffset? ScheduledAt, int ItemCount, string AssignedToName,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt, string Kind = "RETURN");
 
 // What the staff member collects: no prices or costs.
 public sealed record ReturnPickupItemResponse(string ProductName, string Sku, string PackagingName,
@@ -24,7 +24,7 @@ public sealed record ReturnPickupDetailResponse(Guid Id, Guid SalesReturnId, str
     string? District, string Province, DateTimeOffset? ScheduledAt, int ItemCount, string AssignedToName,
     DateTimeOffset CreatedAt, string? Note, DateTimeOffset? PickedUpAt, string? ProofImageUrl, DateTimeOffset? FailedAt,
     string? FailureReason, string ReturnStatus, IReadOnlyList<ReturnPickupItemResponse> Items, decimal? Latitude = null,
-    decimal? Longitude = null);
+    decimal? Longitude = null, string Kind = "RETURN");
 
 public sealed record ReturnPickedUpRequest(string ProofImageUrl);
 

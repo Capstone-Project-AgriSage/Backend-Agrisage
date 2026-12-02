@@ -23,6 +23,14 @@ public sealed class OrderCanceller(
     public async Task<IReadOnlyList<CancellationRefundInfo>> CancelAsync(
         Order order, Guid actorId, DateTimeOffset at, string reason, CancellationToken cancellationToken)
     {
+        // The replacement of an exchange holds exchange credit: it is never cancelled (EXCHANGES.md, exchange at home).
+        // A failed delivery is attempted again instead.
+        if (await context.SalesExchanges.AsNoTracking().AnyAsync(e => e.ReplacementOrderId == order.Id, cancellationToken))
+        {
+            throw new AgriSage.Application.Common.Exceptions.BusinessRuleException(
+                "Đơn thay thế của đổi hàng không thể hủy; nếu giao không thành công, hãy giao lại.");
+        }
+
         order.Cancel(actorId, at, reason);
         if (order.FarmerProfileId is { } farmer) await locks.LockFarmerProfileAsync(farmer, cancellationToken);
 

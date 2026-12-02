@@ -41,4 +41,49 @@ public class ExchangeTests
         // The original completed order is never a replacement document.
         Assert.Throws<DomainException>(() => e.Complete(original, 0, "Receipt", Now));
     }
+
+    // Exchange at home (EXCHANGES.md): method and refund choice, before the goods are received.
+    [Fact]
+    public void An_exchange_is_in_store_by_default_and_at_home_defaults_to_cash_on_delivery()
+    {
+        var (e, _) = Create();
+        Assert.Equal(ExchangeMethod.InStore, e.Method); Assert.Null(e.RefundMethod);
+        e.ChooseMethod(ExchangeMethod.AtHome);
+        Assert.Equal(ExchangeMethod.AtHome, e.Method); Assert.Equal(ExchangeRefundMethod.CashOnDelivery, e.RefundMethod);
+        Assert.Null(e.RefundBankName);
+    }
+
+    [Fact]
+    public void A_bank_transfer_refund_keeps_valid_trimmed_bank_details_and_in_store_clears_them()
+    {
+        var (e, _) = Create();
+        e.ChooseMethod(ExchangeMethod.AtHome, ExchangeRefundMethod.BankTransfer, " Vietcombank ", " 0123456789 ", " NGUYEN VAN A ");
+        Assert.Equal(("Vietcombank", "0123456789", "NGUYEN VAN A"), (e.RefundBankName, e.RefundBankAccountNumber, e.RefundBankAccountHolder));
+        e.Approve();
+        e.ChooseMethod(ExchangeMethod.InStore);
+        Assert.Equal(ExchangeMethod.InStore, e.Method);
+        Assert.Null(e.RefundMethod); Assert.Null(e.RefundBankName); Assert.Null(e.RefundBankAccountNumber); Assert.Null(e.RefundBankAccountHolder);
+    }
+
+    [Theory]
+    [InlineData(null, "0123456789", "A")]
+    [InlineData("VCB", "12345", "A")]
+    [InlineData("VCB", "01234567AB", "A")]
+    [InlineData("VCB", "0123456789", " ")]
+    public void A_bank_transfer_refund_needs_complete_valid_bank_details(string? bank, string account, string holder)
+    {
+        var (e, _) = Create();
+        Assert.Throws<DomainException>(() => e.ChooseMethod(ExchangeMethod.AtHome, ExchangeRefundMethod.BankTransfer, bank, account, holder));
+        Assert.Equal(ExchangeMethod.InStore, e.Method);
+    }
+
+    [Fact]
+    public void Refund_choices_belong_to_at_home_only_and_the_method_is_fixed_once_the_goods_are_received()
+    {
+        var (e, _) = Create();
+        Assert.Throws<DomainException>(() => e.ChooseMethod(ExchangeMethod.InStore, ExchangeRefundMethod.CashOnDelivery));
+        Assert.Throws<DomainException>(() => e.ChooseMethod(ExchangeMethod.AtHome, ExchangeRefundMethod.CashOnDelivery, "VCB", "0123456789", "A"));
+        e.ChooseMethod(ExchangeMethod.AtHome); e.Approve(); e.Receive();
+        Assert.Throws<DomainException>(() => e.ChooseMethod(ExchangeMethod.InStore));
+    }
 }

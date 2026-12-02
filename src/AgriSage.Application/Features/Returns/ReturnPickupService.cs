@@ -40,22 +40,25 @@ public sealed class ReturnPickupService(IAgriSageDbContext context, IRowLockServ
         var proof = proofUrls.Accept(request.ProofImageUrl, "proofImageUrl")
             ?? throw new BusinessRuleException("A photo of the collected goods is required.",
                 new Dictionary<string, string[]> { ["proofImageUrl"] = ["Take a photo of the goods you collected."] });
-        return await MutateAsync(id, (r, pickup) =>
+        return await MutateAsync(id, (r, pickup, exchange) =>
         {
             r.CompletePickup(pickup.Id, clock.UtcNow, proof);
-            audit.Record("RETURN_PICKUP_COMPLETED", "SALES_RETURN", r.Id, r.StoreId, newValues: new { pickupId = pickup.Id });
+            audit.Record("RETURN_PICKUP_COMPLETED", "SALES_RETURN", r.Id, r.StoreId, newValues: exchange
+                ? new { pickupId = pickup.Id, exchange = true } : (object)new { pickupId = pickup.Id });
         }, token);
     }
 
     public Task<ReturnPickupDetailResponse> FailAsync(Guid id, ReturnReasonRequest request, CancellationToken token) =>
-        MutateAsync(id, (r, pickup) =>
+        MutateAsync(id, (r, pickup, exchange) =>
         {
             var reason = request.Reason.Trim();
             r.FailPickup(pickup.Id, clock.UtcNow, reason);
-            audit.Record("RETURN_PICKUP_FAILED", "SALES_RETURN", r.Id, r.StoreId, newValues: new { pickupId = pickup.Id }, reason: reason);
+            audit.Record("RETURN_PICKUP_FAILED", "SALES_RETURN", r.Id, r.StoreId, newValues: exchange
+                ? new { pickupId = pickup.Id, exchange = true } : (object)new { pickupId = pickup.Id }, reason: reason);
         }, token);
 
-    private async Task<ReturnPickupDetailResponse> MutateAsync(Guid id, Action<SalesReturn, SalesReturnPickup> change,
+    // `exchange` = the return belongs to an AT_HOME exchange (its notifications speak of exchanged goods).
+    private async Task<ReturnPickupDetailResponse> MutateAsync(Guid id, Action<SalesReturn, SalesReturnPickup, bool> change,
         CancellationToken token)
     {
         var viewer = await ViewerAsync(token);
@@ -68,7 +71,8 @@ public sealed class ReturnPickupService(IAgriSageDbContext context, IRowLockServ
             .SingleAsync(r => r.Id == target.Id && r.StoreId == viewer.StoreId, token);
         var pickup = salesReturn.Pickups.SingleOrDefault(p => p.Id == id && !p.IsDeleted)
             ?? throw new NotFoundException("Return pickup", id);
-        change(salesReturn, pickup);
+        var exchange = await context.SalesExchanges.AsNoTracking().AnyAsync(e => e.SalesReturnId == salesReturn.Id, token);
+        change(salesReturn, pickup, exchange);
         await context.SaveChangesAsync(token);
         var response = await DetailAsync(viewer, id, token);
         await transaction.CommitAsync(token);
@@ -90,7 +94,7 @@ public sealed class ReturnPickupService(IAgriSageDbContext context, IRowLockServ
             item.CustomerName, item.ContactName, item.ContactPhone, item.AddressLine, item.Ward, item.District, item.Province,
             item.ScheduledAt, item.ItemCount, item.AssignedToName, item.CreatedAt, row.Pickup.Note, row.Pickup.PickedUpAt,
             row.Pickup.ProofImageUrl, row.Pickup.FailedAt, row.Pickup.FailureReason, EnumText.Format(row.Return.Status), items,
-            row.Return.PickupLatitude, row.Return.PickupLongitude);
+            row.Return.PickupLatitude, row.Return.PickupLongitude, item.Kind);
     }
 
     // A class with init properties (not a positional record) so EF can keep composing the query after the projection.
@@ -102,6 +106,7 @@ public sealed class ReturnPickupService(IAgriSageDbContext context, IRowLockServ
         public string CustomerName { get; init; } = null!;
         public string StaffName { get; init; } = null!;
         public int ItemCount { get; init; }
+        public bool IsExchange { get; init; }
     }
 
     private IQueryable<Row> Rows(Viewer viewer) =>
@@ -119,6 +124,7 @@ public sealed class ReturnPickupService(IAgriSageDbContext context, IRowLockServ
             CustomerName = o.CustomerNameSnapshot,
             StaffName = u.FullName,
             ItemCount = context.SalesReturnItems.Count(i => i.SalesReturnId == r.Id),
+            IsExchange = context.SalesExchanges.Any(e => e.SalesReturnId == r.Id),
         };
 
     // The return's address snapshot; an attempt only exists for a STAFF_PICKUP return, whose snapshot is complete. If
@@ -126,7 +132,7 @@ public sealed class ReturnPickupService(IAgriSageDbContext context, IRowLockServ
     private static ReturnPickupListItem ListItem(Row x) => new(x.Pickup.Id, x.Return.Id, x.Return.ReturnNumber, x.OrderNumber,
         EnumText.Format(x.Pickup.Status), x.CustomerName, x.Return.PickupRecipientName ?? "", x.Return.PickupRecipientPhone ?? "",
         x.Return.PickupAddressLine ?? "", x.Return.PickupWard, x.Return.PickupDistrict, x.Return.PickupProvince ?? "",
-        x.Pickup.ScheduledAt, x.ItemCount, x.StaffName, x.Pickup.CreatedAt);
+        x.Pickup.ScheduledAt, x.ItemCount, x.StaffName, x.Pickup.CreatedAt, x.IsExchange ? "EXCHANGE" : "RETURN");
 
     private async Task<Viewer> ViewerAsync(CancellationToken token)
     {

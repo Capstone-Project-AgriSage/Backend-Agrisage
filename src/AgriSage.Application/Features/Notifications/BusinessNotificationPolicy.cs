@@ -18,7 +18,7 @@ public static class BusinessNotificationPolicy
         or "REFUND_FAILED" or "REFUND_CANCELLED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED"
         or "ORDER_ITEM_REMAINING_CANCELLED"
         or "RETURN_PICKUP_ASSIGNED" or "RETURN_PICKUP_SCHEDULED" or "RETURN_PICKUP_CANCELLED"
-        or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED";
+        or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "EXCHANGE_PAYMENT_REQUIRED";
 
     // With `facts`, debt, payment and credit-limit notifications name the amount, due date, order and Farmer (the type and
     // title stay the same, so the apps need no change); without them, or for other actions, the generic text below.
@@ -110,6 +110,14 @@ public static class BusinessNotificationPolicy
         "RETURN_REJECTED" => ("RETURN_RESULT", "Yêu cầu trả hàng bị từ chối", "Cửa hàng đã từ chối yêu cầu trả hàng. Vui lòng xem chi tiết hoặc liên hệ cửa hàng."),
         "RETURN_CANCELLED" => ("RETURN_RESULT", "Yêu cầu trả hàng đã được hủy", "Yêu cầu trả hàng đã được hủy. Vui lòng xem chi tiết đơn hàng."),
         "RETURN_INSPECTION_COMPLETED" => ("RETURN_RESULT", "Đã có kết quả kiểm tra hàng trả", "Cửa hàng đã kiểm tra hàng trả và cập nhật kết quả xử lý."),
+        // Exchange at home: the pickup of an exchange's goods speaks of "hàng đổi" (audit values carry exchange = true).
+        "RETURN_PICKUP_ASSIGNED" when IsExchange(newValues) => ("RETURN_PICKUP_ASSIGNED", "Bạn được giao việc lấy hàng đổi", "Vui lòng xem địa chỉ và giờ hẹn lấy hàng đổi vừa được phân công."),
+        "RETURN_PICKUP_SCHEDULED" when IsExchange(newValues) => ("RETURN_PICKUP", "Cửa hàng sẽ đến lấy hàng đổi", "Nhân viên cửa hàng sẽ đến lấy hàng bạn muốn đổi. Vui lòng xem giờ hẹn trong chi tiết yêu cầu đổi hàng."),
+        "RETURN_PICKUP_CANCELLED" when IsExchange(newValues) => ("RETURN_PICKUP_CANCELLED", "Việc lấy hàng đổi đã được hủy", "Một việc lấy hàng đổi của bạn đã được hủy hoặc chuyển cho người khác."),
+        "RETURN_PICKUP_COMPLETED" when IsExchange(newValues) => ("RETURN_PICKUP", "Đã lấy hàng đổi", "Nhân viên cửa hàng đã lấy hàng bạn muốn đổi và đang mang về cửa hàng kiểm tra."),
+        "RETURN_PICKUP_FAILED" when IsExchange(newValues) => ("RETURN_PICKUP", "Chưa lấy được hàng đổi", "Lần lấy hàng đổi chưa thành công. Vui lòng xem lý do trong chi tiết yêu cầu đổi hàng."),
+        "EXCHANGE_PAYMENT_REQUIRED" => ("EXCHANGE_PAYMENT_REQUIRED", "Thanh toán chênh lệch đổi hàng",
+            $"Hàng mới đắt hơn hàng đổi lại{AmountText(newValues)}. Vui lòng thanh toán phần chênh lệch trong đơn thay thế để cửa hàng giao hàng."),
         // Return pickup attempts (FLOW_4 §6).
         "RETURN_PICKUP_ASSIGNED" => ("RETURN_PICKUP_ASSIGNED", "Bạn được giao việc lấy hàng trả", "Vui lòng xem địa chỉ và giờ hẹn lấy hàng trả vừa được phân công."),
         "RETURN_PICKUP_SCHEDULED" => ("RETURN_PICKUP", "Cửa hàng sẽ đến lấy hàng trả", "Nhân viên cửa hàng sẽ đến lấy hàng trả. Vui lòng xem giờ hẹn trong chi tiết yêu cầu trả hàng."),
@@ -122,6 +130,21 @@ public static class BusinessNotificationPolicy
         "REFUND_CANCELLED" => ("REFUND_RESULT", "Yêu cầu hoàn tiền đã được hủy", "Yêu cầu hoàn tiền đã được hủy. Vui lòng kiểm tra chi tiết đơn hàng."),
         _ => throw new InvalidOperationException("Unsupported business notification.")
     };
+
+    private static bool IsExchange(string? values)
+    {
+        if (values is null) return false;
+        using var document = JsonDocument.Parse(values);
+        return document.RootElement.TryGetProperty("exchange", out var flag) && flag.ValueKind == JsonValueKind.True;
+    }
+
+    private static string AmountText(string? values)
+    {
+        if (values is null) return "";
+        using var document = JsonDocument.Parse(values);
+        return document.RootElement.TryGetProperty("amount", out var amount) && amount.TryGetDecimal(out var value)
+            ? $" {Money(value)}" : "";
+    }
 
     private static string? SnapshotStatus(string? values)
     {
