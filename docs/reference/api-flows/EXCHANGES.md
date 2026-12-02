@@ -145,14 +145,14 @@ receives and inspects them as today, the exchange is settled, and the new goods 
 |---|---|---|
 | `POST /assign-pickup` | `Manage`, `EXCHANGES.APPROVE` | `{ storeMemberId, scheduledAt?, note? }` → `ExchangeResponse`; approved `AT_HOME`, before receipt; same rules as return `assign-pickup` |
 | `POST /cancel-pickup` | `Manage`, `EXCHANGES.APPROVE` | `{ reason }` → `ExchangeResponse` |
-| `POST /method` | `Operate`, `EXCHANGES.RECEIVE` | `{ method, pickupAddressId?, pickupAddress?, refundMethod?, refundBank? }` → `ExchangeResponse`; while REQUESTED / APPROVED and nothing picked up. To `IN_STORE`: the open attempt is cancelled, the snapshot and refund fields are cleared |
+| `POST /method` | `Operate`, `EXCHANGES.RECEIVE` | `{ method, pickupAddressId?, pickupAddress?, refundMethod?, refundBank? }` → `ExchangeResponse`; while REQUESTED / APPROVED and nothing picked up. To `IN_STORE`: the open attempt is cancelled, the snapshot and refund fields are cleared. Staying `AT_HOME` changes only the refund choice; to move the pickup address, switch to `IN_STORE` and back |
 
 **Driver side**: `/api/return-pickups` also lists the pickups of exchange returns; list and detail append
 `kind: RETURN | EXCHANGE`.
 
 **Complete** (`POST /api/exchanges/{id}/complete`): `lots` is required for `IN_STORE` only and ignored for `AT_HOME`;
 `settlementReference` is required for `IN_STORE` and for `AT_HOME` + `BANK_TRANSFER`, otherwise optional (default: the
-replacement order number); append `refundProofUrl` (required for `AT_HOME` + `BANK_TRANSFER` with a negative difference,
+replacement order number); a reference sent blank or a `lots` list sent empty is still a 400; append `refundProofUrl` (required for `AT_HOME` + `BANK_TRANSFER` with a negative difference,
 a `delivery-proofs` upload). For `AT_HOME`, in the one transaction owned by Complete:
 1. Build the replacement order: FULL_PAYMENT, **DELIVERY**, recipient and address from the return's pickup snapshot;
    EXCHANGE_CREDIT payment and refund as today.
