@@ -16,6 +16,7 @@ internal sealed class StocktakeConfiguration : EntityConfiguration<Stocktake>
         builder.Property(stocktake => stocktake.StocktakeNumber).HasMaxLength(50);
         builder.Property(stocktake => stocktake.Status).HasMaxLength(30);
         builder.Property(stocktake => stocktake.Note).HasMaxLength(1000);
+        builder.Property(stocktake => stocktake.RecountReason).HasMaxLength(1000);
 
         builder.HasReference<Stocktake, Store>(stocktake => stocktake.StoreId);
         builder.HasUserReference(stocktake => stocktake.StartedBy);

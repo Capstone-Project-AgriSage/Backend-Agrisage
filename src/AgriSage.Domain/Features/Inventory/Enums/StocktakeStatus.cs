@@ -4,6 +4,8 @@ public enum StocktakeStatus
 {
     Draft,
     InProgress,
-    Completed,
-    Cancelled
+    Approved,
+    Cancelled,
+    PendingApproval,
+    RecountRequired
 }

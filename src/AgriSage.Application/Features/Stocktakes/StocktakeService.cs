@@ -109,12 +109,41 @@ public sealed class StocktakeService(IAgriSageDbContext context, IRowLockService
         }
     }, token);
 
-    public Task<StocktakeResponse> CompleteAsync(Guid id, CancellationToken token) => MutateAsync(id, true, async (s, actor) =>
+    public Task<StocktakeResponse> SubmitAsync(Guid id, CancellationToken token) => MutateAsync(id, false, async (s, actor) =>
     {
         RequireCounting(s);
-        var ids = s.Items.Select(i => i.InventoryLotId).ToArray();
-        await locks.LockLotBalancesAsync(ids, token);
-        var stale = (await queries.StaleItemIdsAsync(id, token)).ToHashSet();
+        await locks.ShareLockLotBalancesAsync(s.Items.Select(i => i.InventoryLotId).ToArray(), token);
+        await ValidateCountsAsync(s, token);
+        s.Submit();
+        audit.Record("STOCKTAKE_SUBMITTED", "STOCKTAKE", s.Id, s.StoreId,
+            new { status = "IN_PROGRESS" }, new { status = "PENDING_APPROVAL", submittedBy = actor });
+    }, token);
+
+    public Task<StocktakeResponse> RequestRecountAsync(Guid id, CancelStocktakeRequest request, CancellationToken token) =>
+        MutateAsync(id, true, async (s, _) =>
+        {
+            var before = new { status = EnumText.Format(s.Status), counts = s.Items.Select(i => new
+                { i.InventoryLotId, i.CountedQuantity, i.CountedBy, i.CountedAt, i.ReasonCode, i.Note }).ToArray() };
+            s.RequireRecount(Texts.Clean(request.Reason));
+            var ids = s.Items.Select(i => i.InventoryLotId).ToArray();
+            await locks.ShareLockLotBalancesAsync(ids, token);
+            var at = clock.UtcNow;
+            var movements = await queries.SnapshotMovementCountsAsync(ids, at, token);
+            var lots = await context.InventoryLots.AsNoTracking().Include(l => l.Balance)
+                .Where(l => ids.Contains(l.Id) && l.StoreProduct.StoreId == s.StoreId).ToDictionaryAsync(l => l.Id, token);
+            foreach (var item in s.Items)
+            {
+                if (!lots.TryGetValue(item.InventoryLotId, out var lot))
+                    throw new BusinessRuleException("A stocktake lot is no longer available for counting.");
+                s.ResetForRecount(item.Id, lot.Balance.QuantityOnHand, at, movements.GetValueOrDefault(lot.Id), lot.Balance.AverageUnitCost);
+            }
+            audit.Record("STOCKTAKE_RECOUNT_REQUIRED", "STOCKTAKE", s.Id, s.StoreId, before,
+                new { status = "RECOUNT_REQUIRED" }, Texts.Clean(request.Reason));
+        }, token);
+
+    private async Task ValidateCountsAsync(Stocktake s, CancellationToken token)
+    {
+        var stale = (await queries.StaleItemIdsAsync(s.Id, token)).ToHashSet();
         var errors = new Dictionary<string, string[]>();
         foreach (var item in s.Items)
         {
@@ -131,7 +160,17 @@ public sealed class StocktakeService(IAgriSageDbContext context, IRowLockService
         {
             throw new BusinessRuleException("The stocktake cannot be completed; correct the listed lots.", errors);
         }
-        if (s.Items.Any(i => i.CountedBy == actor))
+    }
+
+    public Task<StocktakeResponse> CompleteAsync(Guid id, CancellationToken token) => MutateAsync(id, true, async (s, actor) =>
+    {
+        if (s.Status != StocktakeStatus.PendingApproval)
+            throw new BusinessRuleException("Only a PENDING_APPROVAL stocktake can be approved.");
+        var ids = s.Items.Select(i => i.InventoryLotId).ToArray();
+        await locks.LockLotBalancesAsync(ids, token);
+        await ValidateCountsAsync(s, token);
+        var selfApproved = s.Items.Any(i => i.CountedBy == actor);
+        if (selfApproved && currentUser.Role is not ("ADMIN" or "STORE_OWNER"))
         {
             throw new BusinessRuleException("The person approving the stocktake must be different from every person who counted it.");
         }
@@ -150,9 +189,10 @@ public sealed class StocktakeService(IAgriSageDbContext context, IRowLockService
                 quantityOnHand = i.SystemQuantitySnapshot }).ToArray() };
         s.Complete(actor, clock.UtcNow);
         audit.Record("STOCKTAKE_COMPLETED", "STOCKTAKE", s.Id, s.StoreId, before,
-            new { s.StocktakeNumber, status = EnumText.Format(s.Status),
+            new { s.StocktakeNumber, status = EnumText.Format(s.Status), selfApproved,
+                approvedBy = actor, approvedAt = s.CompletedAt,
                 quantities = s.Items.OrderBy(i => i.Id).Select(i => new { i.InventoryLotId,
-                    quantityOnHand = i.CountedQuantity, i.DifferenceQuantity, i.ReasonCode, i.Note }).ToArray() }, s.Note);
+                    quantityOnHand = i.CountedQuantity, i.DifferenceQuantity, i.ReasonCode, i.Note, i.CountedBy, i.CountedAt }).ToArray() }, s.Note);
     }, token);
 
     public Task<StocktakeResponse> CancelAsync(Guid id, CancelStocktakeRequest request, CancellationToken token) =>
@@ -179,6 +219,8 @@ public sealed class StocktakeService(IAgriSageDbContext context, IRowLockService
     private async Task<StocktakeResponse> MutateAsync(Guid id, bool manage, Func<Stocktake, Guid, Task> change, CancellationToken token)
     {
         var actor = manage ? await InventoryActors.RequireManagerAsync(currentUser, permissions, "STOCKTAKES.COMPLETE", token) : InventoryActors.Require(currentUser);
+        if (manage && currentUser.Role is not ("ADMIN" or "STORE_OWNER"))
+            throw new ForbiddenException("Only the store owner or admin may approve or request a recount.");
         var storeId = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockStocktakeAsync(id, token);

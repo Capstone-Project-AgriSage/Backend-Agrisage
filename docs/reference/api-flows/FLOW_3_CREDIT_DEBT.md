@@ -15,6 +15,14 @@ Conventions, shared shapes, interfaces and ownership rules: [README.md](README.m
 - Overdue debt still counts against the credit limit (the limit is set by the owner). An order above the available
   credit is refused as `INSUFFICIENT_CREDIT` with `availableCredit`, never as an overdue or locked customer.
 
+### Input limits (2026-12-01)
+
+A debt input stays within a practical range (2026-12-01): a credit-tier term and the store term cap are at most 365 days; reminder offsets lie within 365 days of the due date; rollover counts and on-time seasons are at most 10; the total extension is at most 1,095 days; a manual due date lies within 1,095 days of today (past or future), a changed due date is not in the past and at most 1,095 days ahead; a harvest lasts at most 365 days and ends at most 1,095 days from today. Values stored before keep working until someone changes them.
+
+Outside a range: `400` from the request validator (policy, tier, harvest length), or `422` "The due date must be within
+three years of today." (manual debt, change of due date) and "The harvest must end within the next three years."
+(season create, or an update that changes the harvest end).
+
 ### Owner-only actions (F3.21, 2026-11-03)
 
 Nine actions change money owed or the customer's credit standing. Only ADMIN or the STORE_OWNER of the active store

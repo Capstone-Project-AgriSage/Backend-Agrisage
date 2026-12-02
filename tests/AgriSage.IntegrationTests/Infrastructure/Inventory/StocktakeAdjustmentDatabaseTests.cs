@@ -59,7 +59,11 @@ public class StocktakeAdjustmentDatabaseTests
         public Task<StocktakeResponse> Create(bool empty = false) => Stocktake(s => s.CreateAsync(new([ProductId], empty, Tag), Token));
         public Task<StocktakeResponse> Start(Guid id) => Stocktake(s => s.StartAsync(id, Token));
         public Task<StocktakeResponse> Count(Guid id, params StocktakeCountRequest[] counts) => Stocktake(s => s.CountAsync(id, new(counts), Token));
-        public Task<StocktakeResponse> Complete(Guid id, bool manager = true) => Stocktake(s => s.CompleteAsync(id, Token), manager);
+        public async Task<StocktakeResponse> Complete(Guid id, bool manager = true)
+        {
+            if ((await Get(id)).Status == "IN_PROGRESS") await Stocktake(s => s.SubmitAsync(id, Token));
+            return await Stocktake(s => s.CompleteAsync(id, Token), manager);
+        }
         public Task<StocktakeResponse> Get(Guid id, StocktakeDetailRequest? request = null) => Stocktake(s => s.GetAsync(id, request ?? new(), Token));
     }
 
@@ -169,7 +173,7 @@ public class StocktakeAdjustmentDatabaseTests
         Assert.Equal(2, differences.Items.Count);
         env.Clock.Advance();
         var complete = await env.Complete(draft.Id);
-        Assert.Equal("COMPLETED", complete.Status);
+        Assert.Equal("APPROVED", complete.Status);
         Assert.Equal(env.ManagerId, complete.CompletedBy);
         Assert.Equal(2, complete.Movements.Count);
         Assert.Contains(complete.Movements, m => m.MovementType == "ADJUSTMENT_IN");
@@ -184,7 +188,7 @@ public class StocktakeAdjustmentDatabaseTests
         Assert.Equal(7, await db.InventoryLotBalances.Where(b => b.InventoryLotId == env.LotIds[1]).Select(b => b.QuantityOnHand).SingleAsync(Token));
         var list = await env.Stocktake(s => s.ListAsync(new()
         {
-            Status = "completed",
+            Status = "approved",
             Search = env.Tag,
             PageSize = 1,
             FromDate = BusinessCalendar.Today(DateTimeOffset.UtcNow),
@@ -227,7 +231,7 @@ public class StocktakeAdjustmentDatabaseTests
         await env.Count(draft.Id, new StocktakeCountRequest(changed.Id, 10));
         env.Clock.Advance();
         var complete = await env.Complete(draft.Id);
-        Assert.Equal("COMPLETED", complete.Status);
+        Assert.Equal("APPROVED", complete.Status);
         Assert.Empty(complete.Movements);
     }
 
@@ -261,7 +265,7 @@ public class StocktakeAdjustmentDatabaseTests
         env.Clock.Advance();
         await env.Count(draft.Id, new StocktakeCountRequest(lotB.Id, 9));
         var complete = await env.Complete(draft.Id);
-        Assert.Equal("COMPLETED", complete.Status);
+        Assert.Equal("APPROVED", complete.Status);
         Assert.Empty(complete.Movements);
     }
 
@@ -285,7 +289,7 @@ public class StocktakeAdjustmentDatabaseTests
     }
 
     [RealDbFact]
-    public async Task Empty_lots_need_entered_cost_and_counting_actor_cannot_approve()
+    public async Task Empty_lots_need_entered_cost_and_owner_can_approve_own_counts()
     {
         await using var session = await RealDb.Session.StartAsync();
         var env = await Prepare(session);
@@ -299,15 +303,48 @@ public class StocktakeAdjustmentDatabaseTests
         var missingCost = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(draft.Id));
         Assert.Contains(env.LotIds[2].ToString(), missingCost.Errors!.Keys);
         await env.Count(draft.Id, new StocktakeCountRequest(empty.Id, 3, 25m, "OTHER"));
-        // A Store Owner may count, but must use a different actor to approve.
+        // An owner can approve their own count; staff still cannot approve.
         await env.Stocktake(s => s.CountAsync(draft.Id, new([new(empty.Id, 3, 25m, "OTHER")]), Token), manager: true);
-        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(draft.Id));
-        await env.Count(draft.Id, new StocktakeCountRequest(empty.Id, 3, 25m, "OTHER"));
         env.Clock.Advance();
         var complete = await env.Complete(draft.Id);
         Assert.Equal(75m, complete.Totals.DifferenceCostValue);
         await using var db = session.NewContext();
         Assert.Equal(75m, await db.InventoryLotBalances.Where(b => b.InventoryLotId == env.LotIds[2]).Select(b => b.TotalCostValue).SingleAsync(Token));
+    }
+
+    [RealDbFact]
+    public async Task Approval_workflow_keeps_stock_unchanged_until_approved_and_preserves_recount_history()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        var draft = await env.Stocktake(s => s.CreateAsync(new([env.ProductId]), Token), manager: true);
+        await env.Start(draft.Id);
+        await env.Stocktake(s => s.CountAsync(draft.Id, new(draft.Items.Select(i => new StocktakeCountRequest(i.Id, 9, ReasonCode: "LOST")).ToArray()), Token), manager: true);
+        var pending = await env.Stocktake(s => s.SubmitAsync(draft.Id, Token));
+        Assert.Equal("PENDING_APPROVAL", pending.Status);
+        Assert.Empty(pending.Movements);
+        await using (var db = session.NewContext())
+            Assert.All(await db.InventoryLotBalances.Where(b => env.LotIds.Take(2).Contains(b.InventoryLotId)).Select(b => b.QuantityOnHand).ToListAsync(Token), q => Assert.Equal(10, q));
+        await Assert.ThrowsAsync<ForbiddenException>(() => env.Stocktake(s => s.CompleteAsync(draft.Id, Token)));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Count(draft.Id, new StocktakeCountRequest(draft.Items[0].Id, 8, ReasonCode: "LOST")));
+        await Assert.ThrowsAsync<ForbiddenException>(() => env.Stocktake(s => s.RequestRecountAsync(draft.Id, new("Check"), Token)));
+        var recount = await env.Stocktake(s => s.RequestRecountAsync(draft.Id, new("Check shelf"), Token), manager: true);
+        Assert.Equal("RECOUNT_REQUIRED", recount.Status);
+        Assert.Equal("Check shelf", recount.RecountReason);
+        Assert.All(recount.Items, i => Assert.Null(i.CountedQuantity));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Stocktake(s => s.CompleteAsync(draft.Id, Token), manager: true));
+        await env.Start(draft.Id);
+        await env.Stocktake(s => s.CountAsync(draft.Id, new(draft.Items.Select(i => new StocktakeCountRequest(i.Id, 8, ReasonCode: "LOST")).ToArray()), Token), manager: true);
+        await env.Stocktake(s => s.SubmitAsync(draft.Id, Token), manager: true);
+        var approved = await env.Stocktake(s => s.CompleteAsync(draft.Id, Token), manager: true);
+        Assert.Equal("APPROVED", approved.Status);
+        Assert.Equal(env.ManagerId, approved.CompletedBy);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Stocktake(s => s.CompleteAsync(draft.Id, Token), manager: true));
+        await using (var db = session.NewContext())
+        {
+            Assert.All(await db.InventoryLotBalances.Where(b => env.LotIds.Take(2).Contains(b.InventoryLotId)).Select(b => b.QuantityOnHand).ToListAsync(Token), q => Assert.Equal(8, q));
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.EntityId == draft.Id && a.Action == "STOCKTAKE_RECOUNT_REQUIRED" && a.Reason == "Check shelf", Token));
+        }
     }
 
     [RealDbFact]

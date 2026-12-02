@@ -20,6 +20,7 @@ public class StocktakeAdjustmentHttpTests(StaffHttpTests.StaffApiFactory factory
         { "POST", "/api/stocktakes" }, { "GET", "/api/stocktakes" }, { "GET", $"/api/stocktakes/{Id}" },
         { "POST", $"/api/stocktakes/{Id}/start" }, { "PUT", $"/api/stocktakes/{Id}/counts" },
         { "POST", $"/api/stocktakes/{Id}/refresh-stale" }, { "POST", $"/api/stocktakes/{Id}/complete" },
+        { "POST", $"/api/stocktakes/{Id}/submit" }, { "POST", $"/api/stocktakes/{Id}/request-recount" },
         { "POST", $"/api/stocktakes/{Id}/cancel" }, { "DELETE", $"/api/stocktakes/{Id}" },
         { "POST", "/api/inventory/adjustments" }
     };
@@ -51,6 +52,7 @@ public class StocktakeAdjustmentHttpTests(StaffHttpTests.StaffApiFactory factory
     [Theory]
     [InlineData("/api/inventory/adjustments")]
     [InlineData("/api/stocktakes/{id}/complete")]
+    [InlineData("/api/stocktakes/{id}/request-recount")]
     public async Task Sales_cannot_approve_stocktakes_or_post_manual_adjustments(string route)
     {
         using var client = ClientFor(factory, "SALES_STAFF");
@@ -104,11 +106,12 @@ public class StocktakeAdjustmentHttpTests(StaffHttpTests.StaffApiFactory factory
         Assert.EndsWith($"/api/stocktakes/{Id}", created.Headers.Location!.ToString());
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/stocktakes", Token)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/stocktakes/{Id}?onlyDifferences=true", Token)).StatusCode);
-        foreach (var action in new[] { "start", "refresh-stale", "complete" })
+        foreach (var action in new[] { "start", "refresh-stale", "submit", "complete" })
         {
             Assert.Equal(HttpStatusCode.OK, (await client.PostAsync($"/api/stocktakes/{Id}/{action}", null, Token)).StatusCode);
         }
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/stocktakes/{Id}/counts", new StocktakeCountsRequest([new(Id, 7)]), Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/stocktakes/{Id}/request-recount", new CancelStocktakeRequest("Recount"), Token)).StatusCode);
         Assert.Equal(7, stocktakes.LastCounts!.Counts[0].CountedQuantity);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/stocktakes/{Id}/cancel", new CancelStocktakeRequest("Test"), Token)).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/stocktakes/{Id}", Token)).StatusCode);
@@ -139,6 +142,8 @@ public class StocktakeAdjustmentHttpTests(StaffHttpTests.StaffApiFactory factory
         public Task<PagedResult<StocktakeListItem>> ListAsync(StocktakeListRequest request, CancellationToken token) => Task.FromResult(new PagedResult<StocktakeListItem>([], 1, 20, 0));
         public Task<StocktakeResponse> GetAsync(Guid id, StocktakeDetailRequest request, CancellationToken token) => Response();
         public Task<StocktakeResponse> StartAsync(Guid id, CancellationToken token) => Response();
+        public Task<StocktakeResponse> SubmitAsync(Guid id, CancellationToken token) => Response();
+        public Task<StocktakeResponse> RequestRecountAsync(Guid id, CancelStocktakeRequest request, CancellationToken token) => Response();
         public Task<StocktakeResponse> CountAsync(Guid id, StocktakeCountsRequest request, CancellationToken token) { LastCounts = request; return Response(); }
         public Task<StocktakeResponse> RefreshStaleAsync(Guid id, CancellationToken token) => Response();
         public Task<StocktakeResponse> CompleteAsync(Guid id, CancellationToken token) => Response();

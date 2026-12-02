@@ -231,7 +231,9 @@ minStockLevelBase | null`.
 | POST | `/api/stocktakes/{id}/start` | Operate | — | `200 StocktakeResponse` (IN_PROGRESS) |
 | PUT | `/api/stocktakes/{id}/counts` | Operate | `{ counts: [ { itemId, countedQuantity, unitCost?, reasonCode?, note? } ] }` | `200 StocktakeResponse` |
 | POST | `/api/stocktakes/{id}/refresh-stale` | Operate | — | `200 StocktakeResponse` (stale lines re-snapshotted, their counts cleared) |
-| POST | `/api/stocktakes/{id}/complete` | Manage | — | `200 StocktakeResponse` (COMPLETED) |
+| POST | `/api/stocktakes/{id}/submit` | Operate + STOCKTAKES.UPDATE | — | `200 StocktakeResponse` (PENDING_APPROVAL; counts locked, stock unchanged) |
+| POST | `/api/stocktakes/{id}/request-recount` | Owner/Admin + STOCKTAKES.COMPLETE | `{ reason? }` | `200 StocktakeResponse` (RECOUNT_REQUIRED; previous results audited, new snapshots, counts cleared) |
+| POST | `/api/stocktakes/{id}/complete` | Owner/Admin + STOCKTAKES.COMPLETE | — | `200 StocktakeResponse` (APPROVED; pending sheets only) |
 | POST | `/api/stocktakes/{id}/cancel` | Operate | `{ reason? }` | `200 StocktakeResponse` |
 | DELETE | `/api/stocktakes/{id}` | Operate | — | `204` (DRAFT only) |
 
@@ -240,6 +242,12 @@ minStockLevelBase | null`.
 current on hand and `unit_cost_snapshot` = current average cost (null when on hand = 0). Number `ST-yyyyMMdd-NNNN`.
 
 Rules:
+- BR-01–BR-05 (2026-12-01): an owner may create/count/approve the same sheet. Staff may count and
+  submit, but cannot approve (including delegated completion permission). Pending sheets are read-only;
+  owner-requested recount re-snapshots the whole sheet, saves previous results to audit and requires
+  Start → Count → Submit again. Approval is terminal and posts adjustments once, atomically.
+  Approved sheets cannot be edited, cancelled, deleted, recounted or approved again. `completedBy/At`
+  remain the approval actor/time; `recountReason` exposes the latest request to counters.
 - `countedQuantity` ≥ 0, base units. `difference = counted − snapshot`,
   `differenceCostValue = difference × unitCostSnapshot` (design §35.8).
 - A line with a positive difference and no unit cost snapshot needs `unitCost` in the count (422 at
@@ -556,7 +564,7 @@ their expiry.
 |---|---|
 | C-D2 | Cancelling an order reverses the unconsumed ORDER allocations and requests one PENDING refund per payment through the Order aggregate; staff pay back in cash or by bank transfer and complete it (schema: `refunds.order_id`, design §35.18) |
 | C-D3 | Refund proof images use `POST /api/files/delivery-proofs`; a referenced photo cannot be deleted (422) |
-| C-D5 | Stocktake create/count/refresh, return request/receive/inspect = Operate; stocktake completion, manual stock adjustments, return approve/reject/complete-inspection and every refund = Manage — they can decrease stock or pay money out; the person who counts is not the person who approves |
+| C-D5 | Stocktake create/count/refresh/submit = Operate; stocktake approval and recount request = Owner/Admin; owner may approve own counts, staff cannot approve. Other return/adjustment/refund role rules remain as specified. |
 | C-D6 | Each stocktake line stores `snapshot_at` and, since 2026-11-16, `snapshot_movement_count`; a stale line blocks completion; only stale lines are refreshed and recounted, with no waiting time (design §35.19, §35.24) |
 | D5 | Delivery incidents that move stock are posted through `POST /api/inventory/adjustments` and linked by L2 |
 | F-D4 | Every refund endpoint belongs to L4 |

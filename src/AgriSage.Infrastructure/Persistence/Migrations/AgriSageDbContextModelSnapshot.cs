@@ -7744,6 +7744,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(1000)")
                         .HasColumnName("note");
 
+                    b.Property<string>("RecountReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("recount_reason");
+
                     b.Property<DateTimeOffset?>("StartedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("started_at");
@@ -7788,7 +7793,7 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("stocktakes", null, t =>
                         {
-                            t.HasCheckConstraint("ck_stocktakes_status", "status IN ('DRAFT', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED')");
+                            t.HasCheckConstraint("ck_stocktakes_status", "status IN ('DRAFT', 'IN_PROGRESS', 'APPROVED', 'CANCELLED', 'PENDING_APPROVAL', 'RECOUNT_REQUIRED')");
                         });
                 });
 

@@ -4,8 +4,8 @@ using AgriSage.Domain.Features.Inventory.Enums;
 
 namespace AgriSage.Domain.Features.Inventory.Entities;
 
-// Inventory count session: DRAFT (snapshot lines) → IN_PROGRESS (count) → COMPLETED.
-// Adjustment Stock Movements for the differences are created by the completion use case.
+// Inventory count session: Draft → InProgress → PendingApproval → Approved.
+// A pending sheet may be returned for a fresh count. Only approval posts adjustments.
 public sealed class Stocktake : SoftDeletableEntity
 {
     private readonly List<StocktakeItem> _items = [];
@@ -38,6 +38,7 @@ public sealed class Stocktake : SoftDeletableEntity
     public Guid? CompletedBy { get; private set; }
 
     public string? Note { get; private set; }
+    public string? RecountReason { get; private set; }
 
     public Guid CreatedBy { get; private set; }
 
@@ -67,7 +68,8 @@ public sealed class Stocktake : SoftDeletableEntity
 
     public void Start(Guid startedBy, DateTimeOffset startedAt)
     {
-        EnsureStatus(StocktakeStatus.Draft);
+        if (Status is not (StocktakeStatus.Draft or StocktakeStatus.RecountRequired))
+            throw new DomainException("Only a draft or recount-required stocktake can be started.");
 
         if (!ActiveItems.Any())
         {
@@ -113,8 +115,7 @@ public sealed class Stocktake : SoftDeletableEntity
         item.Refresh(systemQuantitySnapshot, unitCostSnapshot, snapshotAt, snapshotMovementCount);
     }
 
-    // Every line must be counted; an uncounted line blocks completion (database design §35.8).
-    public void Complete(Guid completedBy, DateTimeOffset completedAt)
+    public void Submit()
     {
         EnsureStatus(StocktakeStatus.InProgress);
 
@@ -123,14 +124,37 @@ public sealed class Stocktake : SoftDeletableEntity
             throw new DomainException($"Stocktake '{StocktakeNumber}' has uncounted lines.");
         }
 
-        Status = StocktakeStatus.Completed;
+        Status = StocktakeStatus.PendingApproval;
+    }
+
+    public void RequireRecount(string? reason = null)
+    {
+        EnsureStatus(StocktakeStatus.PendingApproval);
+        Status = StocktakeStatus.RecountRequired;
+        RecountReason = reason;
+    }
+
+    public void ResetForRecount(Guid itemId, long quantity, DateTimeOffset at, int movementCount, decimal? unitCost)
+    {
+        EnsureStatus(StocktakeStatus.RecountRequired);
+        var item = ActiveItems.SingleOrDefault(i => i.Id == itemId)
+            ?? throw new DomainException("Stocktake line not found.");
+        item.Refresh(quantity, unitCost, at, movementCount);
+    }
+
+    public void Complete(Guid completedBy, DateTimeOffset completedAt)
+    {
+        EnsureStatus(StocktakeStatus.PendingApproval);
+        if (ActiveItems.Any(i => !i.IsCounted))
+            throw new DomainException("Every lot must be counted before approval.");
+        Status = StocktakeStatus.Approved;
         CompletedBy = completedBy;
         CompletedAt = completedAt;
     }
 
     public void Cancel()
     {
-        if (Status is not (StocktakeStatus.Draft or StocktakeStatus.InProgress))
+        if (Status is not (StocktakeStatus.Draft or StocktakeStatus.InProgress or StocktakeStatus.PendingApproval or StocktakeStatus.RecountRequired))
         {
             throw new DomainException($"Stocktake '{StocktakeNumber}' is {Status} and cannot be cancelled.");
         }

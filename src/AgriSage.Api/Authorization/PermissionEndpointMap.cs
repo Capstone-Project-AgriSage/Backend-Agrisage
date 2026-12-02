@@ -73,6 +73,8 @@ public static class PermissionEndpointMap
         ["Stocktakes.Count"] = "STOCKTAKES.UPDATE",
         ["Stocktakes.RefreshStale"] = "STOCKTAKES.REFRESH_STALE",
         ["Stocktakes.Complete"] = "STOCKTAKES.COMPLETE",
+        ["Stocktakes.Submit"] = "STOCKTAKES.UPDATE",
+        ["Stocktakes.RequestRecount"] = "STOCKTAKES.COMPLETE",
         ["Stocktakes.Cancel"] = "STOCKTAKES.CANCEL",
         ["Stocktakes.Delete"] = "STOCKTAKES.DELETE",
         ["Staff.Create"] = "STAFF.CREATE",

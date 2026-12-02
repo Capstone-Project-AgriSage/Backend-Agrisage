@@ -94,7 +94,7 @@ public sealed class StocktakeQueries(IAgriSageDbContext context)
             .OrderBy(m => m.MovementNumber).Select(m => new { m.Id, m.MovementNumber, m.MovementType }).ToListAsync(token);
         return new(header.Id, header.StocktakeNumber, EnumText.Format(header.Status), header.Note, header.CreatedBy,
             header.CreatedAt, header.StartedBy, header.StartedAt, header.CompletedBy, header.CompletedAt, totals,
-            movements.Select(m => new StocktakeMovement(m.Id, m.MovementNumber, EnumText.Format(m.MovementType))).ToList(), items);
+            movements.Select(m => new StocktakeMovement(m.Id, m.MovementNumber, EnumText.Format(m.MovementType))).ToList(), items, header.RecountReason);
     }
 
     // A counted line is stale when its Lot has more posted stock movement items with posted_at <= counted_at than the

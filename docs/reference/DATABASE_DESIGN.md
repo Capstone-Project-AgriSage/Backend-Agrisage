@@ -1399,6 +1399,15 @@ Recommended indexes:
 
 Represents one inventory-count session.
 
+Workflow revision (2026-12-01, BR-01–BR-05): Draft → InProgress → PendingApproval → Approved;
+PendingApproval → RecountRequired → InProgress for a fresh count. Only Store Owner/Admin approves or
+requests recount; the owner may create, count and approve the same sheet. Staff cannot approve.
+Counts are locked while pending and permanently locked after approval. Approval alone posts stock movements
+in the same transaction as the terminal status; repeated approval is refused. Completed rows migrate to
+Approved without reposting stock. `completed_by/at` retain the approving actor/time for compatibility.
+`recount_reason varchar(1000) NULL` stores the latest request reason; audit logs retain previous counts,
+counter identities/times, request actor/reason/time and the approval actor/time.
+
 ```text
 stocktakes
 ----------
@@ -1428,7 +1437,9 @@ Statuses:
 ```text
 DRAFT
 IN_PROGRESS
-COMPLETED
+PENDING_APPROVAL
+RECOUNT_REQUIRED
+APPROVED
 CANCELLED
 ```
 
