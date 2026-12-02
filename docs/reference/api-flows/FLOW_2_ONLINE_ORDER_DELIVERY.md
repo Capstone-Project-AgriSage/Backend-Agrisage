@@ -510,6 +510,14 @@ evidenceImageUrl, relatedStockMovementId, reportedBy, reportedAt, resolvedBy, re
   (decision D5); F2.6 never posts that stock itself.
 - A customer refusing goods **before** handover is an incident (`CUSTOMER_REFUSED`), not a sales return.
 
+**Cash refund handed over at delivery (2026-12-02, EXCHANGES.md "exchange at home").** `DeliveryResponse` appends
+`cashRefund: { refundId, refundNumber, amount, status } | null`, set when the delivery's order is the replacement of an
+`AT_HOME` exchange whose difference is refunded `CASH_ON_DELIVERY`. `CompleteAttemptRequest` appends
+`cashHandedOver` (bool | null) and `signatureImageUrl` (string ≤1000 | null, a `delivery-proofs` upload). An attempt
+that delivers goods while that refund is `PENDING` needs `cashHandedOver = true` and a signature (422 otherwise); the
+refund (reference = delivery number, proof = the signature) and, when its refunds are complete, the return complete in
+the attempt's transaction (locks: order → return). Other deliveries ignore both fields.
+
 ---
 
 ## 9. F2.7 — Delivery tracking and delivery report (new) — done
