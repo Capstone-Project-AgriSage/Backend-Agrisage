@@ -100,13 +100,17 @@ public class StocktakeMovementCountMigrationTests
             }
             db.StockMovements.AddRange(Movement("SM-A", s.AddMinutes(-10)), Movement("SM-E", s.AddMinutes(-20), reverse: true),
                 Movement("SM-B", s.AddMinutes(-2)), Movement("SM-C", s.AddMinutes(5)), Movement("SM-D", null));
+            await db.SaveChangesAsync(Token);
+            // Stocktakes too are written as the previous schema had them: the current model has later columns
+            // (recount_reason, StocktakeApprovalWorkflow) that do not exist yet at this migration.
             for (var i = 0; i < stocktakes.Length; i++)
             {
-                var stocktake = new Stocktake(e.StoreId, $"ST-M{i}", actor);
-                db.Stocktakes.Add(stocktake);
-                stocktakes[i] = stocktake.Id;
+                stocktakes[i] = Guid.NewGuid();
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO stocktakes (id, store_id, stocktake_number, status, created_by, created_at, updated_at)
+                    VALUES ({stocktakes[i]}, {e.StoreId}, {$"ST-M{i}"}, 'DRAFT', {actor}, {s}, {s})
+                    """, Token);
             }
-            await db.SaveChangesAsync(Token);
 
             // One line per stocktake (one lot), written as the previous schema had them.
             (DateTimeOffset SnapshotAt, DateTimeOffset? CountedAt)[] lines =
