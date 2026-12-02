@@ -7234,6 +7234,10 @@ Contract: api-flows/EXCHANGES.md. Two additive tables; no changes to original or
 All FKs Restrict. History uses existing audit_logs (entity_type EXCHANGE).
 PaymentMethod and RefundMethod add EXCHANGE_CREDIT, reserved for exchange settlement, excluded from cashflow.
 Quantity exclusion and return provenance reuse sales_returns/sales_return_items and original-order row locks.
+Proposed (2026-12-02, awaiting approval; api-flows/EXCHANGES.md "exchange at home"): append
+`sales_exchanges.method` varchar(20) NOT NULL DEFAULT 'IN_STORE', CHECK (method IN ('IN_STORE','AT_HOME')), migration
+`ExchangeAtHome`. AT_HOME keeps its address and pickups on the exchange's return (sales_returns collection columns,
+sales_return_pickups) and its delivery on the replacement order (orders, deliveries); no other table changes.
 
 ## Automatic debt SMS extension (2026-11-25)
 
