@@ -631,3 +631,62 @@ Acceptance checks: saved address ownership; manual address validation; immutable
 role/store/state guards; farmer can only read own pickup contact; concurrent assignment/cancellation;
 old clients and old returns remain usable; original order delivery assignee never appears as the
 return collector unless explicitly assigned; create/list/detail/cancel still use per-order scope.
+
+### Approved extension: pickup attempts (2026-12-01)
+
+Approved by the user on 2026-12-01, on top of the collection extension above. The Farmer still chooses
+`STORE_DROP_OFF` or `STAFF_PICKUP`. What was missing: the staff member's side, the progress of each trip, the
+appointment, notifications and the rules that tie the trip to receipt. Schema: DATABASE_DESIGN §35.28
+(`sales_return_pickups`, migration `ReturnPickupAttempts`).
+
+**Attempts.** Every `assign-pickup` call is one attempt (`ASSIGNED` → `PICKED_UP` / `FAILED` / `CANCELLED`), kept as
+history. The same staff member again only changes `scheduledAt` and `note`; another one cancels the ASSIGNED attempt
+("Đổi nhân viên đi lấy hàng.") and opens a new one. After `FAILED`, the store assigns again. `collection.assignedTo` /
+`assignedAt` name the staff member of the open attempt and are null after a failure or cancellation.
+
+**Store routes** (additions to `/api/returns`):
+
+| Route | Roles / permission | Body → result |
+|---|---|---|
+| `POST /{id}/assign-pickup` | `Manage`, `RETURNS.APPROVE` | `{ storeMemberId, scheduledAt?, note? }` (note ≤ 1000) → `SalesReturnResponse`. A past `scheduledAt` (5 min tolerance) → 400. |
+| `POST /{id}/cancel-pickup` | `Manage`, `RETURNS.APPROVE` | `{ reason }` → `SalesReturnResponse`; the ASSIGNED attempt becomes CANCELLED. |
+| `POST /{id}/collection-method` | `Operate`, `RETURNS.RECEIVE` | `{ collectionMethod, pickupAddressId?, pickupAddress? }` → `SalesReturnResponse`. While REQUESTED or APPROVED. To `STAFF_PICKUP`: exactly one address, as at create (the Farmer's own saved address or a typed one). To `STORE_DROP_OFF`: no address; the open attempt is cancelled ("Khách tự mang hàng đến cửa hàng.") and the snapshot cleared. |
+| `GET /?pickupStatus=` | as list | filter by the latest attempt's status |
+
+`SalesReturnListItem` gains `collectionMethod` and `pickupStatus` (latest attempt, null when none).
+`ReturnCollectionResponse` gains `pickups`: newest first,
+`{ id, status, assignedTo { storeMemberId, fullName, phoneNumber }, scheduledAt, note, pickedUpAt, proofImageUrl,
+failedAt, failureReason, cancelledAt, cancelReason, createdAt }`. The Farmer's view has `proofImageUrl = null`.
+
+**Staff member routes** `/api/return-pickups` (`Read` roles; DELIVERY_STAFF see only their own attempts, Admin /
+Owner / Sales all of the store's):
+
+| Route | Permission | Result |
+|---|---|---|
+| `GET /?status=&page=&pageSize=` | `RETURN_PICKUPS.READ` | paged `ReturnPickupListItem { id, salesReturnId, returnNumber, orderNumber, status, customerName, contactName, contactPhone, addressLine, ward, district, province, scheduledAt, itemCount, assignedToName, createdAt }`; ASSIGNED first by appointment, then the rest newest first |
+| `GET /{id}` | `RETURN_PICKUPS.READ` | `ReturnPickupDetailResponse`: the list fields + `note, pickedUpAt, proofImageUrl, failedAt, failureReason, returnStatus, latitude, longitude, items[{ productName, sku, packagingName, returnedBaseQuantity, conversionToBase }]` (no prices) |
+| `POST /{id}/picked-up` | `RETURN_PICKUPS.COMPLETE` | `{ proofImageUrl }`: required, an upload from `POST /api/files/delivery-proofs` (another URL → 422) |
+| `POST /{id}/fail` | `RETURN_PICKUPS.COMPLETE` | `{ reason }` (≤ 1000) |
+
+Contact and address come from the return's pickup snapshot.
+
+**Rules.**
+- `receive` of a `STAFF_PICKUP` return needs its open attempt `PICKED_UP` (422 otherwise). A `STORE_DROP_OFF` return
+  is received as before.
+- Cancelling a return calls off an ASSIGNED attempt. It is refused (422) while an attempt is PICKED_UP and the return
+  is not received.
+- The collection method cannot change once the goods are picked up.
+- A pickup moves no stock, debt or money.
+- Mutations lock order → return, one transaction each.
+
+**Notifications** (audit → outbox):
+- `RETURN_PICKUP_ASSIGNED` and `RETURN_PICKUP_CANCELLED` go to that staff member only, from the `assignedToMemberId`
+  of the event.
+- `RETURN_PICKUP_SCHEDULED` goes to the Farmer.
+- `RETURN_PICKUP_COMPLETED` and `RETURN_PICKUP_FAILED` go to the Store Owner, Sales staff and the Farmer.
+- `RETURN_COLLECTION_METHOD_CHANGED` is audit only.
+
+**Permissions.** `RETURN_PICKUPS.READ` and `RETURN_PICKUPS.COMPLETE`, granted by default to Admin, Store Owner, Sales
+Staff and Delivery Staff.
+
+Out of scope: live location of pickup trips, pickup fees, pickups for exchanges.

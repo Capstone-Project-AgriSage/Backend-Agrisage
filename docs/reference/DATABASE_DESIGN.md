@@ -4004,6 +4004,13 @@ The snapshot is immutable after creation; saved address ownership is checked bef
 returns/clients default to drop-off. Assignment is separate from store receipt and does not move stock
 or money. Refer to FLOW_4 §6 collection extension for the API and permission contract.
 
+2026-12-01 pickup attempts extension (§35.28): every time a staff member is sent is one row of
+`sales_return_pickups`; the three `pickup_assigned_*` columns name the staff member of the open
+(ASSIGNED or PICKED_UP) attempt and are cleared when that attempt fails or is cancelled. A `STAFF_PICKUP`
+return is received only after its open attempt is PICKED_UP. Staff may switch the collection method while
+REQUESTED or APPROVED, never once the goods are picked up; switching to `STORE_DROP_OFF` cancels the open
+attempt and clears the snapshot and assignment.
+
 A customer refusing goods during delivery **before successful fulfillment** is handled by `delivery_incidents`, not Sales Return.
 
 ```text
@@ -6738,6 +6745,42 @@ here. Nothing reads it but the Admin page; it changes no challenge, debt or noti
 Permissions (permissions, role_permissions): new code SYSTEM_MESSAGES.READ (module SYSTEM_MESSAGES, "Xem", not delegable),
 granted to ADMIN only.
 ```
+
+## 35.28 Return pickup attempts (table 52; new table sales_return_pickups) — migration ReturnPickupAttempts
+
+Approved by the user on 2026-12-01, on top of the collection extension of table 52 (migration ReturnCollection).
+Each time the store sends a delivery staff member to collect a return's goods is one row; failed and cancelled
+attempts stay as history. A pickup moves no stock, debt or money: RECEIVED (store staff, at the store) is still the
+step that starts inspection.
+
+`sales_return_pickups` (soft-deletable child of `sales_returns`, written only through the SalesReturn aggregate):
+
+| Column | Type | Rule |
+|---|---|---|
+| `id` | uuid PK | |
+| `store_id` | uuid FK stores | Restrict |
+| `sales_return_id` | uuid FK sales_returns | Restrict |
+| `assigned_to_member_id` | uuid FK store_members | Restrict; an ACTIVE `DELIVERY_STAFF` member of the store when assigned |
+| `status` | varchar(20) | `ASSIGNED` → `PICKED_UP` / `FAILED` / `CANCELLED` |
+| `scheduled_at` | timestamptz null | appointment; not in the past when set (5 minutes of tolerance) |
+| `note` | varchar(1000) null | for the staff member |
+| `picked_up_at`, `proof_image_url` varchar(1000) | null | both required for `PICKED_UP`; the photo is a delivery-proof upload and is never deleted from storage |
+| `failed_at`, `failure_reason` varchar(1000) | null | both required for `FAILED` |
+| `cancelled_at`, `cancelled_by` FK users, `cancel_reason` varchar(1000) | null | `cancelled_at` and `cancel_reason` required for `CANCELLED` |
+| `created_by` | uuid FK users | who assigned |
+| `created_at`, `updated_at`, `deleted_at`, `deleted_by` | | interceptors |
+
+Checks: status values; `ck_sales_return_pickups_picked_up`, `_failed`, `_cancelled` as above. Partial unique index
+`ux_sales_return_pickups_open` on `(sales_return_id) WHERE status IN ('ASSIGNED','PICKED_UP') AND deleted_at IS NULL`
+(at most one open attempt per return), plus indexes on `sales_return_id`, `store_id` and
+`(assigned_to_member_id, status)`. Where to collect is the return's pickup snapshot, not repeated per attempt.
+
+Rules: only an APPROVED `STAFF_PICKUP` return gets an attempt; the same staff member again only changes the
+appointment and note; another one cancels the ASSIGNED attempt (reason "Đổi nhân viên đi lấy hàng.") and opens a new
+one. Cancelling the return calls off an ASSIGNED attempt and is refused while an attempt is PICKED_UP and the return
+not yet received. Permissions `RETURN_PICKUPS.READ` and `RETURN_PICKUPS.COMPLETE` (Admin, Store Owner, Sales Staff,
+Delivery Staff by default). The migration grants them, and turns a return already assigned under ReturnCollection
+(APPROVED, STAFF_PICKUP) into one ASSIGNED attempt. Down drops the table and the two permissions with their grants.
 
 ## 35.26 Live delivery location (table 41; new table delivery_location_points) — migration DeliveryLocationTracking
 
