@@ -289,6 +289,41 @@ public class StocktakeAdjustmentDatabaseTests
     }
 
     [RealDbFact]
+    public async Task Another_stocktake_adjusting_a_lot_after_count_requires_recount_before_approval()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        var lotId = env.LotIds[0];
+
+        async Task<Guid> SubmitShortage()
+        {
+            var draft = await env.Create();
+            await env.Start(draft.Id);
+            await env.Count(draft.Id, draft.Items.Select(i => i.InventoryLotId == lotId
+                ? new StocktakeCountRequest(i.Id, 8, ReasonCode: "LOST")
+                : new StocktakeCountRequest(i.Id, i.SystemQuantitySnapshot)).ToArray());
+            await env.Stocktake(s => s.SubmitAsync(draft.Id, Token));
+            env.Clock.Advance();
+            return draft.Id;
+        }
+
+        var first = await SubmitShortage();
+        var second = await SubmitShortage();
+        Assert.Equal("APPROVED", (await env.Complete(first)).Status);
+
+        var pending = await env.Get(second);
+        Assert.Equal(lotId, Assert.Single(pending.Items, i => i.IsStale).InventoryLotId);
+        var conflict = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(second));
+        Assert.Contains(lotId.ToString(), conflict.Errors!.Keys);
+
+        await env.Stocktake(s => s.RequestRecountAsync(second, new("Already adjusted on the first sheet"), Token), manager: true);
+        var recount = await env.Start(second);
+        Assert.Equal(8, Assert.Single(recount.Items, i => i.InventoryLotId == lotId).SystemQuantitySnapshot);
+        await env.Count(second, recount.Items.Select(i => new StocktakeCountRequest(i.Id, i.SystemQuantitySnapshot)).ToArray());
+        Assert.Empty((await env.Complete(second)).Movements);
+    }
+
+    [RealDbFact]
     public async Task Empty_lots_need_entered_cost_and_owner_can_approve_own_counts()
     {
         await using var session = await RealDb.Session.StartAsync();
@@ -304,7 +339,9 @@ public class StocktakeAdjustmentDatabaseTests
         Assert.Contains(env.LotIds[2].ToString(), missingCost.Errors!.Keys);
         await env.Count(draft.Id, new StocktakeCountRequest(empty.Id, 3, 25m, "OTHER"));
         // An owner can approve their own count; staff still cannot approve.
-        await env.Stocktake(s => s.CountAsync(draft.Id, new([new(empty.Id, 3, 25m, "OTHER")]), Token), manager: true);
+        var edited = await env.Stocktake(s => s.CountAsync(draft.Id,
+            new([new(empty.Id, 3, ReasonCode: "OTHER", Note: "Count double-checked")]), Token), manager: true);
+        Assert.Equal(25m, Assert.Single(edited.Items, i => i.Id == empty.Id).UnitCostSnapshot);
         env.Clock.Advance();
         var complete = await env.Complete(draft.Id);
         Assert.Equal(75m, complete.Totals.DifferenceCostValue);

@@ -61,7 +61,9 @@ public sealed class StocktakeQueries(IAgriSageDbContext context)
             .Select(g => new StocktakeTotals(g.Count(), g.Count(i => i.CountedQuantity != null),
                 g.Count(i => i.DifferenceQuantity != null && i.DifferenceQuantity != 0), g.Sum(i => i.DifferenceCostValue ?? 0)))
             .SingleOrDefaultAsync(token) ?? new(0, 0, 0, 0);
-        var stale = (await StaleItemIdsAsync(id, token)).ToHashSet();
+        var stale = header.Status is StocktakeStatus.InProgress or StocktakeStatus.PendingApproval
+            ? (await StaleItemIdsAsync(id, token)).ToHashSet()
+            : [];
         var filtered = allItems;
         if (request.OnlyDifferences)
         {
@@ -97,16 +99,15 @@ public sealed class StocktakeQueries(IAgriSageDbContext context)
             movements.Select(m => new StocktakeMovement(m.Id, m.MovementNumber, EnumText.Format(m.MovementType))).ToList(), items, header.RecountReason);
     }
 
-    // A counted line is stale when its Lot has more posted stock movement items with posted_at <= counted_at than the
-    // snapshot saw (database design §35.24): a movement posted between the snapshot and the count, or one whose posted_at
-    // was taken before the snapshot but committed after it. No time margin, so a line can be refreshed at once.
+    // Compare against the snapshot's movement count. Adjustments from another stocktake also invalidate this count
+    // if they were posted after it, because both sheets may be reconciling the same physical discrepancy.
     // REVERSED movements stay counted: they were posted, and their reversal is one more item.
     public Task<List<Guid>> StaleItemIdsAsync(Guid id, CancellationToken token) =>
         context.StocktakeItems.AsNoTracking().Where(i => i.StocktakeId == id && i.CountedAt != null
             && context.StockMovementItems.Count(mi => mi.InventoryLotId == i.InventoryLotId
                 && context.StockMovements.Any(m => m.Id == mi.StockMovementId
                     && (m.Status == StockMovementStatus.Posted || m.Status == StockMovementStatus.Reversed)
-                    && m.PostedAt <= i.CountedAt)) > i.SnapshotMovementCount)
+                    && m.StocktakeId != id && (m.PostedAt <= i.CountedAt || m.StocktakeId != null))) > i.SnapshotMovementCount)
             .Select(i => i.Id).ToListAsync(token);
 
     // The posted stock movement items per Lot with posted_at <= at, read after locking the Lot balances: the movements a

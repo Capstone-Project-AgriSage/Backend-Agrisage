@@ -5,7 +5,7 @@ namespace AgriSage.Domain.Features.Inventory.Entities;
 // One counted Lot in a Stocktake. Created, counted and refreshed only through Stocktake.
 // snapshot_at = when the system quantity was taken; snapshot_movement_count = the posted stock movement items of its Lot
 // with posted_at <= snapshot_at seen at that moment (database design §35.24). The line is stale when more such items
-// exist with posted_at <= counted_at: the Lot moved between the snapshot and the count.
+// exist through counted_at, or a different Stocktake adjusted the Lot after the count.
 public sealed class StocktakeItem : SoftDeletableChildEntity
 {
     private StocktakeItem()
@@ -66,10 +66,13 @@ public sealed class StocktakeItem : SoftDeletableChildEntity
         decimal? unitCost = null)
     {
         // A zero-stock snapshot has no average cost. Staff may supply its valuation while counting;
-        // an existing stock snapshot's cost remains fixed. A refresh clears this supplied value too.
+        // an existing stock snapshot's cost remains fixed. Omitted cost preserves a prior positive count's value.
         if (SystemQuantitySnapshot == 0)
         {
-            UnitCostSnapshot = unitCost is null ? null : Guard.UnitCost(unitCost.Value);
+            if (countedQuantity == 0)
+                UnitCostSnapshot = null;
+            else if (unitCost is { } cost)
+                UnitCostSnapshot = Guard.UnitCost(cost);
         }
 
         CountedQuantity = Guard.NotNegative(countedQuantity);

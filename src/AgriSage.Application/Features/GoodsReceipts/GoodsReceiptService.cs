@@ -12,6 +12,7 @@ namespace AgriSage.Application.Features.GoodsReceipts;
 // Draft handling of goods receipts. Only DRAFT receipts change; confirmation is GoodsReceiptConfirmer.
 public sealed class GoodsReceiptService(
     IAgriSageDbContext context,
+    IRowLockService locks,
     ICurrentUserService currentUser,
     IDateTimeProvider clock,
     IDatabaseErrorClassifier databaseErrors,
@@ -159,79 +160,60 @@ public sealed class GoodsReceiptService(
         return new PagedResult<GoodsReceiptListItem>(items, request.Page, request.PageSize, total);
     }
 
-    public async Task<GoodsReceiptResponse> UpdateHeaderAsync(Guid id, UpdateGoodsReceiptRequest request, CancellationToken cancellationToken)
-    {
-        var actorId = ActorId();
-        var receipt = await LoadAsync(id, cancellationToken);
-        await EnsureSupplierUsableAsync(receipt.StoreId, request.SupplierId, cancellationToken);
-        EnsureNotFuture(request.ReceivedAt, clock.UtcNow);
-
-        receipt.UpdateHeader(
-            request.SupplierId, Texts.Clean(request.SupplierInvoiceNumber), request.SupplierInvoiceDate,
-            request.ReceivedAt, actorId, Texts.Clean(request.Note));
-        await context.SaveChangesAsync(cancellationToken);
-
-        return await GetAsync(id, cancellationToken);
-    }
-
-    public async Task<GoodsReceiptResponse> AddItemAsync(Guid id, GoodsReceiptItemRequest request, CancellationToken cancellationToken)
-    {
-        var receipt = await LoadAsync(id, cancellationToken);
-
-        await AddItemAsync(receipt, receipt.StoreId, request, BusinessCalendar.Today(clock.UtcNow), cancellationToken);
-        await context.SaveChangesAsync(cancellationToken);
-
-        return await GetAsync(id, cancellationToken);
-    }
-
-    public async Task<GoodsReceiptResponse> UpdateItemAsync(
-        Guid id, Guid itemId, UpdateGoodsReceiptItemRequest request, CancellationToken cancellationToken)
-    {
-        var receipt = await LoadAsync(id, cancellationToken);
-        var item = receipt.Items.FirstOrDefault(i => i.Id == itemId) ?? throw new NotFoundException("Goods receipt item", itemId);
-
-        Check(item.StoreProduct.Product, item.ProductPackaging, request.SupplierLotNumber, request.ManufacturingDate,
-            request.ExpiryDate, BusinessCalendar.Today(clock.UtcNow));
-        receipt.UpdateItem(
-            itemId, request.ReceivedQuantity, request.PurchaseUnitCost, Texts.Clean(request.SupplierLotNumber),
-            request.ManufacturingDate, request.ExpiryDate, Texts.Clean(request.Note));
-        await context.SaveChangesAsync(cancellationToken);
-
-        return await GetAsync(id, cancellationToken);
-    }
-
-    public async Task<GoodsReceiptResponse> RemoveItemAsync(Guid id, Guid itemId, CancellationToken cancellationToken)
-    {
-        var receipt = await LoadAsync(id, cancellationToken);
-        if (receipt.Items.All(i => i.Id != itemId))
+    public Task<GoodsReceiptResponse> UpdateHeaderAsync(Guid id, UpdateGoodsReceiptRequest request, CancellationToken cancellationToken) =>
+        MutateAndGetAsync(id, async receipt =>
         {
-            throw new NotFoundException("Goods receipt item", itemId);
-        }
+            var actorId = ActorId();
+            await EnsureSupplierUsableAsync(receipt.StoreId, request.SupplierId, cancellationToken);
+            EnsureNotFuture(request.ReceivedAt, clock.UtcNow);
+            receipt.UpdateHeader(
+                request.SupplierId, Texts.Clean(request.SupplierInvoiceNumber), request.SupplierInvoiceDate,
+                request.ReceivedAt, actorId, Texts.Clean(request.Note));
+        }, cancellationToken);
 
-        receipt.RemoveItem(itemId, currentUser.UserId, clock.UtcNow);
-        await context.SaveChangesAsync(cancellationToken);
+    public Task<GoodsReceiptResponse> AddItemAsync(Guid id, GoodsReceiptItemRequest request, CancellationToken cancellationToken) =>
+        MutateAndGetAsync(id, receipt => AddItemAsync(receipt, receipt.StoreId, request,
+            BusinessCalendar.Today(clock.UtcNow), cancellationToken), cancellationToken);
 
-        return await GetAsync(id, cancellationToken);
-    }
+    public Task<GoodsReceiptResponse> UpdateItemAsync(
+        Guid id, Guid itemId, UpdateGoodsReceiptItemRequest request, CancellationToken cancellationToken) =>
+        MutateAndGetAsync(id, receipt =>
+        {
+            var item = receipt.Items.FirstOrDefault(i => i.Id == itemId)
+                ?? throw new NotFoundException("Goods receipt item", itemId);
 
-    public async Task<GoodsReceiptResponse> CancelAsync(Guid id, CancelGoodsReceiptRequest request, CancellationToken cancellationToken)
+            Check(item.StoreProduct.Product, item.ProductPackaging, request.SupplierLotNumber, request.ManufacturingDate,
+                request.ExpiryDate, BusinessCalendar.Today(clock.UtcNow));
+            receipt.UpdateItem(
+                itemId, request.ReceivedQuantity, request.PurchaseUnitCost, Texts.Clean(request.SupplierLotNumber),
+                request.ManufacturingDate, request.ExpiryDate, Texts.Clean(request.Note));
+            return Task.CompletedTask;
+        }, cancellationToken);
+
+    public Task<GoodsReceiptResponse> RemoveItemAsync(Guid id, Guid itemId, CancellationToken cancellationToken) =>
+        MutateAndGetAsync(id, receipt =>
+        {
+            if (receipt.Items.All(i => i.Id != itemId))
+            {
+                throw new NotFoundException("Goods receipt item", itemId);
+            }
+
+            receipt.RemoveItem(itemId, currentUser.UserId, clock.UtcNow);
+            return Task.CompletedTask;
+        }, cancellationToken);
+
+    public Task<GoodsReceiptResponse> CancelAsync(Guid id, CancelGoodsReceiptRequest request, CancellationToken cancellationToken) =>
+        MutateAndGetAsync(id, receipt =>
+        {
+            receipt.Cancel(ActorId(), clock.UtcNow, Texts.Clean(request.Reason));
+            return Task.CompletedTask;
+        }, cancellationToken);
+
+    public Task DeleteAsync(Guid id, CancellationToken cancellationToken) => MutateAsync(id, receipt =>
     {
-        var actorId = ActorId();
-        var receipt = await LoadAsync(id, cancellationToken);
-
-        receipt.Cancel(actorId, clock.UtcNow, Texts.Clean(request.Reason));
-        await context.SaveChangesAsync(cancellationToken);
-
-        return await GetAsync(id, cancellationToken);
-    }
-
-    public async Task DeleteAsync(Guid id, CancellationToken cancellationToken)
-    {
-        var receipt = await LoadAsync(id, cancellationToken);
-
         context.GoodsReceipts.Remove(receipt);
-        await context.SaveChangesAsync(cancellationToken);
-    }
+        return Task.CompletedTask;
+    }, cancellationToken);
 
     public async Task<GoodsReceiptResponse> ConfirmAsync(Guid id, CancellationToken cancellationToken)
     {
@@ -240,15 +222,26 @@ public sealed class GoodsReceiptService(
         return await GetAsync(id, cancellationToken);
     }
 
-    private async Task<GoodsReceipt> LoadAsync(Guid id, CancellationToken cancellationToken)
+    private async Task<GoodsReceiptResponse> MutateAndGetAsync(Guid id, Func<GoodsReceipt, Task> change, CancellationToken cancellationToken)
+    {
+        await MutateAsync(id, change, cancellationToken);
+        return await GetAsync(id, cancellationToken);
+    }
+
+    private async Task MutateAsync(Guid id, Func<GoodsReceipt, Task> change, CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
-
-        return await context.GoodsReceipts
+        await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        // Draft writes and confirmation must serialize before reading the receipt status or its lines.
+        await locks.LockGoodsReceiptAsync(id, cancellationToken);
+        var receipt = await context.GoodsReceipts
             .Include(r => r.Items).ThenInclude(i => i.StoreProduct).ThenInclude(sp => sp.Product)
             .Include(r => r.Items).ThenInclude(i => i.ProductPackaging)
             .FirstOrDefaultAsync(r => r.Id == id && r.StoreId == storeId, cancellationToken)
             ?? throw new NotFoundException("Goods receipt", id);
+        await change(receipt);
+        await context.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     private async Task AddItemAsync(

@@ -472,6 +472,7 @@ Chủ cửa hàng/Admin có quyền `PRICING.UPDATE` xem giá vốn và sửa gi
 | Sửa thông tin | `PUT /api/price-lists/{id}` |
 | Nhập/sửa giá hàng loạt (≤ 500 dòng/lần) | `PUT /api/price-lists/{id}/items` `{ "items": [ { storeProductId, productPackagingId, sellingPrice, confirmBelowCost? } ] }` → `{ created, updated }` |
 | Thêm quy cách chưa có trong bảng | `GET /api/price-lists/{id}/item-options?storeProductId=` |
+| Lọc sản phẩm để thêm theo danh mục | `GET /api/store-products?isActive=true&categoryId=` (bao gồm danh mục con) |
 | Xem giá | `GET /api/price-lists/{id}/items?search=`; kèm `averageCost` và `defaultSellingPrice` nếu có dữ liệu và quyền phù hợp |
 | Xoá một dòng giá | `DELETE /api/price-lists/{id}/items/{itemId}` |
 | Kích hoạt / ngưng | `POST /api/price-lists/{id}/activate`, `…/deactivate` |

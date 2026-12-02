@@ -117,6 +117,29 @@ public class CatalogDatabaseTests
                 $"SKU-{tag ?? Tag()}", $"Product {tag}", categoryId,
                 packagings.Length > 0 ? packagings : [Bottle(env), Box(env)], brandId), Token);
 
+    [RealDbFact]
+    public async Task Store_product_category_filter_includes_descendants_and_preserves_search_and_paging()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var env = await PrepareAsync(session);
+        var tag = Tag();
+        var root = await NewCategoryAsync(env, $"{tag}A");
+        var child = await NewCategoryAsync(env, $"{tag}B", root.Id);
+        var outside = await NewCategoryAsync(env, $"{tag}C");
+        var rootProduct = await NewProductAsync(env, root.Id, $"{tag}A");
+        var childProduct = await NewProductAsync(env, child.Id, $"{tag}B");
+        var otherProduct = await NewProductAsync(env, outside.Id, $"{tag}C");
+        await env.StoreProducts.CreateAsync(new(rootProduct.Id), Token);
+        var childStoreProduct = await env.StoreProducts.CreateAsync(new(childProduct.Id), Token);
+        await env.StoreProducts.CreateAsync(new(otherProduct.Id), Token);
+        await env.StoreProducts.SetSellableAsync(childStoreProduct.Id, false, Token);
+
+        var result = await env.StoreProducts.ListAsync(new()
+            { CategoryId = root.Id, IsActive = true, Search = tag, PageSize = 1, Page = 2 }, Token);
+        Assert.Equal(2, result.TotalCount);
+        Assert.Equal(childStoreProduct.Id, Assert.Single(result.Items).Id);
+    }
+
     // ----- Categories -----
 
     [RealDbFact]

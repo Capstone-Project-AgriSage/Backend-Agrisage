@@ -6667,7 +6667,8 @@ read in the same transaction as the snapshot. Creating a stocktake and refresh-s
 the Lot balances (FOR SHARE), take snapshot_at, read this count, then read the balance.
 
 A counted line is STALE when
-  count(items of its Lot, movement POSTED or REVERSED, posted_at <= counted_at)
+  count(items of its Lot from POSTED or REVERSED movements, excluding the sheet's own movements,
+        where posted_at <= counted_at or the movement belongs to a different Stocktake)
     > snapshot_movement_count.
 
 This catches a movement posted between the snapshot and the count, a movement whose
@@ -6676,7 +6677,8 @@ posted_at was taken before the snapshot but which committed after it (the case t
 items). A movement already in the snapshot never makes the line stale, whenever it was
 posted. A REVERSED movement stays counted: its reversal is one more item. A movement that
 commits between the count read and the balance read only causes one extra recount. A
-movement posted after the count still does not make the line stale (§35.19).
+movement posted after the count still does not make the line stale (§35.19), except when a different Stocktake
+posts an adjustment to the Lot. That adjustment invalidates the earlier count to prevent posting the same difference twice.
 
 Back-fill of existing lines: the items of the Lot with posted_at <= snapshot_at - 5 minutes
 (soft-deleted items excluded). With it, the new rule gives each existing line exactly the

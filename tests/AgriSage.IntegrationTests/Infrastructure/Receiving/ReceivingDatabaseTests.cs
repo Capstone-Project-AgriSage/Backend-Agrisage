@@ -19,9 +19,12 @@ using AgriSage.Domain.Features.Stores.Enums;
 using AgriSage.Infrastructure.Persistence;
 using AgriSage.Infrastructure.Services;
 using AgriSage.Infrastructure.Spreadsheets;
+using AgriSage.IntegrationTests.Infrastructure.Debt;
 using AgriSage.IntegrationTests.Infrastructure.Persistence;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace AgriSage.IntegrationTests.Infrastructure.Receiving;
 
@@ -74,13 +77,67 @@ public class ReceivingDatabaseTests
             Locks = new RowLockService(Context);
             Suppliers = new SupplierService(Context, errors);
             var confirmer = new GoodsReceiptConfirmer(Context, Locks, user, clock, errors, new AuditTrail(Context, user, clock));
-            Receipts = new GoodsReceiptService(Context, user, clock, errors, confirmer);
+            Receipts = new GoodsReceiptService(Context, Locks, user, clock, errors, confirmer);
             Import = new GoodsReceiptImportService(Context, Locks, clock, new ClosedXmlReceiptSpreadsheet(), Receipts);
             Inventory = new InventoryService(Context, clock, Locks);
             Products = new ProductService(Context, errors);
             StoreProducts = new StoreProductService(Context, errors);
             Categories = new CategoryService(Context, errors);
         }
+    }
+
+    [CreditDbFact]
+    public async Task Draft_edit_waits_for_confirmation_and_rechecks_the_receipt_status()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        await using var db = await CreditTestDatabase.StartAsync(token);
+        using var setup = db.Scope();
+        var supplier = await setup.ServiceProvider.GetRequiredService<ISupplierService>()
+            .CreateAsync(new("Concurrent receipt supplier", Code: "RACE"), token);
+        var draft = await setup.ServiceProvider.GetRequiredService<IGoodsReceiptService>().CreateAsync(new(supplier.Id,
+            Items: [new(db.StoreProductId, db.PackagingId, 10, 100, "RACE-LOT", ExpiryDate: new DateOnly(2028, 3, 10))]), token);
+
+        using var confirm = db.Scope();
+        using var edit = db.Scope();
+        var editContext = edit.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        await editContext.Database.OpenConnectionAsync(token);
+        var editConnection = (NpgsqlConnection)editContext.Database.GetDbConnection();
+        await using var observer = new NpgsqlConnection(db.ConnectionString);
+        await observer.OpenAsync(token);
+        await using var blocked = new NpgsqlCommand("SELECT cardinality(pg_blocking_pids(@pid)) > 0", observer);
+        blocked.Parameters.AddWithValue("pid", editConnection.ProcessID);
+
+        var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Confirmation has acquired the lock once its receipt query starts returning data.
+        db.CommandHook.When = sql => sql.Contains("FROM goods_receipts AS", StringComparison.OrdinalIgnoreCase);
+        db.CommandHook.Then = async () =>
+        {
+            loaded.SetResult();
+            await proceed.Task.WaitAsync(token);
+        };
+        var confirmation = confirm.ServiceProvider.GetRequiredService<IGoodsReceiptService>().ConfirmAsync(draft.Id, token);
+
+        Task<GoodsReceiptResponse> editAttempt;
+        try
+        {
+            await loaded.Task.WaitAsync(token);
+            editAttempt = edit.ServiceProvider.GetRequiredService<IGoodsReceiptService>().UpdateHeaderAsync(draft.Id,
+                new(supplier.Id, draft.ReceivedAt.AddDays(-1)), token);
+            while (!editAttempt.IsCompleted && (bool)(await blocked.ExecuteScalarAsync(token))! == false)
+                await Task.Delay(20, token);
+        }
+        finally
+        {
+            proceed.TrySetResult();
+        }
+
+        Assert.Equal("CONFIRMED", (await confirmation).Status);
+        await Assert.ThrowsAsync<DomainException>(() => editAttempt);
+        var confirmed = await setup.ServiceProvider.GetRequiredService<IGoodsReceiptService>().GetAsync(draft.Id, token);
+        Assert.Equal(draft.ReceivedAt, confirmed.ReceivedAt);
     }
 
     private sealed record Stocked(ProductResponse Product, Guid StoreProductId, Guid BoxId);

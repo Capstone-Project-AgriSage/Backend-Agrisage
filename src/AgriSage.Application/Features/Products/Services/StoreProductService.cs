@@ -78,6 +78,14 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var query = context.StoreProducts.AsNoTracking().Where(sp => sp.StoreId == storeId);
 
+        if (request.CategoryId is { } categoryId)
+        {
+            var categories = await context.Categories.AsNoTracking()
+                .Select(c => new { c.Id, c.ParentId }).ToListAsync(cancellationToken);
+            var categoryIds = CatalogRules.SubtreeIds(categoryId, categories.Select(c => (c.Id, c.ParentId))).ToArray();
+            query = query.Where(sp => categoryIds.Contains(sp.Product.CategoryId));
+        }
+
         if (request.IsActive is not null)
         {
             query = query.Where(sp => sp.IsActive == request.IsActive);

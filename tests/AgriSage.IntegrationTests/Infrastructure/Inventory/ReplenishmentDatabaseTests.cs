@@ -171,5 +171,21 @@ public class ReplenishmentDatabaseTests
         var movement = await inventoryReports.GetMovementAsync(new() { FromDate = today.AddDays(-40), ToDate = today, Search = "PLAN-A" }, Token);
         Assert.Single(movement.Rows);
         Assert.Equal(20, movement.Rows[0].ClosingQuantity);
+
+        var reversedSale = await db.StockMovements.SingleAsync(m => m.MovementNumber == "PLAN-SALE-10", Token);
+        var reversalAt = BusinessCalendar.StartOfDay(today.AddDays(-5));
+        var reversal = new StockMovement(store.Id, "PLAN-REVERSAL", StockMovementType.Reversal, reversalAt,
+            user.Id, reversalOfMovementId: reversedSale.Id);
+        reversal.AddItem(lot.Id, lot.ReceiveStock(50, 10));
+        reversal.Post(user.Id, reversalAt);
+        reversedSale.MarkReversed();
+        db.StockMovements.Add(reversal);
+        await db.SaveChangesAsync(Token);
+
+        velocity = await reports.VelocityAsync(new() { Search = "PLAN-A" }, Token);
+        Assert.Equal(100, Assert.Single(velocity.Items).SoldBaseQuantity);
+        var seasonalSales = await planningData.SalesBetweenAsync(store.Id, [product.Id],
+            BusinessCalendar.StartOfDay(today.AddDays(-40)), BusinessCalendar.StartOfDay(today), Token);
+        Assert.Equal(100, Assert.Single(seasonalSales).NetQuantity);
     }
 }

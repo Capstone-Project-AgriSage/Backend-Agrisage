@@ -261,15 +261,16 @@ Rules:
 - `countedQuantity` ≥ 0, base units. `difference = counted − snapshot`,
   `differenceCostValue = difference × unitCostSnapshot` (design §35.8).
 - A line with a positive difference and no unit cost snapshot needs `unitCost` in the count (422 at
-  completion otherwise).
+  completion otherwise). On a later positive count for the same empty snapshot, omitting `unitCost` keeps the saved cost.
 - `reasonCode`: `DAMAGED | EXPIRED | LOST | STOCKTAKE_DIFFERENCE | MANUAL_CORRECTION | OTHER`; required when
   the difference ≠ 0.
 - **Stale line (decision C-D6, exact rule since 2026-11-16, design §35.24):** the line's lot has more stock
   movement items (movement POSTED or REVERSED) with `posted_at` <= `counted_at` than `snapshot_movement_count`,
   the count seen with the snapshot. So the lot moved between the snapshot and the count; this also catches
   movements that cancel each other out and a movement that committed just after the snapshot. A movement in the
-  snapshot or after the count does not make the line stale, so counting right after a receipt or sale needs no
-  wait (the old 5-minute margin is gone). `GET` marks such lines `isStale: true`. `refresh-stale` re-snapshots
+  snapshot or an ordinary movement after the count does not make the line stale. An adjustment posted by a different
+  stocktake after the count makes the line stale too, so two sheets cannot post the same physical discrepancy.
+  Counting right after a receipt or sale needs no wait. `GET` marks stale lines `isStale: true`. `refresh-stale` re-snapshots
   only those lines (lock the balance `FOR SHARE`, take `snapshot_at`, read the movement count, then on hand and
   average cost) through `Stocktake.RefreshItem` and clears their count, so staff recount just those lots — never
   the whole stocktake — and may do it at once.

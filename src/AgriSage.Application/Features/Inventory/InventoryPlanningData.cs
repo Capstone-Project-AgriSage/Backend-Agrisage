@@ -54,7 +54,7 @@ public sealed class InventoryPlanningData(IAgriSageDbContext context, IDateTimeP
             .Select(l => new Lot(l.Id, l.StoreProductId, l.LotNumber, l.ExpiryDate, EnumText.Format(l.Status),
                 l.Balance.QuantityOnHand, l.Balance.QuantityReserved, l.Balance.TotalCostValue)).ToListAsync(token);
         var ledger = from m in context.StockMovements.AsNoTracking()
-                     where m.StoreId == store && m.Status == StockMovementStatus.Posted
+                     where m.StoreId == store && (m.Status == StockMovementStatus.Posted || m.Status == StockMovementStatus.Reversed)
                      join i in context.StockMovementItems on m.Id equals i.StockMovementId
                      join l in context.InventoryLots on i.InventoryLotId equals l.Id
                      where ids.Contains(l.StoreProductId)
@@ -86,7 +86,7 @@ public sealed class InventoryPlanningData(IAgriSageDbContext context, IDateTimeP
         var ids = productIds.Distinct().ToArray();
         if (ids.Length == 0) return [];
         var ledger = from m in context.StockMovements.AsNoTracking()
-                     where m.StoreId == store && m.Status == StockMovementStatus.Posted
+                     where m.StoreId == store && (m.Status == StockMovementStatus.Posted || m.Status == StockMovementStatus.Reversed)
                      join i in context.StockMovementItems on m.Id equals i.StockMovementId
                      join l in context.InventoryLots on i.InventoryLotId equals l.Id
                      where ids.Contains(l.StoreProductId)

@@ -70,6 +70,8 @@ public sealed record UpdateStoreProductRequest(string? StoreSku, long? MinStockL
 
 public sealed record StoreProductListRequest : PaginationRequest
 {
+    public Guid? CategoryId { get; init; }
+
     public bool? IsActive { get; init; }
 
     public bool? IsSellable { get; init; }
