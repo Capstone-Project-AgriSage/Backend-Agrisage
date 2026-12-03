@@ -46,7 +46,10 @@ public sealed record ReturnableOrderItem(Guid OrderItemId, string Sku, string Pr
     long FulfilledBaseQuantity, long AlreadyReturnedBaseQuantity, long ReturnableBaseQuantity,
     decimal UnitPrice, long ConversionToBase, IReadOnlyList<ReturnableSource> Sources, DateOnly? ReturnDeadline = null);
 public sealed record ReturnableResponse(Guid OrderId, string OrderNumber, string FulfillmentType, IReadOnlyList<ReturnableOrderItem> Items,
-    string? ExchangeBlockedReason = null, int ReturnWindowDays = ReturnPolicy.WindowDays, string? ReturnBlockedReason = null);
+    string? ExchangeBlockedReason = null, int ReturnWindowDays = ReturnPolicy.WindowDays, string? ReturnBlockedReason = null,
+    Guid? ReplacementOrderId = null, string? ReplacementOrderNumber = null);
+// Locks from earlier returns and exchanges (AfterSalesLock): when the reason for this request kind is set, every
+// returnableBaseQuantity is 0; ReplacementOrder* point to the order a completed exchange carries on.
 public sealed record SalesReturnListItem(Guid Id, string ReturnNumber, Guid OrderId, string OrderNumber,
     Guid? FarmerProfileId, string CustomerName, string Status, decimal TotalReturnAmount, decimal TotalRefundAmount, DateTimeOffset RequestedAt,
     string CollectionMethod = "STORE_DROP_OFF", string? PickupStatus = null);

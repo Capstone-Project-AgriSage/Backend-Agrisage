@@ -47,17 +47,9 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         var farmer = await AccessAsync(mine, "READ", token);
         var order = await returnQueries.OrderAsync(orderId, await ActiveStore.GetIdAsync(db, token), farmer, false, token);
         RequireCompleted(order);
-        var result = await returnQueries.ReturnableAsync(orderId, farmer, token);
-        result = result with { ExchangeBlockedReason = BlockedReason(await HasCompletedExchangeAsync(orderId, token), result.ReturnBlockedReason) };
+        var result = await returnQueries.ReturnableAsync(orderId, farmer, token, forExchange: true);
         return mine ? FarmerReturnView.Redact(result) : result;
     }
-    public const string AlreadyExchangedReason = "Đơn hàng này đã đổi hàng thành công. Không thể tiếp tục đổi từ đơn gốc.";
-
-    // Why an order offers nothing to exchange: an exchange already completed on it, else the store's 30-day window
-    // (ReturnableResponse.ReturnBlockedReason); null when it can be exchanged.
-    public static string? BlockedReason(bool hasCompletedExchange, string? returnBlockedReason) =>
-        hasCompletedExchange ? AlreadyExchangedReason : returnBlockedReason;
-
     public async Task<ExchangeResponse> CreateAsync(CreateExchangeRequest request, bool mine, CancellationToken token)
     {
         var farmer = await AccessAsync(mine, "CREATE", token); var store = await ActiveStore.GetIdAsync(db, token);
@@ -72,8 +64,9 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             await tx.CommitAsync(token); return await DetailAsync(existing.Id, farmer, token);
         }
         var order = await returnQueries.OrderAsync(request.OrderId, store, farmer, false, token); RequireCompleted(order);
-        if (await HasCompletedExchangeAsync(order.Id, token))
-            throw new BusinessRuleException(AlreadyExchangedReason);
+        // An order with a return or another exchange is no longer exchanged (AfterSalesLock).
+        if (AfterSalesLock.ExchangeReason(await AfterSalesLock.LoadAsync(db, order.Id, token), false) is { } blocked)
+            throw new BusinessRuleException(blocked);
         var atHome = ParseMethod(request.Method) == ExchangeMethod.AtHome;
         if (atHome) RequireRegistered(order);
         // AT_HOME: the exchange's return is collected by a staff member at the given address (FLOW_4 pickup attempts).
@@ -409,8 +402,6 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
     {
         if (e.Method != ExchangeMethod.AtHome) throw new BusinessRuleException("Only an exchange at home has a pickup by the store.");
     }
-    private Task<bool> HasCompletedExchangeAsync(Guid orderId, CancellationToken token) =>
-        db.SalesExchanges.AsNoTracking().AnyAsync(e => e.OrderId == orderId && e.Status == ExchangeStatus.Completed, token);
     private static void RequireCompleted(Order o)
     { if (o.Status != OrderStatus.Completed) throw new BusinessRuleException("Only a completed order is eligible for exchange."); }
 }
