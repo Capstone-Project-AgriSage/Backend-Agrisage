@@ -711,4 +711,5 @@ Contact and address come from the return's pickup snapshot.
 **Permissions.** `RETURN_PICKUPS.READ` and `RETURN_PICKUPS.COMPLETE`, granted by default to Admin, Store Owner, Sales
 Staff and Delivery Staff.
 
-Out of scope: live location of pickup trips, pickup fees, pickups for exchanges.
+Out of scope: live location of pickup trips, pickup fees, pickups for exchanges (added separately on 2026-12-02:
+EXCHANGES.md, "exchange at home").
