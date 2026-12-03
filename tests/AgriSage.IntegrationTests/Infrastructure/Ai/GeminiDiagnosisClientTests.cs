@@ -179,12 +179,43 @@ public sealed class GeminiDiagnosisClientTests
         };
         foreach (var answer in answers)
         {
-            var client = new GeminiDiagnosisClient(Http(new Handler((_, _) => Task.FromResult(answer()))), db, protector, logs);
+            var client = new GeminiDiagnosisClient(Http(new Handler((_, _) => Task.FromResult(answer()))), db, protector, logs)
+            { RetryDelays = [TimeSpan.Zero, TimeSpan.Zero] };
             await Assert.ThrowsAsync<AiServiceUnavailableException>(() => client.PredictAsync(Request(), Token));
         }
 
         Assert.DoesNotContain(logs.Messages, m => m.Contains("TESTGEMINISECRET", StringComparison.Ordinal) || m.Contains("API key not valid", StringComparison.Ordinal));
         Assert.Contains(logs.Messages, m => m.Contains("API_KEY_INVALID", StringComparison.Ordinal));
+    }
+
+    // Google answers 503 UNAVAILABLE while the model is overloaded (seen on AWS, 2026-12-03): the call is tried again.
+    [CreditDbFact]
+    public async Task An_overloaded_model_is_tried_again_and_a_wrong_request_is_not()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        var protector = Protector();
+        await SaveSettingAsync(e, protector, isEnabled: true);
+        using var s = e.Scope();
+        var db = s.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        HttpResponseMessage Busy() => Json("""{"error":{"code":503,"status":"UNAVAILABLE"}}""", HttpStatusCode.ServiceUnavailable);
+        GeminiDiagnosisClient Client(Handler h) => new(Http(h), db, protector, NullLogger<GeminiDiagnosisClient>.Instance)
+        { RetryDelays = [TimeSpan.Zero, TimeSpan.Zero] };
+
+        var calls = 0;
+        var recovers = new Handler((_, _) => Task.FromResult(++calls < 3 ? Busy() : Json(Reply(GoodAnswer))));
+        Assert.Equal("DURIAN_PHYTOPHTHORA", (await Client(recovers).PredictAsync(Request(), Token)).PredictedClassLabel);
+        Assert.Equal(3, recovers.Requests.Count);
+
+        var stays = new Handler((_, _) => Task.FromResult(Busy()));
+        await Assert.ThrowsAsync<AiServiceUnavailableException>(() => Client(stays).PredictAsync(Request(), Token));
+        Assert.Equal(3, stays.Requests.Count);
+
+        var wrong = new Handler((_, _) => Task.FromResult(Json("""{"error":{"code":400,"status":"INVALID_ARGUMENT"}}""", HttpStatusCode.BadRequest)));
+        await Assert.ThrowsAsync<AiServiceUnavailableException>(() => Client(wrong).PredictAsync(Request(), Token));
+        Assert.Single(wrong.Requests);
+
+        Assert.True(GeminiDiagnosisClient.IsTransient(HttpStatusCode.TooManyRequests));
+        Assert.False(GeminiDiagnosisClient.IsTransient(HttpStatusCode.Forbidden));
     }
 
     [CreditDbFact]
