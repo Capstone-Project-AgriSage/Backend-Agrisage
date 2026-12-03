@@ -1,7 +1,9 @@
 # Exchanges (2026-11-25 user-requested extension)
 
 Exchange owns one existing SalesReturn and replacement snapshots. The original order and invoice remain immutable.
-Only COMPLETED orders are eligible. There is no additional time window in the current return policy.
+Only COMPLETED orders are eligible. The store return policy (FLOW_4 §6, 2026-12-03) applies to the exchange's return
+lines: within 30 days of receipt and in whole selling units; `exchangeBlockedReason` carries the closed window when
+nothing can be exchanged any more.
 Return quantities include all active returns and exchanges, serialized on the original order.
 
 Staff routes (`ApiRoles.Operate`, dynamic EXCHANGES permissions):
