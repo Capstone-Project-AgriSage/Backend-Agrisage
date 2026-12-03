@@ -27,12 +27,20 @@ public sealed class StocktakesController(IStocktakeService service) : Controller
     public async Task<ActionResult<StocktakeResponse>> Get(Guid id, [FromQuery] StocktakeDetailRequest request, CancellationToken token) =>
         await service.GetAsync(id, request, token);
 
+    [HttpGet("{id:guid}/history"), Authorize(Roles = ApiRoles.Manage)]
+    public Task<PagedResult<StocktakeHistoryEntry>> History(Guid id, [FromQuery] PaginationRequest request,
+        [FromServices] StocktakeQueries queries, CancellationToken token) => queries.HistoryAsync(id, request, token);
+
     [HttpPost("{id:guid}/start")]
     public async Task<ActionResult<StocktakeResponse>> Start(Guid id, CancellationToken token) => await service.StartAsync(id, token);
 
     [HttpPut("{id:guid}/counts")]
     public async Task<ActionResult<StocktakeResponse>> Count(Guid id, StocktakeCountsRequest request, CancellationToken token) =>
         await service.CountAsync(id, request, token);
+
+    [HttpPost("{id:guid}/items")]
+    public async Task<ActionResult<StocktakeResponse>> AddLot(Guid id, AddStocktakeLotRequest request, CancellationToken token) =>
+        await service.AddLotAsync(id, request, token);
 
     [HttpPost("{id:guid}/refresh-stale")]
     public async Task<ActionResult<StocktakeResponse>> RefreshStale(Guid id, CancellationToken token) => await service.RefreshStaleAsync(id, token);

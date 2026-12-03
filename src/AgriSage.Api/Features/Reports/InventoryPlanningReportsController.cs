@@ -9,8 +9,6 @@ namespace AgriSage.Api.Features.Reports;
 public sealed class InventoryPlanningReportsController(IInventoryPlanningReportService service,
     IInventoryReportService reports, IInventoryReportSpreadsheet spreadsheet) : ControllerBase
 {
-    [HttpGet("api/reports/inventory-turnover")]
-    public Task<InventoryVelocityPage> Velocity([FromQuery] InventoryPlanningReportRequest request, CancellationToken token) => service.VelocityAsync(request, token);
     [HttpGet("api/inventory/expiry-risk")]
     public Task<ExpiryRiskPage> ExpiryRisk([FromQuery] InventoryPlanningReportRequest request, CancellationToken token) => service.ExpiryRiskAsync(request, token);
     [HttpGet("api/reports/inventory-movement/export")]

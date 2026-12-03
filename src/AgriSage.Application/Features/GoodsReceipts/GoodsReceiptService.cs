@@ -2,6 +2,8 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
+using AgriSage.Application.Features.GoodsReceipts.Import;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Features.GoodsReceipts.Entities;
 using AgriSage.Domain.Features.GoodsReceipts.Enums;
 using AgriSage.Domain.Features.Inventory.Enums;
@@ -9,19 +11,34 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.GoodsReceipts;
 
-// Draft handling of goods receipts. Only DRAFT receipts change; confirmation is GoodsReceiptConfirmer.
+// Receipt preparation and review. Inventory posting is owned by GoodsReceiptConfirmer.
 public sealed class GoodsReceiptService(
     IAgriSageDbContext context,
     IRowLockService locks,
     ICurrentUserService currentUser,
     IDateTimeProvider clock,
     IDatabaseErrorClassifier databaseErrors,
-    GoodsReceiptConfirmer confirmer) : IGoodsReceiptService
+    GoodsReceiptConfirmer confirmer,
+    AuditTrail? audit = null) : IGoodsReceiptService
 {
     private static readonly TimeSpan ClockTolerance = TimeSpan.FromMinutes(5);
 
-    public Task<GoodsReceiptResponse> CreateAsync(CreateGoodsReceiptRequest request, CancellationToken cancellationToken) =>
-        CreateAsync(request, GoodsReceiptSourceType.Manual, null, cancellationToken);
+    public async Task<GoodsReceiptResponse> CreateAsync(CreateGoodsReceiptRequest request, CancellationToken cancellationToken)
+    {
+        var actorId = ActorId();
+        var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
+        await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        await locks.LockStoreAsync(storeId, cancellationToken);
+        InventoryWriteReplay<CreateGoodsReceiptRequest>? replay = request.OperationKey is { } key
+            ? new(context, storeId, actorId, "GOODS_RECEIPT", key, request) : null;
+        if (replay is not null && await replay.FindAsync(cancellationToken) is { } previous)
+            return await GetAsync(previous.ResultId, cancellationToken);
+        var receiptId = AgriSage.Domain.Common.TimeOrderedId.New();
+        replay?.Record(receiptId, clock.UtcNow);
+        var response = await CreateAsync(request, GoodsReceiptSourceType.Manual, null, cancellationToken, receiptId);
+        await transaction.CommitAsync(cancellationToken);
+        return response;
+    }
 
     // Also used by the Excel import (EXCEL_TEMPLATE + the uploaded file name). Store products and packagings of the
     // lines are loaded in two queries, so a 500-line file does not cost 1,000 round trips.
@@ -39,6 +56,10 @@ public sealed class GoodsReceiptService(
         var now = clock.UtcNow;
         var receivedAt = request.ReceivedAt ?? now;
         EnsureNotFuture(receivedAt, now);
+        await EnsureInvoiceAvailableAsync(storeId, request.SupplierId, request.SupplierInvoiceNumber,
+            request.SupplierDeliveryReference, null, cancellationToken);
+        if (request.PurchasePlanId is { } purchasePlanId)
+            await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, purchasePlanId, cancellationToken);
         var today = BusinessCalendar.Today(now);
 
         var number = await DocumentNumbers.NextReceiptNumberAsync(context, storeId, today, cancellationToken);
@@ -48,7 +69,9 @@ public sealed class GoodsReceiptService(
             supplierInvoiceNumber: Texts.Clean(request.SupplierInvoiceNumber),
             supplierInvoiceDate: request.SupplierInvoiceDate,
             note: Texts.Clean(request.Note),
-            receiptId: receiptId);
+            receiptId: receiptId,
+            supplierDeliveryReference: Texts.Clean(request.SupplierDeliveryReference),
+            purchasePlanId: request.PurchasePlanId);
 
         var items = request.Items ?? [];
         var storeProductIds = items.Select(i => i.StoreProductId).Distinct().ToList();
@@ -95,18 +118,31 @@ public sealed class GoodsReceiptService(
         var movementId = await context.StockMovements.AsNoTracking()
             .Where(m => m.GoodsReceiptId == id && m.MovementType == StockMovementType.StockIn)
             .Select(m => (Guid?)m.Id).FirstOrDefaultAsync(cancellationToken);
+        var correctionMovements = context.StockMovements.AsNoTracking().Where(m => m.GoodsReceiptId == id &&
+            m.Status == StockMovementStatus.Posted && (m.ReasonCode == "SUPPLIER_RETURN" || m.ReasonCode == "SUPPLIER_RETURN_REFUND" ||
+                m.ReasonCode == "SUPPLIER_RETURN_REPLACEMENT" || m.ReasonCode == "RECEIPT_REVERSAL"));
+        var corrections = await correctionMovements.OrderByDescending(m => m.PostedAt)
+            .Select(m => new ReceiptCorrectionView(m.Id, m.MovementNumber, m.ReasonCode!, m.PostedAt)).ToListAsync(cancellationToken);
+        var returned = await (from m in correctionMovements
+                              where m.ReasonCode == "SUPPLIER_RETURN" || m.ReasonCode == "SUPPLIER_RETURN_REFUND" || m.ReasonCode == "SUPPLIER_RETURN_REPLACEMENT"
+                              join item in context.StockMovementItems on m.Id equals item.StockMovementId
+                              where item.GoodsReceiptItemId != null
+                              group item by item.GoodsReceiptItemId!.Value into g
+                              select new { Id = g.Key, Quantity = g.Sum(i => -i.QuantityDeltaBase) })
+            .ToDictionaryAsync(r => r.Id, r => r.Quantity, cancellationToken);
 
         var items = receipt.Items.OrderBy(i => i.Id).Select(i => new GoodsReceiptItemResponse(
             i.Id, i.StoreProductId, i.StoreProduct.Product.Sku, i.StoreProduct.Product.Name, i.ProductPackagingId,
             i.ProductPackaging.Unit.Name, i.ProductPackaging.PackagingName, i.ReceivedQuantity, i.ConversionToBaseSnapshot,
             i.BaseQuantity, i.PurchaseUnitCost, i.BaseUnitCost, i.LineTotalAmount, i.SupplierLotNumber, i.ManufacturingDate,
-            i.ExpiryDate, i.InventoryLotId, i.Note)).ToList();
+            i.ExpiryDate, i.InventoryLotId, i.Note, returned.GetValueOrDefault(i.Id))).ToList();
 
         return new GoodsReceiptResponse(
             receipt.Id, receipt.ReceiptNumber, receipt.SupplierId, receipt.Supplier.Name, receipt.SupplierInvoiceNumber,
             receipt.SupplierInvoiceDate, receipt.ReceivedAt, receipt.ReceivedBy, EnumText.Format(receipt.SourceType),
             EnumText.Format(receipt.Status), receipt.SubtotalAmount, receipt.TotalAmount, receipt.Note, receipt.ConfirmedAt,
-            receipt.ConfirmedBy, receipt.CancelledAt, receipt.CancelledBy, receipt.CancelReason, movementId, items);
+            receipt.ConfirmedBy, receipt.CancelledAt, receipt.CancelledBy, receipt.CancelReason, movementId, items,
+            receipt.SupplierDeliveryReference, receipt.PurchasePlanId, corrections, receipt.RejectionReason);
     }
 
     public async Task<PagedResult<GoodsReceiptListItem>> ListAsync(GoodsReceiptListRequest request, CancellationToken cancellationToken)
@@ -165,11 +201,15 @@ public sealed class GoodsReceiptService(
         {
             var actorId = ActorId();
             await EnsureSupplierUsableAsync(receipt.StoreId, request.SupplierId, cancellationToken);
+            if (receipt.PurchasePlanId.HasValue && receipt.SupplierId != request.SupplierId)
+                throw new BusinessRuleException("The supplier of a purchase plan receipt cannot be changed.");
             EnsureNotFuture(request.ReceivedAt, clock.UtcNow);
+            await EnsureInvoiceAvailableAsync(receipt.StoreId, request.SupplierId, request.SupplierInvoiceNumber,
+                request.SupplierDeliveryReference, receipt.Id, cancellationToken);
             receipt.UpdateHeader(
                 request.SupplierId, Texts.Clean(request.SupplierInvoiceNumber), request.SupplierInvoiceDate,
-                request.ReceivedAt, actorId, Texts.Clean(request.Note));
-        }, cancellationToken);
+                request.ReceivedAt, actorId, Texts.Clean(request.Note), Texts.Clean(request.SupplierDeliveryReference));
+        }, cancellationToken, lockStore: true);
 
     public Task<GoodsReceiptResponse> AddItemAsync(Guid id, GoodsReceiptItemRequest request, CancellationToken cancellationToken) =>
         MutateAndGetAsync(id, receipt => AddItemAsync(receipt, receipt.StoreId, request,
@@ -182,8 +222,9 @@ public sealed class GoodsReceiptService(
             var item = receipt.Items.FirstOrDefault(i => i.Id == itemId)
                 ?? throw new NotFoundException("Goods receipt item", itemId);
 
-            Check(item.StoreProduct.Product, item.ProductPackaging, request.SupplierLotNumber, request.ManufacturingDate,
-                request.ExpiryDate, BusinessCalendar.Today(clock.UtcNow));
+            var line = new GoodsReceiptItemRequest(item.StoreProductId, item.ProductPackagingId, request.ReceivedQuantity,
+                request.PurchaseUnitCost, request.SupplierLotNumber, request.ManufacturingDate, request.ExpiryDate, request.Note);
+            Check(receipt, item.StoreProduct, item.ProductPackaging, line, BusinessCalendar.Today(clock.UtcNow), itemId);
             receipt.UpdateItem(
                 itemId, request.ReceivedQuantity, request.PurchaseUnitCost, Texts.Clean(request.SupplierLotNumber),
                 request.ManufacturingDate, request.ExpiryDate, Texts.Clean(request.Note));
@@ -222,16 +263,47 @@ public sealed class GoodsReceiptService(
         return await GetAsync(id, cancellationToken);
     }
 
-    private async Task<GoodsReceiptResponse> MutateAndGetAsync(Guid id, Func<GoodsReceipt, Task> change, CancellationToken cancellationToken)
+    public Task<GoodsReceiptResponse> SubmitAsync(Guid id, CancellationToken cancellationToken) =>
+        MutateAndGetAsync(id, async receipt =>
+        {
+            var previousStatus = EnumText.Format(receipt.Status);
+            receipt.SubmitForApproval();
+            if (receipt.PurchasePlanId is { } planId)
+            {
+                var plan = await PurchasePlanService.ForReceivingAsync(context, receipt.StoreId, receipt.SupplierId, planId, cancellationToken);
+                plan.ValidateReceipt(receipt.Items.GroupBy(item => item.StoreProductId)
+                    .ToDictionary(group => group.Key, group => group.Sum(item => item.BaseQuantity)));
+            }
+            audit?.Record("GOODS_RECEIPT_SUBMITTED", "GOODS_RECEIPT", id, receipt.StoreId,
+                new { status = previousStatus }, new { status = "PENDING_APPROVAL" });
+        }, cancellationToken, lockStore: true);
+
+    public Task<GoodsReceiptResponse> RejectAsync(Guid id, RejectGoodsReceiptRequest request, CancellationToken cancellationToken)
     {
-        await MutateAsync(id, change, cancellationToken);
+        if (currentUser.Role != "STORE_OWNER")
+            throw new ForbiddenException("Only the store owner may reject a goods receipt.");
+
+        return MutateAndGetAsync(id, receipt =>
+        {
+            receipt.Reject(request.Reason.Trim());
+            audit?.Record("GOODS_RECEIPT_REJECTED", "GOODS_RECEIPT", id, receipt.StoreId,
+                new { status = "PENDING_APPROVAL" }, new { status = "REJECTED" }, receipt.RejectionReason);
+            return Task.CompletedTask;
+        }, cancellationToken);
+    }
+
+    private async Task<GoodsReceiptResponse> MutateAndGetAsync(Guid id, Func<GoodsReceipt, Task> change, CancellationToken cancellationToken, bool lockStore = false)
+    {
+        await MutateAsync(id, change, cancellationToken, lockStore);
         return await GetAsync(id, cancellationToken);
     }
 
-    private async Task MutateAsync(Guid id, Func<GoodsReceipt, Task> change, CancellationToken cancellationToken)
+    private async Task MutateAsync(Guid id, Func<GoodsReceipt, Task> change, CancellationToken cancellationToken, bool lockStore = false)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        if (lockStore)
+            await locks.LockStoreAsync(storeId, cancellationToken);
         // Draft writes and confirmation must serialize before reading the receipt status or its lines.
         await locks.LockGoodsReceiptAsync(id, cancellationToken);
         var receipt = await context.GoodsReceipts
@@ -264,22 +336,49 @@ public sealed class GoodsReceiptService(
         GoodsReceiptItemRequest request,
         DateOnly today)
     {
-        Check(storeProduct.Product, packaging, request.SupplierLotNumber, request.ManufacturingDate, request.ExpiryDate, today);
+        Check(receipt, storeProduct, packaging, request, today);
         receipt.AddItem(
             storeProduct, packaging, request.ReceivedQuantity, request.PurchaseUnitCost, Texts.Clean(request.SupplierLotNumber),
             request.ManufacturingDate, request.ExpiryDate, Texts.Clean(request.Note));
     }
 
     private static void Check(
-        AgriSage.Domain.Features.Products.Entities.Product product,
+        GoodsReceipt receipt,
+        AgriSage.Domain.Features.Products.Entities.StoreProduct product,
         AgriSage.Domain.Features.Products.Entities.ProductPackaging packaging,
-        string? lotNumber, DateOnly? manufacturingDate, DateOnly? expiryDate, DateOnly today)
+        GoodsReceiptItemRequest item, DateOnly today, Guid? exceptItem = null)
     {
-        var violation = ReceiptItemRules.GetViolation(product, packaging, lotNumber, manufacturingDate, expiryDate, today);
+        if (!product.IsActive)
+            throw new BusinessRuleException("The store product is inactive.");
+        var violation = ReceiptItemRules.Check(product.Product, packaging, item.SupplierLotNumber, item.ManufacturingDate,
+            item.ExpiryDate, today, BusinessCalendar.Today(receipt.ReceivedAt));
         if (violation is not null)
         {
-            throw new BusinessRuleException(violation);
+            throw new BusinessRuleException(violation.Message);
         }
+        if (item.ReceivedQuantity <= 0 || item.ReceivedQuantity > long.MaxValue / packaging.ConversionToBase)
+            throw new BusinessRuleException("The quantity exceeds the allowed limit for this packaging.");
+        var previousAmount = receipt.Items.FirstOrDefault(existing => existing.Id == exceptItem)?.LineTotalAmount ?? 0m;
+        var availableAmount = ReceiptImportChecks.MaxAmount - (receipt.SubtotalAmount - previousAmount);
+        if (item.PurchaseUnitCost < 0 || item.PurchaseUnitCost > availableAmount / item.ReceivedQuantity)
+            throw new BusinessRuleException("The line or receipt total exceeds the allowed limit.");
+        var duplicate = ReceiptImportChecks.DuplicateKey(item);
+        if (receipt.Items.Any(existing => existing.Id != exceptItem && ReceiptImportChecks.DuplicateKey(
+            new GoodsReceiptItemRequest(existing.StoreProductId, existing.ProductPackagingId, existing.ReceivedQuantity,
+                existing.PurchaseUnitCost, existing.SupplierLotNumber, existing.ManufacturingDate, existing.ExpiryDate)) == duplicate))
+            throw new BusinessRuleException("Duplicate receipt line.");
+    }
+
+    private async Task EnsureInvoiceAvailableAsync(Guid storeId, Guid supplierId, string? invoice,
+        string? deliveryReference, Guid? exceptId, CancellationToken token)
+    {
+        if (deliveryReference?.Trim().Length > 100)
+            throw new BusinessRuleException("The supplier delivery reference must be at most 100 characters.");
+        if (!string.IsNullOrWhiteSpace(deliveryReference) && string.IsNullOrWhiteSpace(invoice))
+            throw new BusinessRuleException("A supplier invoice is required when a delivery reference is supplied.");
+        if (await ReceiptImportChecks.FindInvoiceAsync(context, storeId, supplierId, invoice, deliveryReference, exceptId, token)
+            is { } duplicate)
+            throw new ConflictException($"Supplier invoice and delivery reference are already used by receipt {duplicate}.");
     }
 
     internal async Task EnsureSupplierUsableAsync(Guid storeId, Guid supplierId, CancellationToken cancellationToken)

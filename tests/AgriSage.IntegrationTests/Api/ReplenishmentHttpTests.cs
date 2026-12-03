@@ -29,16 +29,31 @@ public class ReplenishmentHttpTests : IClassFixture<StaffHttpTests.StaffApiFacto
     [InlineData("/api/inventory/replenishment/seasonal")]
     [InlineData("/api/inventory/seasonal-rules")]
     [InlineData("/api/inventory/expiry-risk")]
-    [InlineData("/api/reports/inventory-turnover")]
     [InlineData("/api/reports/inventory-movement/export")]
-    public async Task New_reads_are_private_and_sales_need_a_delegated_permission(string route)
+    public async Task Planning_reads_are_private_and_sales_can_read_replenishment_by_default(string route)
     {
         foreach (var role in new string?[] { null, "FARMER", "DELIVERY_STAFF", "SALES_STAFF" }) {
             using var client = Client(factory, role);
-            Assert.Equal(role is null ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden,
+            var expected = role switch
+            {
+                null => HttpStatusCode.Unauthorized,
+                "SALES_STAFF" when route.StartsWith("/api/inventory/replenishment/", StringComparison.Ordinal) => HttpStatusCode.OK,
+                _ => HttpStatusCode.Forbidden
+            };
+            Assert.Equal(expected,
                 (await client.GetAsync(route, Token)).StatusCode);
         }
     }
+    [Theory]
+    [InlineData("/api/reports/inventory-turnover")]
+    [InlineData("/api/reports/inventory-health")]
+    public async Task Removed_inventory_reports_are_unavailable(string route)
+    {
+        using var client = Client(factory, "STORE_OWNER");
+        using var response = await client.GetAsync(route, Token);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
     [Theory]
     [InlineData("historyDays=13")]
     [InlineData("horizonDays=91")]
@@ -94,20 +109,22 @@ public class ReplenishmentHttpTests : IClassFixture<StaffHttpTests.StaffApiFacto
     }
 
     [Fact]
-    public async Task Delegated_planning_read_admits_sales_but_never_delivery_staff()
+    public async Task Revoked_planning_read_blocks_sales_and_a_grant_never_admits_delivery_staff()
     {
         await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureServices(s => {
             s.RemoveAll<IReplenishmentService>(); s.AddSingleton<IReplenishmentService>(new PlanningStub());
-            s.RemoveAll<IPermissionEvaluator>(); s.AddSingleton<IPermissionEvaluator>(new GrantedPlanning());
+            s.RemoveAll<IPermissionEvaluator>();
+            s.AddScoped<IPermissionEvaluator>(services => new PlanningGrant(services.GetRequiredService<ICurrentUserService>()));
         }));
         using var sales = Client(app, "SALES_STAFF");
         using var delivery = Client(app, "DELIVERY_STAFF");
-        Assert.Equal(HttpStatusCode.OK, (await sales.GetAsync("/api/inventory/replenishment/suggestions", Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await sales.GetAsync("/api/inventory/replenishment/suggestions", Token)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await delivery.GetAsync("/api/inventory/replenishment/suggestions", Token)).StatusCode);
     }
-    private sealed class GrantedPlanning : IPermissionEvaluator
+    private sealed class PlanningGrant(ICurrentUserService currentUser) : IPermissionEvaluator
     {
-        public Task<bool> HasAsync(string code, CancellationToken token) => Task.FromResult(code == "REPLENISHMENT.READ");
-        public Task<CurrentPermissionsResponse> CurrentAsync(CancellationToken token) => Task.FromResult(new CurrentPermissionsResponse("SALES_STAFF", null, 0, null, ["REPLENISHMENT.READ"]));
+        public Task<bool> HasAsync(string code, CancellationToken token) => Task.FromResult(currentUser.Role == "DELIVERY_STAFF" && code == "REPLENISHMENT.READ");
+        public Task<CurrentPermissionsResponse> CurrentAsync(CancellationToken token) => Task.FromResult(
+            new CurrentPermissionsResponse(currentUser.Role ?? string.Empty, null, 0, null, []));
     }
 }

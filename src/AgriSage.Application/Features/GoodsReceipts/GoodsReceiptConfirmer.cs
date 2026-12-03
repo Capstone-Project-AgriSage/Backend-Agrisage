@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.GoodsReceipts.Import;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Features.GoodsReceipts.Enums;
 using AgriSage.Domain.Features.Inventory.Entities;
 using AgriSage.Domain.Features.Inventory.Enums;
@@ -28,11 +29,15 @@ public sealed class GoodsReceiptConfirmer(
     public async Task ConfirmAsync(Guid receiptId, CancellationToken cancellationToken)
     {
         var actorId = currentUser.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
+        if (currentUser.Role != "STORE_OWNER")
+            throw new ForbiddenException("Only the store owner may approve a goods receipt.");
+
         var now = clock.UtcNow;
         var today = BusinessCalendar.Today(now);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        await locks.LockStoreAsync(storeId, cancellationToken);
         await locks.LockGoodsReceiptAsync(receiptId, cancellationToken);
 
         var receipt = await context.GoodsReceipts
@@ -42,10 +47,10 @@ public sealed class GoodsReceiptConfirmer(
             .FirstOrDefaultAsync(r => r.Id == receiptId && r.StoreId == storeId, cancellationToken)
             ?? throw new NotFoundException("Goods receipt", receiptId);
 
-        if (receipt.Status != GoodsReceiptStatus.Draft)
+        if (receipt.Status != GoodsReceiptStatus.PendingApproval)
         {
             throw new BusinessRuleException(
-                $"Goods receipt '{receipt.ReceiptNumber}' is {EnumText.Format(receipt.Status)}; only DRAFT receipts can be confirmed.");
+                $"Goods receipt '{receipt.ReceiptNumber}' is {EnumText.Format(receipt.Status)}; only receipts pending approval can be confirmed.");
         }
 
         if (!receipt.Supplier.IsActive)
@@ -59,11 +64,11 @@ public sealed class GoodsReceiptConfirmer(
             throw new BusinessRuleException($"Goods receipt '{receipt.ReceiptNumber}' has no items to confirm.");
         }
 
-        var isExcel = receipt.SourceType == GoodsReceiptSourceType.ExcelTemplate;
-        DateOnly? receivedOn = isExcel ? BusinessCalendar.Today(receipt.ReceivedAt) : null;
+        var receivedOn = BusinessCalendar.Today(receipt.ReceivedAt);
         var importLines = new HashSet<GoodsReceiptItemRequest>();
-        if (isExcel && await ReceiptImportChecks.FindInvoiceAsync(
-                context, storeId, receipt.SupplierId, receipt.SupplierInvoiceNumber, receipt.Id, cancellationToken) is { } duplicate)
+        if (await ReceiptImportChecks.FindInvoiceAsync(
+                context, storeId, receipt.SupplierId, receipt.SupplierInvoiceNumber, receipt.SupplierDeliveryReference,
+                receipt.Id, cancellationToken) is { } duplicate)
         {
             throw new ConflictException($"Supplier invoice is already used by receipt {duplicate}.");
         }
@@ -79,28 +84,32 @@ public sealed class GoodsReceiptConfirmer(
                 throw new BusinessRuleException($"Line {index + 1}: {violation.Message}");
             }
 
-            if (isExcel)
-            {
-                if (!item.StoreProduct.IsActive)
-                {
-                    throw new BusinessRuleException($"Line {index + 1}: The store product is inactive.");
-                }
+            if (!item.StoreProduct.IsActive)
+                throw new BusinessRuleException($"Line {index + 1}: The store product is inactive.");
 
-                var key = ReceiptImportChecks.DuplicateKey(new GoodsReceiptItemRequest(
-                    item.StoreProductId, item.ProductPackagingId, item.ReceivedQuantity, item.PurchaseUnitCost,
-                    item.SupplierLotNumber, item.ManufacturingDate, item.ExpiryDate));
-                if (!importLines.Add(key))
-                {
-                    throw new BusinessRuleException($"Line {index + 1}: Duplicate receipt line.");
-                }
-            }
+            var key = ReceiptImportChecks.DuplicateKey(new GoodsReceiptItemRequest(
+                item.StoreProductId, item.ProductPackagingId, item.ReceivedQuantity, item.PurchaseUnitCost,
+                item.SupplierLotNumber, item.ManufacturingDate, item.ExpiryDate));
+            if (!importLines.Add(key))
+                throw new BusinessRuleException($"Line {index + 1}: Duplicate receipt line.");
+        }
+
+        if (receipt.PurchasePlanId is { } planId)
+        {
+            var plan = await PurchasePlanService.ForReceivingAsync(
+                context, storeId, receipt.SupplierId, planId, cancellationToken, tracking: true);
+            var amounts = items.GroupBy(item => item.StoreProductId)
+                .ToDictionary(group => group.Key, group => group.Sum(item => item.BaseQuantity));
+            plan.Receive(amounts, now);
+            audit?.Record("PURCHASE_PLAN_RECEIVED", "PURCHASE_PLAN", plan.Id, storeId,
+                newValues: new { receiptId, plan.Status, amounts });
         }
 
         var lots = await ResolveLotsAsync(items, cancellationToken);
 
         var movement = new StockMovement(
             storeId,
-            await DocumentNumbers.NextMovementNumberAsync(context, storeId, today, cancellationToken),
+            await DocumentNumbers.NextMovementNumberAsync(context, today, cancellationToken),
             StockMovementType.StockIn,
             receipt.ReceivedAt,
             actorId,
@@ -112,7 +121,7 @@ public sealed class GoodsReceiptConfirmer(
             var lot = lots[KeyOf(item)];
             var change = lot.ReceiveStock(item.BaseQuantity, item.BaseUnitCost);
 
-            movement.AddItem(lot.Id, change, item.Note);
+            movement.AddItem(lot.Id, change, item.Note, item.Id);
             lotIdsByItem[item.Id] = lot.Id;
         }
 
@@ -120,7 +129,7 @@ public sealed class GoodsReceiptConfirmer(
         movement.Post(actorId, now);
         context.StockMovements.Add(movement);
         audit?.Record("GOODS_RECEIPT_CONFIRMED", "GOODS_RECEIPT", receipt.Id, storeId,
-            new { receipt.ReceiptNumber, status = "DRAFT" },
+            new { receipt.ReceiptNumber, status = "PENDING_APPROVAL" },
             new { receipt.ReceiptNumber, status = "CONFIRMED", receipt.TotalAmount, movementId = movement.Id,
                 items = items.Select(i => new { i.Id, i.StoreProductId, i.BaseQuantity, i.BaseUnitCost,
                     inventoryLotId = lotIdsByItem[i.Id] }).ToArray() }, receipt.Note);
@@ -152,6 +161,9 @@ public sealed class GoodsReceiptConfirmer(
         {
             var key = group.Key;
             var first = group.First();
+            var manufactureDates = group.Select(item => item.ManufacturingDate).OfType<DateOnly>().Distinct().ToArray();
+            if (key.LotNumber is not null && manufactureDates.Length > 1)
+                throw new BusinessRuleException("Receipt lines for the same lot must use the same manufacturing date.");
 
             var lot = key.LotNumber is null
                 ? await context.InventoryLots.Include(l => l.Balance)
@@ -163,6 +175,9 @@ public sealed class GoodsReceiptConfirmer(
                              && l.ExpiryDate == key.ExpiryDate,
                         cancellationToken);
 
+            if (key.LotNumber is not null && lot?.ManufacturingDate is { } storedDate &&
+                manufactureDates.Length == 1 && manufactureDates[0] != storedDate)
+                throw new BusinessRuleException("The manufacturing date differs from the existing lot.");
             if (lot is null)
             {
                 lot = new InventoryLot(

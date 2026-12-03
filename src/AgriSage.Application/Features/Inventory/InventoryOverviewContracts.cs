@@ -19,16 +19,21 @@ public sealed record InventoryAlertsRequest : PaginationRequest
     public int WithinDays { get; init; } = 30;
 }
 
+public sealed record StockDisplayPackaging(string UnitCode, long ConversionToBase);
+
 public sealed record StockSummaryItem(
     Guid StoreProductId, string Sku, string ProductName, string BaseUnit,
     long OnHandBaseQuantity, long ReservedBaseQuantity, long AvailableBaseQuantity,
     long SellableAvailableBaseQuantity, decimal StockValue, long? MinStockLevelBase,
-    bool IsLowStock, DateOnly? NearestExpiryDate, int LotCount);
+    bool IsLowStock, DateOnly? NearestExpiryDate, int LotCount, long? MaxStockLevelBase = null,
+    StockDisplayPackaging? DisplayPackaging = null, string? ImageUrl = null, string? Description = null,
+    string? ReplenishmentMethod = null);
 
 public sealed record InventoryAlertItem(
     string Type, Guid StoreProductId, string Sku, string ProductName,
     Guid? InventoryLotId, string? LotNumber, DateOnly? ExpiryDate, int? DaysToExpiry,
-    string? LotStatus, long OnHandBaseQuantity, long ReservedBaseQuantity, long? MinStockLevelBase);
+    string? LotStatus, long OnHandBaseQuantity, long ReservedBaseQuantity, long? MinStockLevelBase,
+    long? MaxStockLevelBase = null);
 
 public sealed record ExpiredLotItem(Guid Id, string? LotNumber, DateOnly? ExpiryDate);
 

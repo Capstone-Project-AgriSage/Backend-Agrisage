@@ -7,7 +7,9 @@ public sealed record ReceiptImportRequest(
     DateTimeOffset? ReceivedAt = null,
     string? SupplierInvoiceNumber = null,
     DateOnly? SupplierInvoiceDate = null,
-    string? Note = null);
+    string? Note = null,
+    string? SupplierDeliveryReference = null,
+    Guid? PurchasePlanId = null);
 
 // The uploaded workbook. Content is read once; the service never stores the file (only its name).
 public sealed record ReceiptImportFile(Stream Content, string FileName, long Length);
@@ -50,7 +52,7 @@ public interface IGoodsReceiptImportService
         ReceiptImportRequest request, ReceiptImportFile? file, CancellationToken cancellationToken);
 
     // Creates one DRAFT receipt (source EXCEL_TEMPLATE) when every row is valid; otherwise 422 with the row errors and
-    // nothing is saved. The draft is then edited and confirmed with the normal endpoints.
+    // nothing is saved. Staff can edit and submit the draft for the Store Owner's decision.
     Task<GoodsReceiptResponse> ImportAsync(
         ReceiptImportRequest request, ReceiptImportFile? file, CancellationToken cancellationToken);
 }

@@ -22,6 +22,9 @@ internal sealed class StocktakeConfiguration : EntityConfiguration<Stocktake>
         builder.HasUserReference(stocktake => stocktake.StartedBy);
         builder.HasUserReference(stocktake => stocktake.CompletedBy);
         builder.HasUserReference(stocktake => stocktake.CreatedBy);
+        builder.HasUserReference(stocktake => stocktake.AssignedTo);
+        builder.HasReference<Stocktake, AgriSage.Domain.Features.Products.Entities.Category>(stocktake => stocktake.CategoryId);
+        builder.Property(stocktake => stocktake.Reason).HasMaxLength(100);
         builder.HasMany(stocktake => stocktake.Items).WithOne().HasForeignKey(item => item.StocktakeId);
 
         builder.HasIndex(stocktake => new { stocktake.StoreId, stocktake.StocktakeNumber }).IsUnique();

@@ -6,11 +6,26 @@ using FluentValidation;
 
 namespace AgriSage.Application.Features.Stocktakes;
 
+public sealed class AddStocktakeLotRequestValidator : AbstractValidator<AddStocktakeLotRequest>
+{
+    public AddStocktakeLotRequestValidator()
+    {
+        RuleFor(r => r).Must(r => (r.InventoryLotId != Guid.Empty ? 1 : 0) +
+            (r.DiscoveredLot is not null ? 1 : 0) + (r.IncludeMissing ? 1 : 0) == 1)
+            .WithMessage("Choose one way to add stocktake lots.");
+    }
+}
+
 public sealed class CreateStocktakeRequestValidator : AbstractValidator<CreateStocktakeRequest>
 {
     public CreateStocktakeRequestValidator()
     {
         RuleFor(r => r.Note).MaximumLength(1000);
+        RuleFor(r => r.Reason).MaximumLength(100);
+        RuleFor(r => r.CategoryId).NotEmpty().When(r => r.CategoryId.HasValue);
+        RuleFor(r => r.AssignedTo).NotEmpty().When(r => r.AssignedTo.HasValue);
+        RuleFor(r => r.StoreProductIds).Must(ids => ids is null || ids.Count > 0);
+        RuleFor(r => r.CategoryId).Null().When(r => r.StoreProductIds is not null);
         RuleForEach(r => r.StoreProductIds).NotEmpty();
         RuleFor(r => r.StoreProductIds).Must(ids => ids is null || ids.Distinct().Count() == ids.Count)
             .WithMessage("Store product ids must be distinct.");

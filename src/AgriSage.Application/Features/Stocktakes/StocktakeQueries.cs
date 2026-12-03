@@ -9,6 +9,19 @@ namespace AgriSage.Application.Features.Stocktakes;
 
 public sealed class StocktakeQueries(IAgriSageDbContext context)
 {
+    public async Task<PagedResult<StocktakeHistoryEntry>> HistoryAsync(Guid id, PaginationRequest request, CancellationToken token)
+    {
+        var store = await ActiveStore.GetIdAsync(context, token);
+        if (!await context.Stocktakes.AnyAsync(s => s.StoreId == store && s.Id == id, token))
+            throw new NotFoundException("Stocktake", id);
+        var log = context.AuditLogs.AsNoTracking().Where(a => a.StoreId == store && a.EntityType == "STOCKTAKE" && a.EntityId == id);
+        var count = await log.LongCountAsync(token);
+        var rows = await log.OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.Id).Skip(request.Skip).Take(request.PageSize)
+            .Select(a => new StocktakeHistoryEntry(a.Id, a.Action, a.OccurredAt,
+                context.Users.IgnoreQueryFilters().Where(u => u.Id == a.ActorUserId).Select(u => u.FullName).FirstOrDefault(),
+                a.Reason, a.OldValues, a.NewValues)).ToListAsync(token);
+        return new(rows, request.Page, request.PageSize, count);
+    }
     public async Task<PagedResult<StocktakeListItem>> ListAsync(StocktakeListRequest request, CancellationToken token)
     {
         var storeId = await ActiveStore.GetIdAsync(context, token);
@@ -45,7 +58,8 @@ public sealed class StocktakeQueries(IAgriSageDbContext context)
                 s.CompletedAt,
                 Lines = s.Items.Count,
                 Counted = s.Items.Count(i => i.CountedQuantity != null),
-                Differences = s.Items.Count(i => i.DifferenceQuantity != null && i.DifferenceQuantity != 0)
+                Differences = s.BlindCounting && s.Items.Any(i => i.CountedQuantity == null)
+                    ? 0 : s.Items.Count(i => i.DifferenceQuantity != null && i.DifferenceQuantity != 0)
             }).ToListAsync(token);
         return new(rows.Select(s => new StocktakeListItem(s.Id, s.StocktakeNumber, EnumText.Format(s.Status),
             s.Lines, s.Counted, s.Differences, s.CreatedBy, s.CreatedAt, s.CompletedAt)).ToList(), request.Page, request.PageSize, total);
@@ -61,13 +75,17 @@ public sealed class StocktakeQueries(IAgriSageDbContext context)
             .Select(g => new StocktakeTotals(g.Count(), g.Count(i => i.CountedQuantity != null),
                 g.Count(i => i.DifferenceQuantity != null && i.DifferenceQuantity != 0), g.Sum(i => i.DifferenceCostValue ?? 0)))
             .SingleOrDefaultAsync(token) ?? new(0, 0, 0, 0);
+        var hidden = header.BlindCounting && (header.Status is StocktakeStatus.Draft or StocktakeStatus.RecountRequired ||
+            (header.Status is StocktakeStatus.InProgress or StocktakeStatus.Cancelled) && totals.Counted < totals.Lines);
+        if (hidden)
+            totals = totals with { WithDifference = 0, DifferenceCostValue = 0 };
         var stale = header.Status is StocktakeStatus.InProgress or StocktakeStatus.PendingApproval
             ? (await StaleItemIdsAsync(id, token)).ToHashSet()
             : [];
         var filtered = allItems;
         if (request.OnlyDifferences)
         {
-            filtered = filtered.Where(i => i.DifferenceQuantity != null && i.DifferenceQuantity != 0);
+            filtered = filtered.Where(i => !hidden && i.DifferenceQuantity != null && i.DifferenceQuantity != 0);
         }
         if (request.OnlyUncounted)
         {
@@ -86,17 +104,24 @@ public sealed class StocktakeQueries(IAgriSageDbContext context)
                               Sku = lot.StoreProduct.StoreSku ?? lot.StoreProduct.Product.Sku,
                               ProductName = lot.StoreProduct.Product.Name,
                               lot.LotNumber,
-                              lot.ExpiryDate
+                              lot.ExpiryDate,
+                              BaseUnit = lot.StoreProduct.Product.Packagings.Where(p => p.IsBaseUnit && p.DeletedAt == null)
+                                  .Select(p => p.Unit.Name).FirstOrDefault()
                           }).ToListAsync(token);
         var items = rows.Select(r => new StocktakeItemResponse(r.Item.Id, r.Item.InventoryLotId, r.Sku, r.ProductName,
-            r.LotNumber, r.ExpiryDate, r.Item.SystemQuantitySnapshot, r.Item.SnapshotAt, r.Item.CountedQuantity,
-            r.Item.DifferenceQuantity, r.Item.UnitCostSnapshot, r.Item.DifferenceCostValue, r.Item.ReasonCode,
-            r.Item.Note, r.Item.CountedBy, r.Item.CountedAt, stale.Contains(r.Item.Id))).ToList();
+            r.LotNumber, r.ExpiryDate, hidden ? 0 : r.Item.SystemQuantitySnapshot, r.Item.SnapshotAt, r.Item.CountedQuantity,
+            hidden ? null : r.Item.DifferenceQuantity, hidden ? null : r.Item.UnitCostSnapshot,
+            hidden ? null : r.Item.DifferenceCostValue, hidden ? null : r.Item.ReasonCode,
+            r.Item.Note, r.Item.CountedBy, r.Item.CountedAt, stale.Contains(r.Item.Id), r.BaseUnit)).ToList();
         var movements = await context.StockMovements.AsNoTracking().Where(m => m.StocktakeId == id)
             .OrderBy(m => m.MovementNumber).Select(m => new { m.Id, m.MovementNumber, m.MovementType }).ToListAsync(token);
+        var assignedName = header.AssignedTo is { } assigned
+            ? await context.Users.IgnoreQueryFilters().Where(u => u.Id == assigned).Select(u => u.FullName).SingleOrDefaultAsync(token)
+            : null;
         return new(header.Id, header.StocktakeNumber, EnumText.Format(header.Status), header.Note, header.CreatedBy,
             header.CreatedAt, header.StartedBy, header.StartedAt, header.CompletedBy, header.CompletedAt, totals,
-            movements.Select(m => new StocktakeMovement(m.Id, m.MovementNumber, EnumText.Format(m.MovementType))).ToList(), items, header.RecountReason);
+            movements.Select(m => new StocktakeMovement(m.Id, m.MovementNumber, EnumText.Format(m.MovementType))).ToList(),
+            items, header.RecountReason, header.Reason, header.AssignedTo, assignedName, hidden, header.BlindCounting);
     }
 
     // Compare against the snapshot's movement count. Adjustments from another stocktake also invalidate this count

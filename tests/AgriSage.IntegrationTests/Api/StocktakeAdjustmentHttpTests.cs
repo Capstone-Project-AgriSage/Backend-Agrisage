@@ -135,6 +135,8 @@ public class StocktakeAdjustmentHttpTests(StaffHttpTests.StaffApiFactory factory
 
     private sealed class StocktakeStub : IStocktakeService
     {
+        public Task<StocktakeResponse> AddLotAsync(Guid id, AddStocktakeLotRequest request, CancellationToken token) =>
+            throw new NotSupportedException();
         public StocktakeCountsRequest? LastCounts { get; private set; }
         private static Task<StocktakeResponse> Response() => Task.FromResult(new StocktakeResponse(Id, "ST-test", "DRAFT",
             null, Id, DateTimeOffset.UtcNow, null, null, null, null, new(0, 0, 0, 0), [], []));

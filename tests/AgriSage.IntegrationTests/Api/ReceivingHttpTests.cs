@@ -47,7 +47,7 @@ public class ReceivingHttpTests : IClassFixture<StaffHttpTests.StaffApiFactory>
         { "POST", $"/api/goods-receipts/{Id}/items" },
         { "PUT", $"/api/goods-receipts/{Id}/items/{Id}" },
         { "DELETE", $"/api/goods-receipts/{Id}/items/{Id}" },
-        { "POST", $"/api/goods-receipts/{Id}/confirm" },
+        { "POST", $"/api/goods-receipts/{Id}/submit" },
         { "POST", $"/api/goods-receipts/{Id}/cancel" },
         { "DELETE", $"/api/goods-receipts/{Id}" },
         { "GET", "/api/inventory/lots" },
@@ -56,7 +56,7 @@ public class ReceivingHttpTests : IClassFixture<StaffHttpTests.StaffApiFactory>
         { "GET", $"/api/inventory/stock-movements/{Id}" }
     };
 
-    // Endpoints only Admin and Store Owner may call (confirming a receipt is open to Sales).
+    // Endpoints only Admin and Store Owner may call.
     public static TheoryData<string, string> ManageEndpoints => new()
     {
         { "POST", "/api/suppliers" },
@@ -67,9 +67,16 @@ public class ReceivingHttpTests : IClassFixture<StaffHttpTests.StaffApiFactory>
         { "POST", $"/api/inventory/lots/{Id}/status" }
     };
 
+    public static TheoryData<string, string> OwnerEndpoints => new()
+    {
+        { "POST", $"/api/goods-receipts/{Id}/confirm" },
+        { "POST", $"/api/goods-receipts/{Id}/reject" }
+    };
+
     [Theory]
     [MemberData(nameof(OperateEndpoints))]
     [MemberData(nameof(ManageEndpoints))]
+    [MemberData(nameof(OwnerEndpoints))]
     public async Task Every_endpoint_needs_a_token(string method, string url)
     {
         using var client = ClientFor(null);
@@ -80,6 +87,7 @@ public class ReceivingHttpTests : IClassFixture<StaffHttpTests.StaffApiFactory>
     [Theory]
     [MemberData(nameof(OperateEndpoints))]
     [MemberData(nameof(ManageEndpoints))]
+    [MemberData(nameof(OwnerEndpoints))]
     public async Task Delivery_staff_and_farmers_have_no_access(string method, string url)
     {
         foreach (var role in new[] { "DELIVERY_STAFF", "FARMER" })
@@ -97,6 +105,17 @@ public class ReceivingHttpTests : IClassFixture<StaffHttpTests.StaffApiFactory>
         using var client = ClientFor("SALES_STAFF");
 
         Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(Request(method, url), Token)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("SALES_STAFF")]
+    [InlineData("ADMIN")]
+    public async Task Only_the_store_owner_can_approve_a_receipt(string role)
+    {
+        using var client = ClientFor(role);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync($"/api/goods-receipts/{Id}/confirm", null, Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"/api/goods-receipts/{Id}/reject", new { reason = "Review needed" }, Token)).StatusCode);
     }
 
     [Theory]
@@ -159,7 +178,8 @@ public class ReceivingHttpTests : IClassFixture<StaffHttpTests.StaffApiFactory>
         {
             "/api/suppliers", "/api/suppliers/{id}", "/api/goods-receipts", "/api/goods-receipts/{id}",
             "/api/goods-receipts/{id}/items", "/api/goods-receipts/{id}/items/{itemId}", "/api/goods-receipts/{id}/cancel",
-            "/api/goods-receipts/{id}/confirm", "/api/inventory/lots", "/api/inventory/lots/{id}/status",
+            "/api/goods-receipts/{id}/submit", "/api/goods-receipts/{id}/confirm", "/api/goods-receipts/{id}/reject",
+            "/api/inventory/lots", "/api/inventory/lots/{id}/status",
             "/api/inventory/stock-movements", "/api/inventory/stock-movements/{id}"
         })
         {

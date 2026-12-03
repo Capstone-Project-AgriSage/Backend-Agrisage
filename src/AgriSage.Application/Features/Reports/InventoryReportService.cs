@@ -18,6 +18,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         public string Unit { get; init; } = null!;
         public Guid CategoryId { get; init; }
         public string Category { get; init; } = null!;
+        public long? Maximum { get; init; }
     }
     private sealed class LedgerEntry
     {
@@ -26,6 +27,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         public string? LotNumber { get; init; }
         public Guid ItemId { get; init; }
         public Guid MovementId { get; init; }
+        public Guid OperatorId { get; init; }
         public string Number { get; init; } = null!;
         public StockMovementType Type { get; init; }
         public DateTimeOffset PostedAt { get; init; }
@@ -56,7 +58,8 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
             Name = p.Product.Name,
             Unit = p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "",
             CategoryId = p.Product.CategoryId,
-            Category = p.Product.Category.Name
+            Category = p.Product.Category.Name,
+            Maximum = p.MaxStockLevelBase
         });
     }
 
@@ -72,6 +75,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
             LotNumber = l.LotNumber,
             ItemId = i.Id,
             MovementId = m.Id,
+            OperatorId = m.PostedBy ?? m.CreatedBy,
             Number = m.MovementNumber,
             Type = m.MovementType,
             PostedAt = m.PostedAt!.Value,
@@ -89,6 +93,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
 
     public async Task<StockCardResponse> GetStockCardAsync(StockCardRequest request, CancellationToken cancellationToken)
     {
+        await using var snapshot = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var product = await Products(storeId).SingleOrDefaultAsync(p => p.Id == request.StoreProductId, cancellationToken)
             ?? throw new NotFoundException("Store product", request.StoreProductId);
@@ -103,19 +108,48 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         var ledger = Ledger(storeId).Where(l => l.ProductId == product.Id
             && (request.InventoryLotId == null || l.LotId == request.InventoryLotId));
         var opening = await ledger.Where(l => l.PostedAt < start).SumAsync(l => l.Quantity, cancellationToken);
-        var entries = await ledger.Where(l => l.PostedAt >= start && l.PostedAt < end)
-            .OrderBy(l => l.PostedAt).ThenBy(l => l.MovementId).ThenBy(l => l.ItemId).ToListAsync(cancellationToken);
-        var references = await StockMovementReferences.LoadAsync(context, entries.Select(ReferenceKey), cancellationToken);
+        var period = ledger.Where(l => l.PostedAt >= start && l.PostedAt < end);
+        var ordered = period.OrderBy(l => l.PostedAt).ThenBy(l => l.MovementId).ThenBy(l => l.ItemId);
         var balance = opening;
+        var entries = new List<LedgerEntry>();
+        long? total = null, totalIn = null, totalOut = null;
+        if (request.PageSize is { } size)
+        {
+            var totals = await period.GroupBy(_ => 1).Select(g => new
+            {
+                Count = g.LongCount(), In = g.Sum(l => l.Quantity > 0 ? l.Quantity : 0),
+                Out = g.Sum(l => l.Quantity < 0 ? -l.Quantity : 0)
+            }).SingleOrDefaultAsync(cancellationToken);
+            total = totals?.Count ?? 0;
+            totalIn = totals?.In ?? 0;
+            totalOut = totals?.Out ?? 0;
+            var skip = (request.Page - 1) * size;
+            if (skip < total)
+            {
+                if (skip > 0)
+                    balance += await ordered.Take(skip).SumAsync(l => l.Quantity, cancellationToken);
+                entries = await ordered.Skip(skip).Take(size).ToListAsync(cancellationToken);
+            }
+        }
+        else
+            entries = await ordered.ToListAsync(cancellationToken);
+        var references = await StockMovementReferences.LoadAsync(context, entries.Select(ReferenceKey), cancellationToken);
+        var operatorIds = entries.Select(entry => entry.OperatorId).Distinct().ToArray();
+        var operators = await context.Users.AsNoTracking().Where(user => operatorIds.Contains(user.Id))
+            .Select(user => new { user.Id, user.FullName }).ToDictionaryAsync(user => user.Id, user => user.FullName, cancellationToken);
+        await snapshot.CommitAsync(cancellationToken);
         var lines = entries.Select(l =>
         {
             balance += l.Quantity;
             var reference = ReferenceKey(l);
             return new StockCardLine(l.PostedAt, l.MovementId, l.Number, EnumText.Format(l.Type),
                 StockMovementReferences.Resolve(reference, references),
-                l.LotNumber, Math.Max(l.Quantity, 0), l.Quantity < 0 ? -l.Quantity : 0, balance, l.UnitCost, l.ReasonCode);
+                l.LotNumber, Math.Max(l.Quantity, 0), l.Quantity < 0 ? -l.Quantity : 0, balance, l.UnitCost, l.ReasonCode,
+                operators.GetValueOrDefault(l.OperatorId));
         }).ToList();
-        return new(product.Id, product.Sku, product.Name, product.Unit, from, to, opening, lines, balance);
+        return new(product.Id, product.Sku, product.Name, product.Unit, from, to, opening, lines,
+            totalIn.HasValue ? opening + totalIn.Value - totalOut!.Value : balance,
+            totalIn, totalOut, request.Page, request.PageSize, total);
     }
 
     private static (string Type, Guid Id)? ReferenceKey(LedgerEntry e) =>

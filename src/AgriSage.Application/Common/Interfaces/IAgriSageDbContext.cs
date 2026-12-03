@@ -89,6 +89,9 @@ public interface IAgriSageDbContext
 
     // Inventory
     DbSet<InventoryLot> InventoryLots { get; }
+    DbSet<InventoryWriteOperation> InventoryWriteOperations { get; }
+    DbSet<PurchasePlan> PurchasePlans { get; }
+    DbSet<PurchasePlanLine> PurchasePlanLines { get; }
 
     DbSet<SeasonalRule> SeasonalRules { get; }
     DbSet<SeasonalRuleItem> SeasonalRuleItems { get; }
@@ -222,4 +225,6 @@ public interface IAgriSageDbContext
 
     // For the single transaction owner of a cross-aggregate use case (architecture §19).
     Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default);
+    Task<IDbContextTransaction> BeginSnapshotReadAsync(CancellationToken cancellationToken);
+    Task<long> NextStockMovementSequenceAsync(CancellationToken cancellationToken);
 }

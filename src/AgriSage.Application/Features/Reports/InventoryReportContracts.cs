@@ -12,6 +12,8 @@ public sealed record StockCardRequest : InventoryPeriodRequest
 {
     public Guid StoreProductId { get; init; }
     public Guid? InventoryLotId { get; init; }
+    public int Page { get; init; } = 1;
+    public int? PageSize { get; init; }
 }
 
 public sealed record InventoryMovementReportRequest : InventoryPeriodRequest
@@ -29,13 +31,15 @@ public sealed record InventoryValuationReportRequest
 public sealed record StockCardReference(string Type, Guid Id, string? Number);
 public sealed record StockCardLine(DateTimeOffset PostedAt, Guid MovementId, string MovementNumber,
     string MovementType, StockCardReference? Reference, string? LotNumber, long InBaseQuantity,
-    long OutBaseQuantity, long BalanceBaseQuantity, decimal UnitCost, string? ReasonCode = null);
+    long OutBaseQuantity, long BalanceBaseQuantity, decimal UnitCost, string? ReasonCode = null, string? OperatorName = null);
 public sealed record StockCardResponse(Guid StoreProductId, string Sku, string ProductName, string BaseUnit,
     DateOnly FromDate, DateOnly ToDate, long OpeningBaseQuantity, IReadOnlyList<StockCardLine> Lines,
-    long ClosingBaseQuantity)
+    long ClosingBaseQuantity, long? PeriodIn = null, long? PeriodOut = null, int Page = 1, int? PageSize = null,
+    long? TotalCount = null)
 {
-    public long TotalInBaseQuantity => Lines.Sum(l => l.InBaseQuantity);
-    public long TotalOutBaseQuantity => Lines.Sum(l => l.OutBaseQuantity);
+    public long TotalInBaseQuantity => PeriodIn ?? Lines.Sum(l => l.InBaseQuantity);
+    public long TotalOutBaseQuantity => PeriodOut ?? Lines.Sum(l => l.OutBaseQuantity);
+    public int TotalPages => PageSize is { } size ? (int)Math.Ceiling((decimal)(TotalCount ?? 0) / size) : 1;
 }
 
 // Each movement bucket carries signed base quantity and signed cost value; totals contain values only.
@@ -86,6 +90,8 @@ public sealed class StockCardRequestValidator : AbstractValidator<StockCardReque
         Include(new InventoryPeriodRequestValidator());
         RuleFor(r => r.StoreProductId).NotEmpty();
         RuleFor(r => r.InventoryLotId).NotEqual(Guid.Empty).When(r => r.InventoryLotId.HasValue);
+        RuleFor(r => r.Page).InclusiveBetween(1, 1_000_000);
+        RuleFor(r => r.PageSize).InclusiveBetween(1, 100).When(r => r.PageSize.HasValue);
     }
 }
 

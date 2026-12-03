@@ -22,6 +22,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.HasSequence("inventory_movement_number_seq");
+
             modelBuilder.Entity("AgriSage.Domain.Features.Advisory.Entities.AdvisorySession", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3754,6 +3756,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(1000)")
                         .HasColumnName("note");
 
+                    b.Property<Guid?>("PurchasePlanId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("purchase_plan_id");
+
                     b.Property<string>("ReceiptNumber")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -3767,6 +3773,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("ReceivedBy")
                         .HasColumnType("uuid")
                         .HasColumnName("received_by");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("rejection_reason");
 
                     b.Property<string>("SourceFileName")
                         .HasMaxLength(255)
@@ -3800,6 +3811,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(0m)
                         .HasColumnName("subtotal_amount");
 
+                    b.Property<string>("SupplierDeliveryReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("supplier_delivery_reference");
+
                     b.Property<Guid>("SupplierId")
                         .HasColumnType("uuid")
                         .HasColumnName("supplier_id");
@@ -3826,6 +3842,9 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_goods_receipts");
 
+                    b.HasIndex("PurchasePlanId")
+                        .HasDatabaseName("ix_goods_receipts_purchase_plan_id");
+
                     b.HasIndex("Status")
                         .HasDatabaseName("ix_goods_receipts_status");
 
@@ -3845,7 +3864,7 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_goods_receipts_source_type", "source_type IN ('MANUAL', 'EXCEL_TEMPLATE')");
 
-                            t.HasCheckConstraint("ck_goods_receipts_status", "status IN ('DRAFT', 'CONFIRMED', 'CANCELLED')");
+                            t.HasCheckConstraint("ck_goods_receipts_status", "status IN ('DRAFT', 'CONFIRMED', 'CANCELLED', 'REVERSED', 'PENDING_APPROVAL', 'REJECTED')");
 
                             t.HasCheckConstraint("ck_goods_receipts_subtotal_amount", "subtotal_amount >= 0");
 
@@ -7131,6 +7150,199 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.InventoryWriteOperation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_id");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("operation");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at");
+
+                    b.Property<Guid?>("RelatedResultId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("related_result_id");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("request_hash");
+
+                    b.Property<Guid>("RequestKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_key");
+
+                    b.Property<Guid>("ResultId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("result_id");
+
+                    b.Property<Guid>("StoreId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("store_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_inventory_write_operations");
+
+                    b.HasIndex("StoreId", "ActorId", "Operation", "RequestKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_inventory_write_operations_store_id_actor_id_operation_reque");
+
+                    b.ToTable("inventory_write_operations", (string)null);
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.PurchasePlan", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("closed_at");
+
+                    b.Property<DateTimeOffset?>("CommittedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("committed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateOnly>("ExpectedOn")
+                        .HasColumnType("date")
+                        .HasColumnName("expected_on");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("note");
+
+                    b.Property<DateTimeOffset?>("OrderedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ordered_at");
+
+                    b.Property<string>("PlanNumber")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("plan_number");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("status");
+
+                    b.Property<Guid>("StoreId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("store_id");
+
+                    b.Property<Guid>("SupplierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("supplier_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_purchase_plans");
+
+                    b.HasIndex("SupplierId")
+                        .HasDatabaseName("ix_purchase_plans_supplier_id");
+
+                    b.HasIndex("StoreId", "PlanNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ux_purchase_plans_store_id_plan_number");
+
+                    b.HasIndex("StoreId", "Status", "ExpectedOn")
+                        .HasDatabaseName("ix_purchase_plans_store_id_status_expected_on");
+
+                    b.ToTable("purchase_plans", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_purchase_plans_status", "status IN ('DRAFT', 'COMMITTED', 'ORDERED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CANCELLED')");
+                        });
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.PurchasePlanLine", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<long>("ConversionToBase")
+                        .HasColumnType("bigint")
+                        .HasColumnName("conversion_to_base");
+
+                    b.Property<decimal?>("EstimatedUnitCost")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("estimated_unit_cost");
+
+                    b.Property<long>("OrderedBaseQuantity")
+                        .HasColumnType("bigint")
+                        .HasColumnName("ordered_base_quantity");
+
+                    b.Property<Guid>("ProductPackagingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("product_packaging_id");
+
+                    b.Property<Guid>("PurchasePlanId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("purchase_plan_id");
+
+                    b.Property<long>("PurchaseQuantity")
+                        .HasColumnType("bigint")
+                        .HasColumnName("purchase_quantity");
+
+                    b.Property<long>("ReceivedBaseQuantity")
+                        .HasColumnType("bigint")
+                        .HasColumnName("received_base_quantity");
+
+                    b.Property<Guid>("StoreProductId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("store_product_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_purchase_plan_lines");
+
+                    b.HasIndex("ProductPackagingId")
+                        .HasDatabaseName("ix_purchase_plan_lines_product_packaging_id");
+
+                    b.HasIndex("StoreProductId")
+                        .HasDatabaseName("ix_purchase_plan_lines_store_product_id");
+
+                    b.HasIndex("PurchasePlanId", "StoreProductId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_purchase_plan_lines_purchase_plan_id_store_product_id");
+
+                    b.ToTable("purchase_plan_lines", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_purchase_plan_lines_estimated_unit_cost", "estimated_unit_cost >= 0");
+
+                            t.HasCheckConstraint("ck_purchase_plan_lines_quantities", "purchase_quantity > 0 AND conversion_to_base > 0 AND ordered_base_quantity > 0 AND received_base_quantity BETWEEN 0 AND ordered_base_quantity");
+                        });
+                });
+
             modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.SeasonalRule", b =>
                 {
                     b.Property<Guid>("Id")
@@ -7631,6 +7843,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_stock_movements_store_id_occurred_at");
 
+                    b.HasIndex("StoreId", "PostedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_stock_movements_store_id_posted_at");
+
                     b.ToTable("stock_movements", null, t =>
                         {
                             t.HasCheckConstraint("ck_stock_movements_movement_type", "movement_type IN ('STOCK_IN', 'SALE', 'RETURN_IN', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT', 'REVERSAL')");
@@ -7657,6 +7873,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("DeletedBy")
                         .HasColumnType("uuid")
                         .HasColumnName("deleted_by");
+
+                    b.Property<Guid?>("GoodsReceiptItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("goods_receipt_item_id");
 
                     b.Property<Guid>("InventoryLotId")
                         .HasColumnType("uuid")
@@ -7701,6 +7921,9 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_stock_movement_items");
 
+                    b.HasIndex("GoodsReceiptItemId")
+                        .HasDatabaseName("ix_stock_movement_items_goods_receipt_item_id");
+
                     b.HasIndex("InventoryLotId")
                         .HasDatabaseName("ix_stock_movement_items_inventory_lot_id");
 
@@ -7723,6 +7946,18 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id")
                         .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid?>("AssignedTo")
+                        .HasColumnType("uuid")
+                        .HasColumnName("assigned_to");
+
+                    b.Property<bool>("BlindCounting")
+                        .HasColumnType("boolean")
+                        .HasColumnName("blind_counting");
+
+                    b.Property<Guid?>("CategoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("category_id");
 
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone")
@@ -7748,15 +7983,28 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("deleted_by");
 
+                    b.Property<bool>("IncludeEmptyLots")
+                        .HasColumnType("boolean")
+                        .HasColumnName("include_empty_lots");
+
                     b.Property<string>("Note")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
                         .HasColumnName("note");
 
+                    b.Property<string>("Reason")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("reason");
+
                     b.Property<string>("RecountReason")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
                         .HasColumnName("recount_reason");
+
+                    b.PrimitiveCollection<Guid[]>("ScopeProductIds")
+                        .HasColumnType("uuid[]")
+                        .HasColumnName("scope_product_ids");
 
                     b.Property<DateTimeOffset?>("StartedAt")
                         .HasColumnType("timestamp with time zone")
@@ -7788,6 +8036,9 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_stocktakes");
+
+                    b.HasIndex("CategoryId")
+                        .HasDatabaseName("ix_stocktakes_category_id");
 
                     b.HasIndex("StoreId", "CreatedAt")
                         .IsDescending(false, true)
@@ -10001,6 +10252,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(7)
                         .HasColumnName("lead_time_days");
 
+                    b.Property<long?>("MaxStockLevelBase")
+                        .HasColumnType("bigint")
+                        .HasColumnName("max_stock_level_base");
+
                     b.Property<long?>("MinStockLevelBase")
                         .HasColumnType("bigint")
                         .HasColumnName("min_stock_level_base");
@@ -10083,6 +10338,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_store_product_order_terms", "replenishment_method IN ('MIN_MAX', 'DEMAND_BASED') AND (minimum_order_quantity_base IS NULL OR minimum_order_quantity_base > 0) AND (order_multiple_base IS NULL OR order_multiple_base > 0)");
 
                             t.HasCheckConstraint("ck_store_product_replenishment", "(min_stock_level_base IS NULL OR min_stock_level_base >= 0) AND (target_stock_level_base IS NULL OR (target_stock_level_base >= 0 AND (min_stock_level_base IS NULL OR target_stock_level_base >= min_stock_level_base))) AND lead_time_days BETWEEN 0 AND 365 AND safety_stock_base >= 0 AND target_coverage_days BETWEEN 1 AND 90");
+
+                            t.HasCheckConstraint("ck_store_products_max_stock_level", "max_stock_level_base IS NULL OR (max_stock_level_base >= 0 AND (min_stock_level_base IS NULL OR max_stock_level_base >= min_stock_level_base))");
                         });
                 });
 
@@ -12265,6 +12522,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_goods_receipts_deleted_by");
 
+                    b.HasOne("AgriSage.Domain.Features.Inventory.Entities.PurchasePlan", null)
+                        .WithMany()
+                        .HasForeignKey("PurchasePlanId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_goods_receipts_purchase_plan_id");
+
                     b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
                         .WithMany()
                         .HasForeignKey("ReceivedBy")
@@ -12537,6 +12800,71 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_inventory_reservation_items_order_item_id");
                 });
 
+            modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.InventoryWriteOperation", b =>
+                {
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_inventory_write_operations_actor_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Stores.Entities.Store", null)
+                        .WithMany()
+                        .HasForeignKey("StoreId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_inventory_write_operations_store_id");
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.PurchasePlan", b =>
+                {
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_purchase_plans_created_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Stores.Entities.Store", null)
+                        .WithMany()
+                        .HasForeignKey("StoreId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_purchase_plans_store_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Suppliers.Entities.Supplier", null)
+                        .WithMany()
+                        .HasForeignKey("SupplierId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_purchase_plans_supplier_id");
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.PurchasePlanLine", b =>
+                {
+                    b.HasOne("AgriSage.Domain.Features.Products.Entities.ProductPackaging", null)
+                        .WithMany()
+                        .HasForeignKey("ProductPackagingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_purchase_plan_lines_product_packaging_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Inventory.Entities.PurchasePlan", null)
+                        .WithMany("Lines")
+                        .HasForeignKey("PurchasePlanId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_purchase_plan_lines_purchase_plan_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Products.Entities.StoreProduct", null)
+                        .WithMany()
+                        .HasForeignKey("StoreProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_purchase_plan_lines_store_product_id");
+                });
+
             modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.SeasonalRule", b =>
                 {
                     b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
@@ -12706,6 +13034,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_stock_movement_items_deleted_by");
 
+                    b.HasOne("AgriSage.Domain.Features.GoodsReceipts.Entities.GoodsReceiptItem", null)
+                        .WithMany()
+                        .HasForeignKey("GoodsReceiptItemId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_stock_movement_items_goods_receipt_item_id");
+
                     b.HasOne("AgriSage.Domain.Features.Inventory.Entities.InventoryLot", null)
                         .WithMany()
                         .HasForeignKey("InventoryLotId")
@@ -12723,6 +13057,18 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.Stocktake", b =>
                 {
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedTo")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_stocktakes_assigned_to");
+
+                    b.HasOne("AgriSage.Domain.Features.Products.Entities.Category", null)
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_stocktakes_category_id");
+
                     b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
                         .WithMany()
                         .HasForeignKey("CompletedBy")
@@ -13758,6 +14104,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.InventoryReservation", b =>
                 {
                     b.Navigation("Items");
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.PurchasePlan", b =>
+                {
+                    b.Navigation("Lines");
                 });
 
             modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.SeasonalRule", b =>

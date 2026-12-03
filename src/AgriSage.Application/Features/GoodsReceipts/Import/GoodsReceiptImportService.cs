@@ -3,6 +3,7 @@ using System.Text.Json;
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Features.GoodsReceipts.Enums;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Products.Enums;
@@ -57,10 +58,12 @@ public sealed class GoodsReceiptImportService(
     {
         var sheetRows = await ReadAsync(file, cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
+        if (request.PurchasePlanId is { } planId)
+            await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, planId, cancellationToken);
         var rows = await AnalyseAsync(request, sheetRows, storeId, cancellationToken);
         var valid = rows.Where(r => r.Item is not null).ToList();
         var duplicateInvoice = await ReceiptImportChecks.FindInvoiceAsync(
-            context, storeId, request.SupplierId, request.SupplierInvoiceNumber, null, cancellationToken);
+            context, storeId, request.SupplierId, request.SupplierInvoiceNumber, request.SupplierDeliveryReference, null, cancellationToken);
 
         return new ReceiptImportPreviewResponse(
             ReceiptImportValues.FileName(file!.FileName), rows.Count, valid.Count,
@@ -85,7 +88,10 @@ public sealed class GoodsReceiptImportService(
             Note = Texts.Clean(request.Note),
             Rows = sheetRows.Select(row => row with { RowNumber = 0 })
         };
-        var receiptId = SubmissionId(JsonSerializer.SerializeToUtf8Bytes(submission));
+        var deliveryReference = Texts.Clean(request.SupplierDeliveryReference);
+        var receiptId = deliveryReference is null && request.PurchasePlanId is null
+            ? SubmissionId(JsonSerializer.SerializeToUtf8Bytes(submission))
+            : SubmissionId(JsonSerializer.SerializeToUtf8Bytes(new { submission, Delivery = deliveryReference?.ToUpperInvariant(), request.PurchasePlanId }));
         while (true)
         {
             var previous = await context.GoodsReceipts.IgnoreQueryFilters().AsNoTracking()
@@ -120,7 +126,7 @@ public sealed class GoodsReceiptImportService(
         }
 
         var duplicateInvoice = await ReceiptImportChecks.FindInvoiceAsync(
-            context, storeId, request.SupplierId, request.SupplierInvoiceNumber, null, cancellationToken);
+            context, storeId, request.SupplierId, request.SupplierInvoiceNumber, deliveryReference, null, cancellationToken);
         if (duplicateInvoice is not null)
         {
             throw new ConflictException($"Supplier invoice is already used by receipt {duplicateInvoice}.");
@@ -128,7 +134,7 @@ public sealed class GoodsReceiptImportService(
 
         var draft = new CreateGoodsReceiptRequest(
             request.SupplierId, request.ReceivedAt, request.SupplierInvoiceNumber, request.SupplierInvoiceDate, request.Note,
-            rows.Select(r => r.Item!).ToList());
+            rows.Select(r => r.Item!).ToList(), SupplierDeliveryReference: deliveryReference, PurchasePlanId: request.PurchasePlanId);
 
         var created = await receipts.CreateAsync(draft, GoodsReceiptSourceType.ExcelTemplate,
             ReceiptImportValues.FileName(file!.FileName), cancellationToken, receiptId);

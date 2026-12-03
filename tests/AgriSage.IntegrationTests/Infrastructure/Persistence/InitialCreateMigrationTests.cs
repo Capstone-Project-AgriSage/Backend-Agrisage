@@ -55,7 +55,13 @@ public class InitialCreateMigrationTests
                 "20261201151515_StocktakeApprovalWorkflow",
                 "20261202031813_SeasonalRuleItemPriority",
                 "20261202034028_ReplenishmentOrderTerms",
-                "20261202034918_DemandBasedFallbackMinimum"
+                "20261202034918_DemandBasedFallbackMinimum",
+                "20261202113635_StocktakeSetup",
+                "20261202124517_InventoryWriteSafetyAndPurchasePlans",
+                "20261202155555_InventoryOperationsPhaseThree",
+                "20261203090000_InventoryForwardOnlySafety",
+                "20261203115919_GoodsReceiptApprovalWorkflow",
+                "20261203125205_PurchasePlanCommitment"
             ],
             context.Database.GetMigrations());
     }
@@ -66,6 +72,36 @@ public class InitialCreateMigrationTests
         using var context = CreateContext();
 
         Assert.False(context.Database.HasPendingModelChanges());
+    }
+
+    [Fact]
+    public void Purchase_plan_migration_backfills_numbers_before_enforcing_uniqueness_and_respects_existing_grants()
+    {
+        var operations = new PurchasePlanCommitment().UpOperations.ToList();
+        var backfill = Assert.Single(operations.OfType<SqlOperation>(), operation => operation.Sql.Contains("UPDATE purchase_plans"));
+        var index = Assert.Single(operations.OfType<CreateIndexOperation>());
+        Assert.True(index.IsUnique);
+        Assert.True(operations.IndexOf(backfill) < operations.IndexOf(index));
+        Assert.Contains("committed_at = p.ordered_at", backfill.Sql);
+        Assert.Contains(operations.OfType<SqlOperation>(), operation => operation.Sql.Contains("ON CONFLICT (role_id, permission_id) DO NOTHING"));
+    }
+
+    [Fact]
+    public void Goods_receipt_approval_migration_preserves_existing_receipt_states()
+    {
+        var migration = new GoodsReceiptApprovalWorkflow();
+        Assert.Collection(migration.UpOperations,
+            operation => Assert.Equal("ck_goods_receipts_status", Assert.IsType<DropCheckConstraintOperation>(operation).Name),
+            operation =>
+            {
+                var column = Assert.IsType<AddColumnOperation>(operation);
+                Assert.Equal("rejection_reason", column.Name);
+                Assert.True(column.IsNullable);
+                Assert.Equal(1000, column.MaxLength);
+            },
+            operation => Assert.Equal("status IN ('DRAFT', 'CONFIRMED', 'CANCELLED', 'REVERSED', 'PENDING_APPROVAL', 'REJECTED')",
+                Assert.IsType<AddCheckConstraintOperation>(operation).Sql));
+        Assert.Contains("rejection_reason IS NOT NULL", Assert.IsType<SqlOperation>(migration.DownOperations[0]).Sql);
     }
 
     [Fact]

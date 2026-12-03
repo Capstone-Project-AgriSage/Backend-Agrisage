@@ -181,7 +181,8 @@ public class ReceivingRulesTests
         var receipts = new GoodsReceiptListRequestValidator();
 
         Assert.True(receipts.Validate(new GoodsReceiptListRequest { Status = "confirmed" }).IsValid);
-        Assert.False(receipts.Validate(new GoodsReceiptListRequest { Status = "REVERSED" }).IsValid);
+        Assert.True(receipts.Validate(new GoodsReceiptListRequest { Status = "REVERSED" }).IsValid);
+        Assert.False(receipts.Validate(new GoodsReceiptListRequest { Status = "UNKNOWN" }).IsValid);
         Assert.False(receipts.Validate(new GoodsReceiptListRequest { FromDate = Today, ToDate = Today.AddDays(-1) }).IsValid);
         Assert.True(receipts.Validate(new GoodsReceiptListRequest { FromDate = Today, ToDate = Today }).IsValid);
         Assert.False(receipts.Validate(new GoodsReceiptListRequest { PageSize = 0 }).IsValid);

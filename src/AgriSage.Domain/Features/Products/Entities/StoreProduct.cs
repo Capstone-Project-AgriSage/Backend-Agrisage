@@ -39,6 +39,14 @@ public sealed class StoreProduct : SoftDeletableEntity
     public long? OrderMultipleBase { get; private set; }
     public Guid? PreferredSupplierId { get; private set; }
     public long? FallbackMinStockLevelBase { get; private set; }
+    public long? MaxStockLevelBase { get; private set; }
+
+    public void ConfigureMaximumStock(long? maximum)
+    {
+        if (maximum < 0 || maximum < MinStockLevelBase)
+            throw new AgriSage.Domain.Common.Exceptions.DomainException("Maximum stock must be nonnegative and at least the minimum stock.");
+        MaxStockLevelBase = maximum;
+    }
 
     public void ConfigureReplenishment(bool enabled, long? target, int leadTimeDays, long safety, int coverageDays)
     {

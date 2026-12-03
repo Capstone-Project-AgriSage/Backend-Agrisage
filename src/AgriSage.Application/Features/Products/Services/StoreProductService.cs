@@ -121,6 +121,8 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
             storeProduct.TargetStockLevelBase, storeProduct.LeadTimeDays, storeProduct.SafetyStockBase, storeProduct.TargetCoverageDays);
         storeProduct.ConfigureReplenishment(settings.Enabled, settings.TargetStockLevelBase,
             settings.LeadTimeDays, settings.SafetyStockBase, settings.TargetCoverageDays);
+        storeProduct.ConfigureMaximumStock(settings.UpdateMaxStockLevel || settings.MaxStockLevelBase.HasValue
+            ? settings.MaxStockLevelBase : storeProduct.MaxStockLevelBase);
         if (settings.Method is { } method)
         {
             if (settings.PreferredSupplierId is { } supplierId && supplierId != storeProduct.PreferredSupplierId
@@ -202,7 +204,7 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
         sp.StoreSku, sp.MinStockLevelBase, sp.IsSellable, sp.IsActive,
         new ReplenishmentSettings(sp.ReplenishmentEnabled, sp.TargetStockLevelBase, sp.LeadTimeDays,
             sp.SafetyStockBase, sp.TargetCoverageDays, sp.ReplenishmentMethod,
-            sp.PreferredSupplierId, sp.FallbackMinStockLevelBase)));
+            sp.PreferredSupplierId, sp.FallbackMinStockLevelBase, sp.MaxStockLevelBase, false)));
 
     private static StoreProductResponse ToResponse(Row r) => new(
         r.Id, r.ProductId, r.Sku, r.Name, r.ImageUrl, ProductService.StatusText(r.ProductStatus),

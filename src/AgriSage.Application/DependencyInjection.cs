@@ -90,12 +90,14 @@ public static class DependencyInjection
 
         services.AddScoped<ISupplierService, SupplierService>();
         services.AddScoped<GoodsReceiptConfirmer>();
+        services.AddScoped<GoodsReceiptCorrections>();
         services.AddScoped<GoodsReceiptService>();
         services.AddScoped<IGoodsReceiptService>(provider => provider.GetRequiredService<GoodsReceiptService>());
         services.AddScoped<IGoodsReceiptImportService, GoodsReceiptImportService>();
         services.AddScoped<IInventoryService, InventoryService>();
         services.AddScoped<InventoryPlanningData>();
         services.AddScoped<IReplenishmentService, ReplenishmentService>();
+        services.AddScoped<PurchasePlanService>();
         services.AddScoped<ISeasonalRuleService, SeasonalRuleService>();
         // F4.7 seasonal product suggestions (data only; prepared by the reminder).
         services.AddScoped<SeasonalSuggestionCandidates>();

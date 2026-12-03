@@ -18,6 +18,8 @@ using AgriSage.Infrastructure.Persistence;
 using AgriSage.Infrastructure.Persistence.Interceptors;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using System.Data.Common;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -78,14 +80,14 @@ internal sealed class CreditTestDatabase : IAsyncDisposable
     // Connection string of this test's isolated schema, for tests that host the API over the same data.
     public string ConnectionString { get; private set; } = "";
 
-    public static async Task<CreditTestDatabase> StartAsync(CancellationToken token)
+    public static async Task<CreditTestDatabase> StartAsync(CancellationToken token, string? migrationTarget = null)
     {
         var d = new CreditTestDatabase(Environment.GetEnvironmentVariable("AGRISAGE_CREDIT_TEST_CONNECTION_STRING")
             ?? throw new InvalidOperationException("Dedicated credit test database is required."));
-        try { await d.InitializeAsync(token); return d; }
+        try { await d.InitializeAsync(token, migrationTarget); return d; }
         catch { await d.DisposeAsync(); throw; }
     }
-    private async Task InitializeAsync(CancellationToken token)
+    private async Task InitializeAsync(CancellationToken token, string? migrationTarget)
     {
         await using (var admin = new NpgsqlConnection(_adminConnection))
         {
@@ -94,7 +96,9 @@ internal sealed class CreditTestDatabase : IAsyncDisposable
             await using var cmd = new NpgsqlCommand($"CREATE SCHEMA \"{_schema}\"", admin);
             await cmd.ExecuteNonQueryAsync(token);
         }
-        var connection = new NpgsqlConnectionStringBuilder(_adminConnection) { SearchPath = _schema, Pooling = false }.ConnectionString;
+        // One small pool per isolated schema reuses sockets across the many DbContext scopes in a test.
+        // The pool is cleared before dropping that schema, so no connection can leak into another test.
+        var connection = new NpgsqlConnectionStringBuilder(_adminConnection) { SearchPath = _schema, Pooling = true, MaxPoolSize = 8, MinPoolSize = 0 }.ConnectionString;
         ConnectionString = connection;
         var s = new ServiceCollection();
         s.AddApplication(); s.AddSingleton<ICurrentUserService>(User); s.AddSingleton<IDateTimeProvider>(Clock);
@@ -110,7 +114,8 @@ internal sealed class CreditTestDatabase : IAsyncDisposable
         s.AddSingleton<IPaymentGateway, AgriSage.IntegrationTests.Infrastructure.Payments.FakePaymentGateway>();
         _services = s.BuildServiceProvider();
         using var scope = Scope(); var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
-        await db.Database.MigrateAsync(token);
+        if (migrationTarget is null) await db.Database.MigrateAsync(token);
+        else await db.GetService<IMigrator>().MigrateAsync(migrationTarget, token);
         var ownerRole = new Role(RoleCode.StoreOwner, "Owner"); var farmerRole = new Role(RoleCode.Farmer, "Farmer");
         var owner = new User(ownerRole.Id, "Owner", "hash", "owner@example.test", null);
         var farmerUser = new User(farmerRole.Id, "Farmer Test", "hash", "farmer@example.test", "0912345678");
@@ -164,6 +169,11 @@ internal sealed class CreditTestDatabase : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (_services != null) await _services.DisposeAsync();
+        if (!string.IsNullOrEmpty(ConnectionString))
+        {
+            await using var pooled = new NpgsqlConnection(ConnectionString);
+            NpgsqlConnection.ClearPool(pooled);
+        }
         await using var admin = new NpgsqlConnection(_adminConnection);
         await admin.OpenAsync();
         // Only the exact generated schema is dropped; production/public objects are outside this target.

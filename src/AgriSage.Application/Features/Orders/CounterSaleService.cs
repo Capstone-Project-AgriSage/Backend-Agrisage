@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Debt;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Application.Features.Payments;
 using AgriSage.Domain.Features.Orders.Entities;
 using AgriSage.Domain.Features.Orders.Enums;
@@ -27,7 +28,8 @@ public sealed class CounterSaleService(
     ICurrentUserService currentUser,
     IDateTimeProvider clock,
     IDatabaseErrorClassifier databaseErrors,
-    AuditTrail audit) : ICounterSaleService
+    AuditTrail audit,
+    IRowLockService? locks = null) : ICounterSaleService
 {
     // Nothing is added to the context or saved: the order is only built to price it and FEFO proposes the lots.
     public async Task<CounterSalePreviewResponse> PreviewAsync(CounterSaleRequest request, CancellationToken cancellationToken)
@@ -75,6 +77,16 @@ public sealed class CounterSaleService(
         }
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        InventoryWriteReplay<CounterSaleRequest>? replay = null;
+        if (request.OperationKey is { } key)
+        {
+            var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
+            await (locks ?? throw new InvalidOperationException("The store lock service is required."))
+                .LockStoreAsync(storeId, cancellationToken);
+            replay = new(context, storeId, actorId, "COUNTER_SALE", key, request);
+            if (await replay.FindAsync(cancellationToken) is { } previous)
+                return await ResponseAsync(previous.ResultId, previous.RelatedResultId!.Value, cancellationToken);
+        }
 
         var order = await builder.BuildAsync(DraftOf(request), cancellationToken);
         if (order.TotalAmount <= 0m)
@@ -126,6 +138,7 @@ public sealed class CounterSaleService(
 
         try
         {
+            replay?.Record(order.Id, now, payment.Id);
             await context.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateException exception) when (databaseErrors.IsUniqueViolation(exception))
@@ -136,10 +149,11 @@ public sealed class CounterSaleService(
 
         await transaction.CommitAsync(cancellationToken);
 
-        return new CounterSaleResponse(
-            await orderQueries.GetAsync(order.Id, cancellationToken),
-            await paymentQueries.GetAsync(payment.Id, null, cancellationToken));
+        return await ResponseAsync(order.Id, payment.Id, cancellationToken);
     }
+
+    private async Task<CounterSaleResponse> ResponseAsync(Guid orderId, Guid paymentId, CancellationToken token) =>
+        new(await orderQueries.GetAsync(orderId, token), await paymentQueries.GetAsync(paymentId, null, token));
 
     private static OrderDraft DraftOf(CounterSaleRequest request)
     {

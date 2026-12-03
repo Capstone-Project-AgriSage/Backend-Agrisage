@@ -57,6 +57,8 @@ public sealed class StocktakeItem : SoftDeletableChildEntity
 
     public bool IsCounted => CountedQuantity is not null;
 
+    internal void RestorePreview() => Restore();
+
     internal void RecordCount(
         long countedQuantity,
         Guid countedBy,
@@ -75,11 +77,14 @@ public sealed class StocktakeItem : SoftDeletableChildEntity
                 UnitCostSnapshot = Guard.UnitCost(cost);
         }
 
+        if (CountedQuantity != countedQuantity)
+        {
+            CountedBy = countedBy;
+            CountedAt = countedAt;
+        }
         CountedQuantity = Guard.NotNegative(countedQuantity);
         DifferenceQuantity = countedQuantity - SystemQuantitySnapshot;
         DifferenceCostValue = UnitCostSnapshot is null ? null : DifferenceQuantity * UnitCostSnapshot;
-        CountedBy = countedBy;
-        CountedAt = countedAt;
         ReasonCode = reasonCode;
         Note = note;
     }

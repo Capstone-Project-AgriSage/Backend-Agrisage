@@ -42,6 +42,25 @@ public sealed class Stocktake : SoftDeletableEntity
 
     public Guid CreatedBy { get; private set; }
 
+    public Guid[]? ScopeProductIds { get; private set; }
+    public Guid? CategoryId { get; private set; }
+    public Guid? AssignedTo { get; private set; }
+    public string? Reason { get; private set; }
+    public bool IncludeEmptyLots { get; private set; }
+    public bool BlindCounting { get; private set; }
+
+    public void Configure(Guid[]? productIds, Guid? categoryId, Guid? assignedTo, string? reason,
+        bool includeEmptyLots, bool blindCounting)
+    {
+        EnsureStatus(StocktakeStatus.Draft);
+        ScopeProductIds = productIds;
+        CategoryId = categoryId;
+        AssignedTo = assignedTo;
+        Reason = reason;
+        IncludeEmptyLots = includeEmptyLots;
+        BlindCounting = blindCounting;
+    }
+
     public IReadOnlyCollection<StocktakeItem> Items => _items.AsReadOnly();
 
     // snapshotAt and snapshotMovementCount: taken with systemQuantitySnapshot after locking the Lot balance (database
@@ -54,7 +73,19 @@ public sealed class Stocktake : SoftDeletableEntity
         decimal? unitCostSnapshot = null)
     {
         EnsureStatus(StocktakeStatus.Draft);
+        return AddLine(inventoryLotId, systemQuantitySnapshot, snapshotAt, snapshotMovementCount, unitCostSnapshot);
+    }
 
+    public StocktakeItem AddDiscoveredLot(Guid inventoryLotId, long systemQuantitySnapshot,
+        DateTimeOffset snapshotAt, int snapshotMovementCount, decimal? unitCostSnapshot)
+    {
+        EnsureStatus(StocktakeStatus.InProgress);
+        return AddLine(inventoryLotId, systemQuantitySnapshot, snapshotAt, snapshotMovementCount, unitCostSnapshot);
+    }
+
+    private StocktakeItem AddLine(Guid inventoryLotId, long systemQuantitySnapshot,
+        DateTimeOffset snapshotAt, int snapshotMovementCount, decimal? unitCostSnapshot)
+    {
         if (ActiveItems.Any(i => i.InventoryLotId == inventoryLotId))
         {
             throw new DomainException($"Stocktake '{StocktakeNumber}' already counts this inventory lot.");
@@ -66,11 +97,15 @@ public sealed class Stocktake : SoftDeletableEntity
         return item;
     }
 
-    public void Start(Guid startedBy, DateTimeOffset startedAt)
+    public void EnsureCanStart()
     {
         if (Status is not (StocktakeStatus.Draft or StocktakeStatus.RecountRequired))
             throw new DomainException("Only a draft or recount-required stocktake can be started.");
+    }
 
+    public void Start(Guid startedBy, DateTimeOffset startedAt)
+    {
+        EnsureCanStart();
         if (!ActiveItems.Any())
         {
             throw new DomainException($"Stocktake '{StocktakeNumber}' has no lines to count.");
@@ -137,8 +172,24 @@ public sealed class Stocktake : SoftDeletableEntity
     public void ResetForRecount(Guid itemId, long quantity, DateTimeOffset at, int movementCount, decimal? unitCost)
     {
         EnsureStatus(StocktakeStatus.RecountRequired);
+        ResetSnapshotBeforeStart(itemId, quantity, at, movementCount, unitCost);
+    }
+
+    public void ResetSnapshotBeforeStart(Guid itemId, long quantity, DateTimeOffset at, int movementCount, decimal? unitCost)
+    {
+        if (Status is not (StocktakeStatus.Draft or StocktakeStatus.RecountRequired))
+            throw new DomainException("Only draft or recount-required stocktakes can refresh their initial snapshot.");
         var item = ActiveItems.SingleOrDefault(i => i.Id == itemId)
             ?? throw new DomainException("Stocktake line not found.");
+        item.Refresh(quantity, unitCost, at, movementCount);
+    }
+
+    public void RestorePreviewItem(StocktakeItem item, long quantity, DateTimeOffset at, int movementCount, decimal? unitCost)
+    {
+        EnsureStatus(StocktakeStatus.InProgress);
+        if (item.StocktakeId != Id || ActiveItems.Any(i => i.InventoryLotId == item.InventoryLotId))
+            throw new DomainException("This lot does not belong to the current stocktake.");
+        item.RestorePreview();
         item.Refresh(quantity, unitCost, at, movementCount);
     }
 

@@ -97,7 +97,7 @@ public sealed class FulfillmentPostingService(
 
         var movement = new StockMovement(
             order.StoreId,
-            await DocumentNumbers.NextMovementNumberAsync(context, order.StoreId, today, cancellationToken),
+            await DocumentNumbers.NextMovementNumberAsync(context, today, cancellationToken),
             StockMovementType.Sale,
             at,
             actorId,

@@ -49,13 +49,11 @@ independent of the proposed credit crop-season APIs. The seasonal list supports 
 fromDate, toDate and paging; detail contains all items. Writes are audited, optimistic concurrency
 prevents silently overwriting another operator. Only the current store's products are accepted.
 
-Additional read reports: GET `/api/reports/inventory-turnover` (historyDays, search, category, paging),
-GET `/api/inventory/expiry-risk` (withinDays, search, category, paging), and
+Additional read reports: GET `/api/inventory/expiry-risk` (historyDays, withinDays, search, category, paging) and
 GET `/api/reports/inventory-movement/export` (existing movement-report filters; xlsx attachment).
 Expiry risk allocates expected sales FEFO across eligible free quantities; reserved quantities are not
 predicted as free stock. Expired stock is at risk; held stock is disclosed separately. Insufficient history
-means unknown risk for future expiry, never zero. Turnover describes sales velocity/coverage, not a
-financial turnover ratio without average historical inventory.
+means unknown risk for future expiry.
 
 Permissions: replenishment reads use REPLENISHMENT.READ (owner/admin, delegable to Sales), seasonal
 rules read/write use SEASONAL_RULES.READ/MANAGE (owner/admin, delegable); reports/export require
@@ -152,7 +150,7 @@ Inventory is the mentor's main focus. L4 owns everything that changes or explain
 stocktake and manual adjustments, stock card and inventory reports, and the way back — returns and refunds.
 The sale itself (FEFO reservation, SALE movement) belongs to L1/L2.
 
-Already on `main` and now maintained by L4: `/api/suppliers`, `/api/goods-receipts` (create/edit/confirm DRAFT
+Already on `main` and now maintained by L4: `/api/suppliers`, `/api/goods-receipts` (prepare, submit and review
 receipts, `GR-` numbers), `GET /api/inventory/lots`, `GET /api/inventory/lots/{id}`,
 `POST /api/inventory/lots/{id}/status`, `GET /api/inventory/stock-movements` (+ `/{id}`). Movement search accepts
 `movementNumber` before paging. The list returns `summary` with posted, reversed and unposted counts
@@ -163,10 +161,17 @@ set on store products (`/api/store-products`, field `minStockLevelBase`).
 
 ## 1. Demo script
 
+Purchase plans use `DRAFT → COMMITTED → ORDERED → PARTIALLY_RECEIVED → COMPLETED`.
+Staff can create and edit drafts. Only the Store Owner can commit a plan (`POST /api/inventory/purchase-plans/{id}/commit`),
+confirm the order or reschedule (`POST /{id}/order`), and cancel (`POST /{id}/cancel`). Creating or updating a draft with
+`commit: true` saves and commits it atomically. Commit and order do not post stock or debt. Replenishment deducts the
+remaining quantity on committed and open plans and still highlights deliveries that may arrive too late. Only posted
+receipts count as received. Reversals and supplier returns for replacement reopen the corresponding quantities.
+
 | # | Step (screen) | API | Effect |
 |---|---|---|---|
 | 1 | Download the template, fill it, preview, import | `GET /api/goods-receipts/import-template`, `POST /import/preview`, `POST /import` | DRAFT receipt with validated lines |
-| 2 | Confirm the receipt | `POST /api/goods-receipts/{id}/confirm` | lots, STOCK_IN, weighted average cost |
+| 2 | Submit the receipt, then have the Store Owner approve it | `POST /api/goods-receipts/{id}/submit`, `POST /api/goods-receipts/{id}/confirm` | PENDING_APPROVAL, then lots, STOCK_IN and weighted average cost |
 | 3 | Stock overview and alerts | `GET /api/inventory/stock-summary`, `GET /api/inventory/alerts` | low stock, expiring and expired lots |
 | 4 | Mark expired lots | `POST /api/inventory/lots/expire-due` | lots EXPIRED (never sold anyway) |
 | 5 | Write off expired / damaged goods | `POST /api/inventory/adjustments` | ADJUSTMENT_OUT at average cost |
@@ -239,6 +244,7 @@ minStockLevelBase | null`.
 | GET | `/api/stocktakes` | Operate | query: `status`, `fromDate`, `toDate`, `search`, paging | `200 PagedResult<StocktakeListItem>` |
 | GET | `/api/stocktakes/{id}` | Operate | query: `onlyDifferences`, `onlyUncounted` | `200 StocktakeResponse` |
 | POST | `/api/stocktakes/{id}/start` | Operate | — | `200 StocktakeResponse` (IN_PROGRESS) |
+| POST | `/api/stocktakes/{id}/items` | Operate + STOCKTAKES.UPDATE | `{ inventoryLotId }` | `200 StocktakeResponse` (add an existing store lot while counting) |
 | PUT | `/api/stocktakes/{id}/counts` | Operate | `{ counts: [ { itemId, countedQuantity, unitCost?, reasonCode?, note? } ] }` | `200 StocktakeResponse` |
 | POST | `/api/stocktakes/{id}/refresh-stale` | Operate | — | `200 StocktakeResponse` (stale lines re-snapshotted, their counts cleared) |
 | POST | `/api/stocktakes/{id}/submit` | Operate + STOCKTAKES.UPDATE | — | `200 StocktakeResponse` (PENDING_APPROVAL; counts locked, stock unchanged) |
@@ -252,6 +258,12 @@ minStockLevelBase | null`.
 current on hand and `unit_cost_snapshot` = current average cost (null when on hand = 0). Number `ST-yyyyMMdd-NNNN`.
 
 Rules:
+- Creation also accepts `categoryId` (including descendants, mutually exclusive with product IDs),
+  `reason`, `assignedTo` and `blindCounting`. Start refreshes the scope and snapshots under lot locks.
+  A lot already being counted or awaiting approval cannot enter another active sheet.
+  Assigned staff perform counting and submission. Managers may oversee the lifecycle.
+  In blind mode, stock quantities, costs and discrepancies are masked until all counts are saved.
+  Saved blind counts are locked. Reasons and required cost can be completed after reveal before submission.
 - BR-01–BR-05 (2026-12-01): an owner may create/count/approve the same sheet. Staff may count and
   submit, but cannot approve (including delegated completion permission). Pending sheets are read-only;
   owner-requested recount re-snapshots the whole sheet, saves previous results to audit and requires
@@ -274,8 +286,9 @@ Rules:
   only those lines (lock the balance `FOR SHARE`, take `snapshot_at`, read the movement count, then on hand and
   average cost) through `Stocktake.RefreshItem` and clears their count, so staff recount just those lots — never
   the whole stocktake — and may do it at once.
-- Creating a stocktake takes each line's snapshot the same way (lock, `snapshot_at`, movement count, balance) and
-  passes it to `Stocktake.AddItem(lotId, quantity, snapshotAt, snapshotMovementCount, unitCost)`.
+- Creating previews the lot scope. Start locks the balances (in lot ID order), re-evaluates the scope and
+  records the authoritative book quantity, snapshot time, movement count and cost. Starting a recount
+  resnapshots the existing lines, including any warehouse lots added during the previous count.
 - Complete (one transaction): every line counted (§35.8); lock lot balances; refuse (422, listing the lots) if
   any line is stale; one ADJUSTMENT_IN movement (`ReceiveStock` at the snapshot/entered cost) and one
   ADJUSTMENT_OUT movement (`IssueUnreserved` at average cost), both linked by `stocktake_id`; a decrease below
@@ -316,8 +329,14 @@ differenceCostValue, reasonCode, note, countedBy, countedAt, isStale}]`.
 
 ## 5. F4.3 — Goods receipt import from Excel (`Operate`) — done
 
+Manual and Excel receipts start as `DRAFT`. `POST /api/goods-receipts/{id}/submit` requires
+`GOODS_RECEIPTS.UPDATE` and at least one line. A `PENDING_APPROVAL` receipt is locked for editing.
+Only the Store Owner with `GOODS_RECEIPTS.CONFIRM` can confirm it or call `POST /api/goods-receipts/{id}/reject`
+with a required `reason` of up to 1000 characters. Rejection sets `REJECTED`, returns `rejectionReason` in the
+detail, and allows edits and resubmission. Inventory changes only on confirmation.
+
 Implemented by the lead (2026-10-03, decision F-D7); L4 maintains it. Design §22 "Excel workflow": template →
-upload → parse → preview → validate → correct → DRAFT receipt → confirm.
+upload → parse → preview → validate → correct → DRAFT receipt → submit → Store Owner decision.
 
 | Method | Route | Body | Response |
 |---|---|---|---|
@@ -389,7 +408,7 @@ Rules:
 - `import` refuses with **422** when any row has an error — `detail` = "N of M rows are invalid…", `errors` =
   `{ "row 3": ["LotNumber: A lot number is required for this product."] }` — and saves nothing. A successful import
   creates one DRAFT receipt with `source_type = EXCEL_TEMPLATE` and `source_file_name` = the uploaded name without
-  any client path (the file itself is not stored); it is then edited and confirmed with the existing endpoints.
+  any client path (the file itself is not stored). Staff can edit and submit it for the Store Owner's decision.
 - Import validates again in its transaction. A repeated submission of the same header and Excel data returns
   the existing active receipt. A reused supplier invoice on a different active receipt returns **409**.
 - Confirmation rechecks Excel line rules and invoice reuse within the existing inventory posting transaction.

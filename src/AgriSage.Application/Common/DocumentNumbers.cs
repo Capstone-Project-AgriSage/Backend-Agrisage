@@ -18,8 +18,9 @@ public static class DocumentNumbers
     public const string Refund = "RF";
     public const string DebtEntry = "DE";
     public const string DiagnosisCase = "DG";
+    public const string PurchasePlan = "KH";
 
-    public static string Format(string prefix, DateOnly day, int sequence) => $"{prefix}-{day:yyyyMMdd}-{sequence:D4}";
+    public static string Format(string prefix, DateOnly day, long sequence) => $"{prefix}-{day:yyyyMMdd}-{sequence:D4}";
 
     // The sequence part of a number of the same prefix and day, or 0 when it does not follow the format.
     public static int SequenceOf(string number, string prefix, DateOnly day)
@@ -53,11 +54,7 @@ public static class DocumentNumbers
             day,
             cancellationToken);
 
-    public static Task<string> NextMovementNumberAsync(
-        IAgriSageDbContext context, Guid storeId, DateOnly day, CancellationToken cancellationToken) =>
-        NextAsync(
-            context.StockMovements.IgnoreQueryFilters().AsNoTracking().Where(m => m.StoreId == storeId).Select(m => m.MovementNumber),
-            StockMovement,
-            day,
-            cancellationToken);
+    public static async Task<string> NextMovementNumberAsync(
+        IAgriSageDbContext context, DateOnly day, CancellationToken cancellationToken) =>
+        Format(StockMovement, day, await context.NextStockMovementSequenceAsync(cancellationToken));
 }

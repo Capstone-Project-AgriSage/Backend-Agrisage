@@ -35,6 +35,7 @@ internal sealed class StockMovementConfiguration : EntityConfiguration<StockMove
         builder.HasMany(movement => movement.Items).WithOne().HasForeignKey(item => item.StockMovementId);
 
         builder.HasIndex(movement => new { movement.StoreId, movement.OccurredAt }).IsDescending(false, true);
+        builder.HasIndex(movement => new { movement.StoreId, movement.PostedAt }).IsDescending(false, true);
         builder.HasIndex(movement => new { movement.MovementType, movement.OccurredAt }).IsDescending(false, true);
     }
 }

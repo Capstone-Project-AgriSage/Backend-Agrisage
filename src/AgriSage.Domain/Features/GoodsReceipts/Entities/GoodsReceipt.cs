@@ -6,7 +6,7 @@ using AgriSage.Domain.Features.Suppliers.Entities;
 
 namespace AgriSage.Domain.Features.GoodsReceipts.Entities;
 
-// Aggregate root for Goods Receipt Items. Only DRAFT receipts may be edited; CONFIRMED receipts are
+// Aggregate root for Goods Receipt Items. Draft and rejected receipts may be edited; confirmed receipts are
 // immutable and corrected through reversal/adjustment. Inventory posting is not part of this entity.
 public sealed class GoodsReceipt : SoftDeletableEntity
 {
@@ -28,7 +28,9 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         string? supplierInvoiceNumber = null,
         DateOnly? supplierInvoiceDate = null,
         string? note = null,
-        Guid? receiptId = null) : base(receiptId ?? TimeOrderedId.New())
+        Guid? receiptId = null,
+        string? supplierDeliveryReference = null,
+        Guid? purchasePlanId = null) : base(receiptId ?? TimeOrderedId.New())
     {
         StoreId = storeId;
         ReceiptNumber = Guard.NotNullOrWhiteSpace(receiptNumber);
@@ -36,7 +38,8 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         SourceFileName = sourceFileName;
         SourceFileUrl = sourceFileUrl;
         Status = GoodsReceiptStatus.Draft;
-        UpdateHeader(supplierId, supplierInvoiceNumber, supplierInvoiceDate, receivedAt, receivedBy, note);
+        PurchasePlanId = purchasePlanId;
+        UpdateHeader(supplierId, supplierInvoiceNumber, supplierInvoiceDate, receivedAt, receivedBy, note, supplierDeliveryReference);
     }
 
     public Guid StoreId { get; private set; }
@@ -48,6 +51,8 @@ public sealed class GoodsReceipt : SoftDeletableEntity
     public string ReceiptNumber { get; private set; } = null!;
 
     public string? SupplierInvoiceNumber { get; private set; }
+    public string? SupplierDeliveryReference { get; private set; }
+    public Guid? PurchasePlanId { get; private set; }
 
     public DateOnly? SupplierInvoiceDate { get; private set; }
 
@@ -79,7 +84,16 @@ public sealed class GoodsReceipt : SoftDeletableEntity
 
     public string? CancelReason { get; private set; }
 
+    public string? RejectionReason { get; private set; }
+
     public IReadOnlyCollection<GoodsReceiptItem> Items => _items.AsReadOnly();
+
+    public void MarkReversed()
+    {
+        if (Status != GoodsReceiptStatus.Confirmed)
+            throw new DomainException("Only a confirmed receipt can be reversed.");
+        Status = GoodsReceiptStatus.Reversed;
+    }
 
     public void UpdateHeader(
         Guid supplierId,
@@ -87,12 +101,14 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         DateOnly? supplierInvoiceDate,
         DateTimeOffset receivedAt,
         Guid receivedBy,
-        string? note)
+        string? note,
+        string? supplierDeliveryReference = null)
     {
-        EnsureDraft();
+        EnsureEditable();
 
         SupplierId = supplierId;
         SupplierInvoiceNumber = supplierInvoiceNumber;
+        SupplierDeliveryReference = supplierDeliveryReference;
         SupplierInvoiceDate = supplierInvoiceDate;
         ReceivedAt = receivedAt;
         ReceivedBy = receivedBy;
@@ -111,7 +127,7 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         DateOnly? expiryDate = null,
         string? note = null)
     {
-        EnsureDraft();
+        EnsureEditable();
 
         if (storeProduct.IsDeleted || productPackaging.IsDeleted)
         {
@@ -147,7 +163,7 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         DateOnly? expiryDate,
         string? note)
     {
-        EnsureDraft();
+        EnsureEditable();
 
         GetActiveItem(itemId)
             .Update(receivedQuantity, purchaseUnitCost, supplierLotNumber, manufacturingDate, expiryDate, note);
@@ -157,18 +173,37 @@ public sealed class GoodsReceipt : SoftDeletableEntity
 
     public void RemoveItem(Guid itemId, Guid? deletedBy, DateTimeOffset deletedAt)
     {
-        EnsureDraft();
+        EnsureEditable();
 
         GetActiveItem(itemId).RemoveFromAggregate(deletedBy, deletedAt);
 
         RecalculateTotals();
     }
 
+    public void SubmitForApproval()
+    {
+        EnsureEditable();
+
+        if (_items.All(item => item.IsDeleted))
+            throw new DomainException($"Goods receipt '{ReceiptNumber}' needs at least one item before submission.");
+
+        Status = GoodsReceiptStatus.PendingApproval;
+        RejectionReason = null;
+    }
+
+    public void Reject(string reason)
+    {
+        EnsurePendingApproval();
+
+        RejectionReason = Guard.NotNullOrWhiteSpace(reason);
+        Status = GoodsReceiptStatus.Rejected;
+    }
+
     // The Inventory Lot of every active item is resolved by the confirmation workflow and passed in (item id → lot id);
     // an item without a lot, or an unknown item id, is rejected before anything changes.
     public void Confirm(Guid confirmedBy, DateTimeOffset confirmedAt, IReadOnlyDictionary<Guid, Guid> inventoryLotIdsByItemId)
     {
-        EnsureDraft();
+        EnsurePendingApproval();
 
         var activeItems = _items.Where(i => !i.IsDeleted).ToList();
         if (activeItems.Count == 0)
@@ -196,10 +231,10 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         ConfirmedAt = confirmedAt;
     }
 
-    // Only DRAFT receipts can be cancelled; CONFIRMED receipts are corrected via reversal/adjustment.
+    // Editable receipts can be cancelled; confirmed receipts are corrected via reversal/adjustment.
     public void Cancel(Guid cancelledBy, DateTimeOffset cancelledAt, string? reason = null)
     {
-        EnsureDraft();
+        EnsureEditable();
 
         Status = GoodsReceiptStatus.Cancelled;
         CancelledBy = cancelledBy;
@@ -207,14 +242,20 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         CancelReason = reason;
     }
 
-    protected override void EnsureCanBeDeleted() => EnsureDraft();
+    protected override void EnsureCanBeDeleted() => EnsureEditable();
 
-    private void EnsureDraft()
+    private void EnsureEditable()
     {
-        if (Status != GoodsReceiptStatus.Draft)
+        if (Status is not (GoodsReceiptStatus.Draft or GoodsReceiptStatus.Rejected))
         {
-            throw new DomainException($"Goods receipt '{ReceiptNumber}' is {Status}; only DRAFT receipts can be changed.");
+            throw new DomainException($"Goods receipt '{ReceiptNumber}' is {Status}; only draft or rejected receipts can be changed.");
         }
+    }
+
+    private void EnsurePendingApproval()
+    {
+        if (Status != GoodsReceiptStatus.PendingApproval)
+            throw new DomainException($"Goods receipt '{ReceiptNumber}' must be submitted for approval first.");
     }
 
     private GoodsReceiptItem GetActiveItem(Guid itemId) =>

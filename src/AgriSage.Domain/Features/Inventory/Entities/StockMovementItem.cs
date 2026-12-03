@@ -9,7 +9,8 @@ public sealed class StockMovementItem : SoftDeletableChildEntity
     {
     }
 
-    internal StockMovementItem(Guid stockMovementId, Guid inventoryLotId, LotBalanceChange change, string? note)
+    internal StockMovementItem(Guid stockMovementId, Guid inventoryLotId, LotBalanceChange change, string? note,
+        Guid? goodsReceiptItemId)
     {
         StockMovementId = stockMovementId;
         InventoryLotId = inventoryLotId;
@@ -19,11 +20,13 @@ public sealed class StockMovementItem : SoftDeletableChildEntity
         QuantityOnHandAfter = change.QuantityOnHandAfter;
         TotalCostValueAfter = change.TotalCostValueAfter;
         Note = note;
+        GoodsReceiptItemId = goodsReceiptItemId;
     }
 
     public Guid StockMovementId { get; private set; }
 
     public Guid InventoryLotId { get; private set; }
+    public Guid? GoodsReceiptItemId { get; private set; }
 
     // Positive = stock increase, negative = stock decrease.
     public long QuantityDeltaBase { get; private set; }

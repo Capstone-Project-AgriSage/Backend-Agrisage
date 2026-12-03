@@ -943,6 +943,7 @@ confirmed_by            uuid NULL FK users.id
 cancelled_at            timestamptz NULL
 cancelled_by            uuid NULL FK users.id
 cancel_reason           varchar(1000) NULL
+rejection_reason        varchar(1000) NULL
 
 created_at              timestamptz NOT NULL
 updated_at              timestamptz NOT NULL
@@ -961,8 +962,11 @@ Statuses:
 
 ```text
 DRAFT
+PENDING_APPROVAL
+REJECTED
 CONFIRMED
 CANCELLED
+REVERSED
 ```
 
 Constraints:
@@ -976,7 +980,10 @@ total_amount >= 0
 Business rules:
 
 ```text
-Only DRAFT receipts may be directly edited.
+DRAFT and REJECTED receipts may be directly edited and submitted for approval.
+
+PENDING_APPROVAL receipts are locked for editing. The Store Owner may confirm stock entry
+or reject the receipt with a reason. Rejected receipts can be edited and submitted again.
 
 CONFIRMED receipts are immutable with respect to inventory-affecting fields.
 
@@ -993,7 +1000,8 @@ AgriSage Excel Template
 → Preview
 → Validate
 → Correct
-→ Confirm
+→ Submit for approval
+→ Store Owner decision
 ```
 
 ---
@@ -1476,6 +1484,13 @@ stocktakes.id
 
 No redundant reverse movement FK is stored in `stocktakes`.
 
+Stocktake setup persists `scope_product_ids` (nullable uuid array, null = all unless a category
+is present), `category_id` and `assigned_to` (optional references), `include_empty_lots`,
+`blind_counting` and `reason` (at most 100 characters). Draft rows are a preview of the
+scope. Starting refreshes the lot set and stock snapshot under balance locks; active sheets
+cannot count the same lot concurrently. Blind counting masks stock and discrepancy data
+until all physical counts are recorded.
+
 Recommended indexes:
 
 ```text
@@ -1673,11 +1688,16 @@ Recommended indexes:
 
 ## 7.1 Confirm Goods Receipt
 
+Purchase plans keep a unique store-scoped `plan_number`, `committed_at`, and an optional note.
+Each plan line can store an estimated cost per purchase package. Committed plans contribute only their remaining
+quantities to replenishment. Goods receipt approval, reversal and supplier replacement returns update the received
+quantities in the same transaction as their stock movements.
+
 Atomic transaction:
 
 ```text
-Lock related Lot Balance rows
-→ Validate Receipt = DRAFT
+Lock the store and receipt
+→ Validate Store Owner and Receipt = PENDING_APPROVAL
 → Resolve/Create Inventory Lots
 → Create STOCK_IN Movement
 → Post Stock Movement Items
@@ -2411,7 +2431,8 @@ Cash flow:
 
 ```text
 Cash received
-→ Store Owner / Sales Staff confirms
+→ Staff submits the receipt for approval
+→ Store Owner approves stock entry or rejects the receipt with a reason so staff can revise and resubmit
 → status = PAID
 → confirmation_source = STAFF
 ```

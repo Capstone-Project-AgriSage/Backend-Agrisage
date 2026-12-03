@@ -45,12 +45,10 @@ public sealed class StockAdjustmentPosting(IAgriSageDbContext context, IDateTime
 
         var now = clock.UtcNow;
         var day = BusinessCalendar.Today(now);
-        var first = await DocumentNumbers.NextMovementNumberAsync(context, storeId, day, token);
-        var sequence = DocumentNumbers.SequenceOf(first, DocumentNumbers.StockMovement, day);
         var movements = new List<StockMovement>();
         foreach (var group in groups)
         {
-            var movement = new StockMovement(storeId, DocumentNumbers.Format(DocumentNumbers.StockMovement, day, sequence++),
+            var movement = new StockMovement(storeId, await DocumentNumbers.NextMovementNumberAsync(context, day, token),
                 group.Key ? StockMovementType.AdjustmentIn : StockMovementType.AdjustmentOut, now, actorId,
                 stocktakeId: stocktakeId, reasonCode: reasonCode, reason: reason);
             foreach (var line in group.OrderBy(l => l.Lot.Id))

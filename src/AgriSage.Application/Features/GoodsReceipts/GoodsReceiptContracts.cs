@@ -28,18 +28,24 @@ public sealed record CreateGoodsReceiptRequest(
     string? SupplierInvoiceNumber = null,
     DateOnly? SupplierInvoiceDate = null,
     string? Note = null,
-    IReadOnlyList<GoodsReceiptItemRequest>? Items = null);
+    IReadOnlyList<GoodsReceiptItemRequest>? Items = null,
+    Guid? OperationKey = null,
+    string? SupplierDeliveryReference = null,
+    Guid? PurchasePlanId = null);
 
 public sealed record UpdateGoodsReceiptRequest(
     Guid SupplierId,
     DateTimeOffset ReceivedAt,
     string? SupplierInvoiceNumber = null,
     DateOnly? SupplierInvoiceDate = null,
-    string? Note = null);
+    string? Note = null,
+    string? SupplierDeliveryReference = null);
 
 public sealed record CancelGoodsReceiptRequest(string? Reason = null);
 
-// Status: DRAFT / CONFIRMED / CANCELLED. FromDate / ToDate are Vietnam calendar days (inclusive) of received_at.
+public sealed record RejectGoodsReceiptRequest(string Reason);
+
+// FromDate / ToDate are Vietnam calendar days (inclusive) of received_at.
 public sealed record GoodsReceiptListRequest : PaginationRequest
 {
     public string? Status { get; init; }
@@ -71,7 +77,8 @@ public sealed record GoodsReceiptItemResponse(
     DateOnly? ManufacturingDate,
     DateOnly? ExpiryDate,
     Guid? InventoryLotId,
-    string? Note);
+    string? Note,
+    long ReturnedBaseQuantity = 0);
 
 public sealed record GoodsReceiptResponse(
     Guid Id,
@@ -93,7 +100,11 @@ public sealed record GoodsReceiptResponse(
     Guid? CancelledBy,
     string? CancelReason,
     Guid? StockMovementId,
-    IReadOnlyList<GoodsReceiptItemResponse> Items);
+    IReadOnlyList<GoodsReceiptItemResponse> Items,
+    string? SupplierDeliveryReference = null,
+    Guid? PurchasePlanId = null,
+    IReadOnlyList<ReceiptCorrectionView>? Corrections = null,
+    string? RejectionReason = null);
 
 public sealed record GoodsReceiptListItem(
     Guid Id,
@@ -125,10 +136,14 @@ public interface IGoodsReceiptService
 
     Task<GoodsReceiptResponse> CancelAsync(Guid id, CancelGoodsReceiptRequest request, CancellationToken cancellationToken);
 
-    // Soft delete of a DRAFT receipt.
+    // Soft delete of an editable receipt.
     Task DeleteAsync(Guid id, CancellationToken cancellationToken);
 
+    Task<GoodsReceiptResponse> SubmitAsync(Guid id, CancellationToken cancellationToken);
+
+    Task<GoodsReceiptResponse> RejectAsync(Guid id, RejectGoodsReceiptRequest request, CancellationToken cancellationToken);
+
     // Creates or finds the lots, adds the stock at the weighted average cost, posts a STOCK_IN movement and marks the
-    // receipt CONFIRMED, all in one transaction. Admin and Store Owner only.
+    // receipt CONFIRMED, all in one transaction. Store Owner only.
     Task<GoodsReceiptResponse> ConfirmAsync(Guid id, CancellationToken cancellationToken);
 }

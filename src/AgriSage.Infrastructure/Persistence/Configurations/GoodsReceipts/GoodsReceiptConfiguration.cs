@@ -1,4 +1,5 @@
 using AgriSage.Domain.Features.GoodsReceipts.Entities;
+using AgriSage.Domain.Features.Inventory.Entities;
 using AgriSage.Domain.Features.Stores.Entities;
 using AgriSage.Infrastructure.Persistence.Configurations.Common;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +16,7 @@ internal sealed class GoodsReceiptConfiguration : EntityConfiguration<GoodsRecei
     {
         builder.Property(receipt => receipt.ReceiptNumber).HasMaxLength(50);
         builder.Property(receipt => receipt.SupplierInvoiceNumber).HasMaxLength(100);
+        builder.Property(receipt => receipt.SupplierDeliveryReference).HasMaxLength(100);
         builder.Property(receipt => receipt.SourceType).HasMaxLength(20);
         builder.Property(receipt => receipt.SourceFileName).HasMaxLength(255);
         builder.Property(receipt => receipt.SourceFileUrl).HasMaxLength(1000);
@@ -23,8 +25,10 @@ internal sealed class GoodsReceiptConfiguration : EntityConfiguration<GoodsRecei
         builder.Property(receipt => receipt.TotalAmount).IsMoney().HasDbDefault(0m);
         builder.Property(receipt => receipt.Note).HasMaxLength(1000);
         builder.Property(receipt => receipt.CancelReason).HasMaxLength(1000);
+        builder.Property(receipt => receipt.RejectionReason).HasMaxLength(1000);
 
         builder.HasReference<GoodsReceipt, Store>(receipt => receipt.StoreId);
+        builder.HasReference<GoodsReceipt, PurchasePlan>(receipt => receipt.PurchasePlanId);
         builder.HasOne(receipt => receipt.Supplier).WithMany().HasForeignKey(receipt => receipt.SupplierId);
         builder.HasUserReference(receipt => receipt.ReceivedBy);
         builder.HasUserReference(receipt => receipt.ConfirmedBy);

@@ -8,7 +8,24 @@ namespace AgriSage.Application.Features.Inventory;
 
 public sealed partial class InventoryService
 {
+    private static readonly string[] MeasuredUnits = ["KG", "GRAM", "LITER", "ML"];
+
     public async Task<PagedResult<StockSummaryItem>> GetStockSummaryAsync(
+        StockSummaryRequest request, CancellationToken cancellationToken)
+    {
+        var query = await FilterStockSummaryAsync(request, cancellationToken);
+        var total = await query.LongCountAsync(cancellationToken);
+        var rows = await query.Skip(request.Skip).Take(request.PageSize).ToListAsync(cancellationToken);
+        return new(rows.Select(ToSummaryItem).ToList(), request.Page, request.PageSize, total);
+    }
+
+    public async Task<IReadOnlyList<StockSummaryItem>> GetStockSummaryExportAsync(StockSummaryRequest request, CancellationToken cancellationToken)
+    {
+        var query = await FilterStockSummaryAsync(request, cancellationToken);
+        return (await query.ToListAsync(cancellationToken)).Select(ToSummaryItem).ToList();
+    }
+
+    private async Task<IOrderedQueryable<SummaryRow>> FilterStockSummaryAsync(
         StockSummaryRequest request, CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
@@ -39,17 +56,15 @@ public sealed partial class InventoryService
         if (request.HasSellableStock is { } sellable)
             query = sellable ? query.Where(r => r.Sellable > 0) : query.Where(r => r.Sellable <= 0);
 
-        var total = await query.LongCountAsync(cancellationToken);
-        var rows = await query.OrderBy(r => r.Sku).ThenBy(r => r.StoreProductId)
-            .Skip(request.Skip).Take(request.PageSize).ToListAsync(cancellationToken);
-        var items = rows.Select(r => new StockSummaryItem(
+        return query.OrderBy(r => r.Sku).ThenBy(r => r.StoreProductId);
+    }
+
+    private static StockSummaryItem ToSummaryItem(SummaryRow r) => new(
             r.StoreProductId, r.Sku, r.ProductName, r.BaseUnit, r.OnHand, r.Reserved, r.OnHand - r.Reserved,
             r.Sellable, r.StockValue, r.MinStockLevelBase,
             r.MinStockLevelBase is not null && r.Sellable < r.MinStockLevelBase,
-            r.NearestExpiryDate, r.LotCount)).ToList();
-
-        return new PagedResult<StockSummaryItem>(items, request.Page, request.PageSize, total);
-    }
+            r.NearestExpiryDate, r.LotCount, r.MaxStockLevelBase,
+            MeasuredUnits.Contains(r.BaseUnit) ? r.DisplayPackaging : null, r.ImageUrl, r.Description, r.ReplenishmentMethod);
 
     public async Task<PagedResult<InventoryAlertItem>> GetAlertsAsync(
         InventoryAlertsRequest request, CancellationToken cancellationToken)
@@ -83,7 +98,8 @@ public sealed partial class InventoryService
             LotStatus = l.Status,
             OnHand = l.Balance.QuantityOnHand,
             Reserved = l.Balance.QuantityReserved,
-            MinStockLevelBase = l.StoreProduct.MinStockLevelBase
+            MinStockLevelBase = l.StoreProduct.MinStockLevelBase,
+            MaxStockLevelBase = l.StoreProduct.MaxStockLevelBase
         });
         var summaries = SummaryQuery(storeId, today);
         if (request.CategoryId is { } category) summaries = summaries.Where(r => r.CategoryId == category);
@@ -105,20 +121,28 @@ public sealed partial class InventoryService
                 LotStatus = null,
                 OnHand = r.OnHand,
                 Reserved = r.Reserved,
-                MinStockLevelBase = r.MinStockLevelBase
+                MinStockLevelBase = r.MinStockLevelBase,
+                MaxStockLevelBase = r.MaxStockLevelBase
             });
 
         var outOfStockAlerts = summaries.Where(r => r.EligibleProduct && r.Sellable <= 0).Select(r => new AlertRow {
             Type = "OUT_OF_STOCK", StoreProductId = r.StoreProductId, Sku = r.Sku, ProductName = r.ProductName,
             InventoryLotId = null, LotNumber = null, ExpiryDate = null, LotStatus = null,
-            OnHand = r.OnHand, Reserved = r.Reserved, MinStockLevelBase = r.MinStockLevelBase
+            OnHand = r.OnHand, Reserved = r.Reserved, MinStockLevelBase = r.MinStockLevelBase, MaxStockLevelBase = r.MaxStockLevelBase
+        });
+        var overstock = summaries.Where(r => r.MaxStockLevelBase != null && r.OnHand > r.MaxStockLevelBase).Select(r => new AlertRow
+        {
+            Type = "OVERSTOCK", StoreProductId = r.StoreProductId, Sku = r.Sku, ProductName = r.ProductName,
+            InventoryLotId = null, LotNumber = null, ExpiryDate = null, LotStatus = null,
+            OnHand = r.OnHand, Reserved = r.Reserved, MinStockLevelBase = r.MinStockLevelBase, MaxStockLevelBase = r.MaxStockLevelBase
         });
         var query = type switch
         {
             "LOW_STOCK" => lowStockAlerts,
             "OUT_OF_STOCK" => outOfStockAlerts,
+            "OVERSTOCK" => overstock,
             "EXPIRING" or "EXPIRED" => lotAlerts.Where(r => r.Type == type),
-            _ => lotAlerts.Concat(lowStockAlerts).Concat(outOfStockAlerts)
+            _ => lotAlerts.Concat(lowStockAlerts).Concat(outOfStockAlerts).Concat(overstock)
         };
         var total = await query.LongCountAsync(cancellationToken);
         // All alert types share one count and one stable, SQL-side page.
@@ -129,7 +153,7 @@ public sealed partial class InventoryService
             r.Type, r.StoreProductId, r.Sku, r.ProductName, r.InventoryLotId, r.LotNumber, r.ExpiryDate,
             r.ExpiryDate is { } expiry ? expiry.DayNumber - today.DayNumber : null,
             r.LotStatus is { } status ? EnumText.Format(status) : null,
-            r.OnHand, r.Reserved, r.MinStockLevelBase)).ToList();
+            r.OnHand, r.Reserved, r.MinStockLevelBase, r.MaxStockLevelBase)).ToList();
 
         return new PagedResult<InventoryAlertItem>(items, request.Page, request.PageSize, total);
     }
@@ -191,7 +215,16 @@ public sealed partial class InventoryService
                    ProductSku = sp.Product.Sku,
                    ProductName = sp.Product.Name,
                    BaseUnit = sp.Product.Packagings.Where(p => p.IsBaseUnit).Select(p => p.Unit.Code).FirstOrDefault() ?? "",
+                   DisplayPackaging = sp.Product.Packagings
+                       .Where(p => !p.IsBaseUnit && p.Status == PackagingStatus.Active && (p.IsSaleUnit || p.IsPurchaseUnit)
+                           && !MeasuredUnits.Contains(p.Unit.Code))
+                       .OrderByDescending(p => p.IsSaleUnit).ThenBy(p => p.ConversionToBase).ThenBy(p => p.Id)
+                       .Select(p => new StockDisplayPackaging(p.Unit.Code, p.ConversionToBase)).FirstOrDefault(),
+                   ImageUrl = sp.Product.ImageUrl,
+                   Description = sp.Product.Description,
+                   ReplenishmentMethod = sp.ReplenishmentMethod,
                    MinStockLevelBase = sp.MinStockLevelBase,
+                   MaxStockLevelBase = sp.MaxStockLevelBase,
                    OnHand = (long?)total.OnHand ?? 0,
                    Reserved = (long?)total.Reserved ?? 0,
                    Sellable = (long?)total.Sellable ?? 0,
@@ -210,11 +243,16 @@ public sealed partial class InventoryService
         public string ProductSku { get; init; } = null!;
         public string ProductName { get; init; } = null!;
         public string BaseUnit { get; init; } = null!;
+        public StockDisplayPackaging? DisplayPackaging { get; init; }
+        public string? ImageUrl { get; init; }
+        public string? Description { get; init; }
+        public string? ReplenishmentMethod { get; init; }
         public long OnHand { get; init; }
         public long Reserved { get; init; }
         public long Sellable { get; init; }
         public decimal StockValue { get; init; }
         public long? MinStockLevelBase { get; init; }
+        public long? MaxStockLevelBase { get; init; }
         public DateOnly? NearestExpiryDate { get; init; }
         public int LotCount { get; init; }
     }
@@ -232,5 +270,6 @@ public sealed partial class InventoryService
         public long OnHand { get; init; }
         public long Reserved { get; init; }
         public long? MinStockLevelBase { get; init; }
+        public long? MaxStockLevelBase { get; init; }
     }
 }

@@ -14,6 +14,14 @@ public sealed class StockAdjustmentService(IAgriSageDbContext context, IRowLockS
         var actor = await InventoryActors.RequireManagerAsync(currentUser, permissions, "STOCK_ADJUSTMENTS.CREATE", token);
         var storeId = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
+        InventoryWriteReplay<StockAdjustmentRequest>? replay = null;
+        if (request.OperationKey is { } key)
+        {
+            await locks.LockStoreAsync(storeId, token);
+            replay = new(context, storeId, actor, "STOCK_ADJUSTMENT", key, request);
+            if (await replay.FindAsync(token) is { } previous)
+                return await inventory.GetMovementAsync(previous.ResultId, token);
+        }
         var ids = request.Lines.Select(l => l.InventoryLotId).ToArray();
         await locks.LockLotBalancesAsync(ids, token);
         var lots = await context.InventoryLots.Include(l => l.Balance)
@@ -34,6 +42,7 @@ public sealed class StockAdjustmentService(IAgriSageDbContext context, IRowLockS
             new { movements.Single().MovementNumber, reasonCode = request.ReasonCode.Trim().ToUpperInvariant(),
                 lots = lots.Values.OrderBy(l => l.Id).Select(l => new
                     { l.Id, l.Balance.QuantityOnHand, l.Balance.TotalCostValue }).ToArray() }, request.Note.Trim());
+        replay?.Record(movements.Single().Id, movements.Single().OccurredAt);
         await context.SaveChangesAsync(token);
         var response = await inventory.GetMovementAsync(movements.Single().Id, token);
         await transaction.CommitAsync(token);

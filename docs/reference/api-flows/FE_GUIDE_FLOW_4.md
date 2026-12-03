@@ -15,8 +15,8 @@
 - `/agent/inventory/seasonal-rules`: CRUD bằng 5 endpoint đã ghi trong FLOW_4. Sửa gửi `version`
   đọc từ detail mới nhất; 409 yêu cầu tải lại. `isActive=true` trên PUT có thể bật lại quy tắc đã ngừng.
   Đây là lịch nhập hàng, độc lập với lịch công nợ `/agent/crop-seasons` đang được đề xuất.
-- `/agent/inventory/reports/planning`: tốc độ bán và rủi ro hạn dùng; tìm kiếm, lọc, KPI,
-  phân trang và popup chi tiết. Không gọi tốc độ bán là vòng quay vốn vì chưa có tồn bình quân lịch sử.
+- `/agent/inventory/reports/planning`: rủi ro hạn dùng; tìm kiếm, lọc, KPI,
+  phân trang và popup chi tiết.
 - Báo cáo kho hiện tại hỗ trợ search SKU/tên; Xuất Excel dùng cùng kỳ/danh mục/search qua
   GET `/api/reports/inventory-movement/export`. Cả file và KPI giữ dữ liệu toàn bộ kết quả lọc.
 - Quyền REPLENISHMENT.READ, SEASONAL_RULES.READ/MANAGE và REPORTS.READ áp dụng ở menu,

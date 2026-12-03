@@ -29,7 +29,9 @@ public sealed record ReplenishmentItem(Guid StoreProductId, string Sku, string P
     long SoldBaseQuantity, int ObservedDays, int SaleDays, string Priority, string DataStatus,
     IReadOnlyList<string> ReasonCodes, string Explanation, IReadOnlyList<string> Warnings,
     IReadOnlyList<SeasonalInfluence> Seasons, IReadOnlyList<ForecastPoint> Forecast,
-    string Method, string? PreferredSupplierName);
+    string Method, string? PreferredSupplierName,
+    Guid? PreferredSupplierId = null, long PendingBaseQuantity = 0, long IncomingInTimeBaseQuantity = 0,
+    DateOnly? NextExpectedReceiptOn = null, decimal? EstimatedPurchaseUnitCost = null);
 public sealed record ReplenishmentSummary(long TotalProducts, long OutOfStock, long HighPriority,
     long NeedsConfiguration, long InsufficientHistory, long SeasonalProducts);
 public sealed record ReplenishmentPage(IReadOnlyList<ReplenishmentItem> Items, int Page, int PageSize,

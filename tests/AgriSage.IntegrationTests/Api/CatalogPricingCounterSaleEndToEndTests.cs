@@ -76,6 +76,7 @@ public sealed class CatalogPricingCounterSaleEndToEndTests(StaffHttpTests.StaffA
             supplierId = Id(supplier),
             items = new[] { new { storeProductId, productPackagingId = box10, receivedQuantity = 5L, purchaseUnitCost = 1_500_000m, supplierLotNumber = "LOT-AMI", expiryDate = new DateOnly(2028, 3, 31) } },
         }, token), token);
+        await OkAsync(await owner.PostAsync($"/api/goods-receipts/{Id(receipt)}/submit", null, token), token);
         var lotId = (await OkAsync(await owner.PostAsync($"/api/goods-receipts/{Id(receipt)}/confirm", null, token), token))
             .GetProperty("items")[0].GetProperty("inventoryLotId").GetGuid();
         await OkAsync(await owner.PostAsync($"/api/store-products/{storeProductId}/mark-sellable", null, token), token);

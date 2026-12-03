@@ -35,6 +35,7 @@ public class GoodsReceiptTests
         var second = receipt.AddItem(_storeProduct, _bottle, 2, 10m);
         var lots = LotsFor(receipt);
 
+        receipt.SubmitForApproval();
         receipt.Confirm(StaffId, Now, lots);
 
         Assert.Equal(lots[first.Id], first.InventoryLotId);
@@ -47,6 +48,7 @@ public class GoodsReceiptTests
         var receipt = CreateReceipt();
         var item = receipt.AddItem(_storeProduct, _box, 1, 100m);
         receipt.AddItem(_storeProduct, _bottle, 2, 10m);
+        receipt.SubmitForApproval();
 
         Assert.Throws<DomainException>(() => receipt.Confirm(StaffId, Now, new Dictionary<Guid, Guid> { [item.Id] = Guid.NewGuid() }));
         Assert.Throws<DomainException>(() => receipt.Confirm(StaffId, Now, new Dictionary<Guid, Guid>()));
@@ -54,7 +56,7 @@ public class GoodsReceiptTests
         withUnknown[Guid.NewGuid()] = Guid.NewGuid();
         Assert.Throws<DomainException>(() => receipt.Confirm(StaffId, Now, withUnknown));
 
-        Assert.Equal(GoodsReceiptStatus.Draft, receipt.Status);
+        Assert.Equal(GoodsReceiptStatus.PendingApproval, receipt.Status);
         Assert.Null(item.InventoryLotId);
         Assert.Null(receipt.ConfirmedBy);
     }
@@ -67,6 +69,7 @@ public class GoodsReceiptTests
         var removed = receipt.AddItem(_storeProduct, _bottle, 2, 10m);
         receipt.RemoveItem(removed.Id, StaffId, Now);
 
+        receipt.SubmitForApproval();
         receipt.Confirm(StaffId, Now, new Dictionary<Guid, Guid> { [kept.Id] = Guid.NewGuid() });
 
         Assert.NotNull(kept.InventoryLotId);
@@ -126,6 +129,7 @@ public class GoodsReceiptTests
     {
         var receipt = CreateReceipt();
         var item = receipt.AddItem(_storeProduct, _box, 1, 100m);
+        receipt.SubmitForApproval();
         receipt.Confirm(StaffId, Now, LotsFor(receipt));
 
         Assert.Throws<DomainException>(() => item.MarkDeleted(StaffId, Now));
@@ -180,7 +184,7 @@ public class GoodsReceiptTests
         var item = receipt.AddItem(_storeProduct, _box, 1, 100m);
         receipt.RemoveItem(item.Id, StaffId, Now);
 
-        Assert.Throws<DomainException>(() => receipt.Confirm(StaffId, Now, LotsFor(receipt)));
+        Assert.Throws<DomainException>(() => receipt.SubmitForApproval());
         Assert.Equal(GoodsReceiptStatus.Draft, receipt.Status);
     }
 
@@ -190,6 +194,7 @@ public class GoodsReceiptTests
         var receipt = CreateReceipt();
         receipt.AddItem(_storeProduct, _box, 1, 100m);
 
+        receipt.SubmitForApproval();
         receipt.Confirm(StaffId, Now, LotsFor(receipt));
 
         Assert.Equal(GoodsReceiptStatus.Confirmed, receipt.Status);
@@ -202,6 +207,7 @@ public class GoodsReceiptTests
     {
         var receipt = CreateReceipt();
         var item = receipt.AddItem(_storeProduct, _box, 1, 100m);
+        receipt.SubmitForApproval();
         receipt.Confirm(StaffId, Now, LotsFor(receipt));
 
         Assert.Throws<DomainException>(() => receipt.AddItem(_storeProduct, _box, 1, 100m));

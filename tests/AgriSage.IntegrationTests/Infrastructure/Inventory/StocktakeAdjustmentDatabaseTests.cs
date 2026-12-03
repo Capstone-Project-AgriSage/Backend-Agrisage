@@ -100,6 +100,45 @@ public class StocktakeAdjustmentDatabaseTests
     }
 
     [RealDbFact]
+    public async Task Blind_category_stocktake_refreshes_snapshot_and_requires_reasons_after_counting()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        await using var db = session.NewContext();
+        var categoryId = await db.StoreProducts.Where(p => p.Id == env.ProductId)
+            .Select(p => p.Product.CategoryId).SingleAsync(Token);
+        var draft = await env.Stocktake(s => s.CreateAsync(new(CategoryId: categoryId,
+            Reason: "Periodic", AssignedTo: env.CounterId, BlindCounting: true), Token));
+        Assert.True(draft.CountsHidden);
+        Assert.Equal("Periodic", draft.Reason);
+        Assert.All(draft.Items, i => Assert.Equal(0, i.SystemQuantitySnapshot));
+        env.Clock.Advance();
+        await env.Adjust(new StockAdjustmentLine(env.LotIds[0], 2));
+        env.Clock.Advance();
+        var started = await env.Start(draft.Id);
+        Assert.All(started.Items, i => Assert.Equal(started.StartedAt, i.SnapshotAt));
+        Assert.All(started.Items, i => Assert.Null(i.DifferenceQuantity));
+        await Assert.ThrowsAsync<ForbiddenException>(() => env.Stocktake(s => s.CountAsync(draft.Id,
+            new([new StocktakeCountRequest(started.Items[0].Id, 0)]), Token), manager: true));
+        var expanded = await env.Stocktake(s => s.AddLotAsync(draft.Id, new(env.LotIds[2]), Token));
+        Assert.Equal(3, expanded.Totals.Lines);
+        await Assert.ThrowsAsync<AgriSage.Domain.Common.Exceptions.DomainException>(() =>
+            env.Stocktake(s => s.AddLotAsync(draft.Id, new(env.LotIds[2]), Token)));
+        var reviewed = await env.Count(draft.Id, expanded.Items.Select(i =>
+            new StocktakeCountRequest(i.Id, i.InventoryLotId == env.LotIds[1] ? 10 : 0)).ToArray());
+        Assert.False(reviewed.CountsHidden);
+        var difference = Assert.Single(reviewed.Items, i => i.InventoryLotId == env.LotIds[0]);
+        Assert.Equal(12, difference.SystemQuantitySnapshot);
+        Assert.Equal(0, difference.CountedQuantity);
+        Assert.Equal("Test unit", difference.BaseUnit);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Stocktake(s => s.SubmitAsync(draft.Id, Token)));
+        await env.Count(draft.Id, new StocktakeCountRequest(difference.Id, 0, ReasonCode: "OTHER"));
+        var submitted = await env.Stocktake(s => s.SubmitAsync(draft.Id, Token));
+        Assert.Empty(submitted.Movements);
+        Assert.Single((await env.Complete(draft.Id)).Movements);
+    }
+
+    [RealDbFact]
     public async Task Manual_adjustments_post_signed_movements_with_average_cost_and_cost_for_empty_lots()
     {
         await using var session = await RealDb.Session.StartAsync();
@@ -289,7 +328,7 @@ public class StocktakeAdjustmentDatabaseTests
     }
 
     [RealDbFact]
-    public async Task Another_stocktake_adjusting_a_lot_after_count_requires_recount_before_approval()
+    public async Task Second_stocktake_cannot_start_until_the_first_finishes_and_uses_the_new_balance()
     {
         await using var session = await RealDb.Session.StartAsync();
         var env = await Prepare(session);
@@ -308,19 +347,15 @@ public class StocktakeAdjustmentDatabaseTests
         }
 
         var first = await SubmitShortage();
-        var second = await SubmitShortage();
+        var second = await env.Create();
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Start(second.Id));
         Assert.Equal("APPROVED", (await env.Complete(first)).Status);
 
-        var pending = await env.Get(second);
-        Assert.Equal(lotId, Assert.Single(pending.Items, i => i.IsStale).InventoryLotId);
-        var conflict = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(second));
-        Assert.Contains(lotId.ToString(), conflict.Errors!.Keys);
-
-        await env.Stocktake(s => s.RequestRecountAsync(second, new("Already adjusted on the first sheet"), Token), manager: true);
-        var recount = await env.Start(second);
-        Assert.Equal(8, Assert.Single(recount.Items, i => i.InventoryLotId == lotId).SystemQuantitySnapshot);
-        await env.Count(second, recount.Items.Select(i => new StocktakeCountRequest(i.Id, i.SystemQuantitySnapshot)).ToArray());
-        Assert.Empty((await env.Complete(second)).Movements);
+        var started = await env.Start(second.Id);
+        Assert.Equal(8, Assert.Single(started.Items, i => i.InventoryLotId == lotId).SystemQuantitySnapshot);
+        await env.Count(second.Id, started.Items.Select(i => new StocktakeCountRequest(i.Id, i.SystemQuantitySnapshot)).ToArray());
+        await env.Stocktake(s => s.SubmitAsync(second.Id, Token));
+        Assert.Empty((await env.Complete(second.Id)).Movements);
     }
 
     [RealDbFact]

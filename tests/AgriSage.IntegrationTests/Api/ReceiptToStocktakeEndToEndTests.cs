@@ -15,7 +15,7 @@ using static AgriSage.IntegrationTests.Api.EndToEndHost;
 namespace AgriSage.IntegrationTests.Api;
 
 // WF-04 end to end (BM04 TC-WF04-10): an Excel receipt with an expired row saves nothing; the correct sheet is previewed,
-// imported as a DRAFT and confirmed by sale staff, creating the lot (product + lot number + expiry) with STOCK_IN at the
+// imported as a DRAFT by sale staff and approved by the owner, creating the lot (product + lot number + expiry) with STOCK_IN at the
 // purchase cost; a stocktake starts right after the receipt (no waiting, design §35.24); a counter sale from the new lot
 // during the count makes only that line stale, it is refreshed at once and counted 2 bottles short; sale staff cannot
 // complete it, the owner does and the difference is posted; the lot's stock card balances (opening + in − out = closing
@@ -43,14 +43,44 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
         using (var s = e.Scope())
             Assert.False(await s.ServiceProvider.GetRequiredService<AgriSageDbContext>().GoodsReceipts.AnyAsync(token));
 
-        // The correct sheet: preview (nothing saved), import as a DRAFT, confirm.
+        // The correct sheet stays editable until staff submit it for the owner's decision.
         var sheet = Xlsx(["SKU", "Bottle", 100, 80_000, "LOT-E2E", new DateOnly(2028, 6, 30)]);
         await OkAsync(await staff.PostAsync("/api/goods-receipts/import/preview", Form(supplierId, sheet), token), token);
         var draft = await OkAsync(await staff.PostAsync("/api/goods-receipts/import", Form(supplierId, sheet), token), token);
         Assert.Equal("DRAFT", draft.GetProperty("status").GetString());
-        var confirmed = await OkAsync(await staff.PostAsync($"/api/goods-receipts/{draft.GetProperty("id").GetGuid()}/confirm", null, token), token);
+        var receiptId = draft.GetProperty("id").GetGuid();
+        var receiptUrl = $"/api/goods-receipts/{receiptId}";
+        var confirmUrl = receiptUrl + "/confirm";
+        var itemId = draft.GetProperty("items")[0].GetProperty("id").GetGuid();
+        var itemUrl = $"{receiptUrl}/items/{itemId}";
+        var revisedLine = new { receivedQuantity = 100, purchaseUnitCost = 81_000, supplierLotNumber = "LOT-E2E", expiryDate = new DateOnly(2028, 6, 30) };
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsync(confirmUrl, null, token)).StatusCode);
+        var pending = await OkAsync(await staff.PostAsync(receiptUrl + "/submit", null, token), token);
+        Assert.Equal("PENDING_APPROVAL", pending.GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsync(confirmUrl, null, token)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(receiptUrl + "/reject", new { reason = "Cannot reject" }, token)).StatusCode);
+        Assert.False((await staff.PutAsJsonAsync(itemUrl, revisedLine, token)).IsSuccessStatusCode);
+
+        var rejected = await OkAsync(await owner.PostAsJsonAsync(receiptUrl + "/reject", new { reason = "Kiểm tra lại đơn giá" }, token), token);
+        Assert.Equal("REJECTED", rejected.GetProperty("status").GetString());
+        var staffView = await OkAsync(await staff.GetAsync(receiptUrl, token), token);
+        Assert.Equal("Kiểm tra lại đơn giá", staffView.GetProperty("rejectionReason").GetString());
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsync(confirmUrl, null, token)).StatusCode);
+        using (var s = e.Scope())
+        {
+            var db = s.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            Assert.False(await db.InventoryLots.AnyAsync(lot => lot.LotNumber == "LOT-E2E", token));
+            Assert.False(await db.StockMovements.AnyAsync(movement => movement.GoodsReceiptId == receiptId, token));
+        }
+
+        await OkAsync(await staff.PutAsJsonAsync(itemUrl, revisedLine, token), token);
+        var resubmitted = await OkAsync(await staff.PostAsync(receiptUrl + "/submit", null, token), token);
+        Assert.Equal("PENDING_APPROVAL", resubmitted.GetProperty("status").GetString());
+        var confirmed = await OkAsync(await owner.PostAsync(confirmUrl, null, token), token);
         Assert.Equal("CONFIRMED", confirmed.GetProperty("status").GetString());
-        Assert.False((await staff.PostAsync($"/api/goods-receipts/{draft.GetProperty("id").GetGuid()}/confirm", null, token)).IsSuccessStatusCode);
+        Assert.Equal(81_000m, confirmed.GetProperty("items")[0].GetProperty("purchaseUnitCost").GetDecimal());
+        Assert.Equal(e.User.UserId!.Value, confirmed.GetProperty("confirmedBy").GetGuid());
+        Assert.False((await owner.PostAsync(confirmUrl, null, token)).IsSuccessStatusCode);
         var lotId = confirmed.GetProperty("items")[0].GetProperty("inventoryLotId").GetGuid();
         Assert.NotEqual(e.LotId, lotId);
 
@@ -125,7 +155,7 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
     }
 
     // A filled receipt sheet in template order (SKU, Packaging, Quantity, UnitCost, LotNumber, ExpiryDate, ManufactureDate).
-    private static byte[] Xlsx(params object?[] row)
+    internal static byte[] Xlsx(params object?[] row)
     {
         using var workbook = new XLWorkbook();
         var sheet = workbook.AddWorksheet(ClosedXmlReceiptSpreadsheet.ReceiptSheet);
@@ -138,7 +168,7 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
         return stream.ToArray();
     }
 
-    private static MultipartFormDataContent Form(Guid supplierId, byte[] sheet)
+    internal static MultipartFormDataContent Form(Guid supplierId, byte[] sheet)
     {
         var form = new MultipartFormDataContent { { new StringContent(supplierId.ToString()), "supplierId" } };
         var file = new ByteArrayContent(sheet);

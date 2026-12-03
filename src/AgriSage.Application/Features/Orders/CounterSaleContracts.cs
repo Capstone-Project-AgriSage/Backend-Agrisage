@@ -24,7 +24,8 @@ public sealed record CounterSaleRequest(
     Guid? FarmerProfileId = null,
     string? CustomerName = null,
     string? CustomerPhone = null,
-    string? Note = null);
+    string? Note = null,
+    Guid? OperationKey = null);
 
 public sealed record CounterSalePreviewItem(
     Guid StoreProductId,

@@ -1,5 +1,6 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Domain.Common;
 using AgriSage.Domain.Features.Inventory;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,6 +10,9 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
 {
     public async Task<ReplenishmentPage> GetAsync(string view, ReplenishmentRequest request, CancellationToken token)
     {
+        // Receipt confirmation transfers quantity from the open plan to on-hand stock atomically.
+        // Read both from one database snapshot, even when a receipt commits between the queries.
+        await using var read = await context.BeginSnapshotReadAsync(token);
         var snapshot = await data.LoadAsync(request.HistoryDays, request.Search, request.CategoryId, request.StoreProductId, token);
         var today = snapshot.Today;
         var through = today.AddDays(90);
@@ -23,6 +27,17 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
         var sales = snapshot.Sales.ToLookup(s => s.ProductId);
         var observed = snapshot.Observations.ToDictionary(o => o.ProductId, o => BusinessCalendar.Today(o.FirstAt));
         var seasonal = rules.ToLookup(r => r.StoreProductId);
+        var productIds = snapshot.Products.Select(product => product.Id).ToArray();
+        var openReceipts = await (from plan in context.PurchasePlans.AsNoTracking()
+                                  join line in context.PurchasePlanLines on plan.Id equals line.PurchasePlanId
+                                  where plan.StoreId == snapshot.StoreId &&
+                                      (plan.Status == "COMMITTED" || plan.Status == "ORDERED" || plan.Status == "PARTIALLY_RECEIVED") &&
+                                      productIds.Contains(line.StoreProductId) &&
+                                      line.ReceivedBaseQuantity < line.OrderedBaseQuantity
+                                  select new { line.StoreProductId, plan.ExpectedOn,
+                                      Quantity = line.OrderedBaseQuantity - line.ReceivedBaseQuantity }).ToListAsync(token);
+        await read.CommitAsync(token);
+        var incomingByProduct = openReceipts.ToLookup(line => line.StoreProductId);
         var rows = new List<ReplenishmentItem>();
         foreach (var p in snapshot.Products.Where(p => p.Enabled))
         {
@@ -31,6 +46,14 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
             var reserved = productLots.Sum(l => l.Reserved);
             var sellable = productLots.Where(l => l.Status == "ACTIVE" && (l.Expiry is null || l.Expiry >= today))
                 .Sum(l => l.OnHand - l.Reserved);
+            var incoming = incomingByProduct[p.Id];
+            var pending = incoming.Sum(line => line.Quantity);
+            var inTime = incoming.Where(line => line.ExpectedOn >= today && line.ExpectedOn <= today.AddDays(p.Lead))
+                .Sum(line => line.Quantity);
+            var stockPosition = pending > long.MaxValue - sellable ? long.MaxValue : sellable + pending;
+            var averageBaseCost = onHand > 0 ? productLots.Sum(l => l.Value) / onHand : (decimal?)null;
+            var estimatedPurchaseUnitCost = averageBaseCost is { } cost && p.PackagingId.HasValue && p.Multiple > 0 &&
+                cost <= 9_999_999_999_999_999.99m / p.Multiple ? CostRounding.RoundMoney(cost * p.Multiple) : (decimal?)null;
             var sold = Math.Max(0, sales[p.Id].Sum(s => s.NetQuantity));
             var days = observed.TryGetValue(p.Id, out var first) ? Math.Clamp(today.DayNumber - first.DayNumber, 0, request.HistoryDays) : 0;
             var saleDays = sales[p.Id].Count(s => s.SaleQuantity > 0);
@@ -47,7 +70,7 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
             var leadRisk = demandBased && rate.HasValue && sellable <= rate.Value * p.Lead + p.Safety;
             var seasonalShortage = applicable.Length > 0 && target > sellable;
             var shouldOrder = sellable == 0 || belowMinimum || leadRisk || seasonalShortage;
-            var quantity = shouldOrder ? ReplenishmentMath.PurchaseQuantity(target, sellable, p.Multiple)
+            var quantity = shouldOrder ? ReplenishmentMath.PurchaseQuantity(target, stockPosition, p.Multiple)
                 : target.HasValue ? 0L : (long?)null;
             var daysOfStock = sellable == 0 ? 0m : ReplenishmentMath.DaysRemaining(sellable, rate);
             // Dates are estimates under the current sales rate, not promises of a supplier arrival.
@@ -77,10 +100,13 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
                 warnings.Add("Nhà cung cấp ưu tiên đã ngừng hoạt động. Kiểm tra lại cấu hình nhập hàng.");
             if (productLots.Any(l => l.Expiry != null && l.OnHand > 0))
                 warnings.Add("Ngày hết hàng ước tính theo tốc độ bán hiện tại, chưa trừ tổn thất hết hạn hoặc thay đổi nhu cầu sắp tới. Xem báo cáo rủi ro hạn dùng.");
+            if (pending > inTime)
+                warnings.Add("Một phần hàng chờ nhập có thể về muộn. Kiểm tra tiến độ trước khi đặt thêm.");
             var forecast = rate is { } dailyRate ? Enumerable.Range(0, request.HorizonDays)
                 .Select(offset => new ForecastPoint(today.AddDays(offset), Math.Round(dailyRate, 3))).ToArray() : [];
             var explanation = target is null ? "Chưa đủ dữ liệu hoặc mức tồn mục tiêu để đề xuất số lượng nhập."
                 : $"Còn {sellable} {p.Unit} có thể bán; mục tiêu {target} {p.Unit}; chờ nhập {p.Lead} ngày."
+                    + (pending > 0 ? $" Đã trừ {pending} {p.Unit} còn chờ nhập, trong đó {inTime} {p.Unit} dự kiến về kịp." : "")
                     + (applicable.Length > 0 ? " Đã xét quy tắc mùa vụ theo mức cao nhất, không cộng trùng." : "");
             rows.Add(new(p.Id, p.Sku, p.Name, p.Unit, onHand, reserved, sellable, effectiveMinimum, target,
                 quantity, p.PackagingId is null || quantity is null ? null : quantity / Math.Max(1, p.Multiple),
@@ -89,7 +115,8 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
                 orderDate, p.Lead, sold, days, saleDays, priority, status, reasons, explanation, warnings,
                 applicable.Select(r => new SeasonalInfluence(r.Id, r.Name, r.CropType, r.Region, r.StartsOn, r.EndsOn,
                     r.PrepareDays, r.TargetStockLevelBase, EnumText.Format(r.Priority))).ToArray(), forecast,
-                p.Method, p.PreferredSupplierName));
+                p.Method, p.PreferredSupplierName, p.PreferredSupplierName is null ? null : p.PreferredSupplierId,
+                pending, inTime, incoming.Select(line => (DateOnly?)line.ExpectedOn).Min(), estimatedPurchaseUnitCost));
         }
         IEnumerable<ReplenishmentItem> filtered = rows;
         if (!string.IsNullOrWhiteSpace(request.Priority)) filtered = filtered.Where(r => r.Priority == request.Priority.Trim().ToUpperInvariant());

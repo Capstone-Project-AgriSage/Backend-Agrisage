@@ -117,13 +117,13 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
         if (request.FromDate is { } from)
         {
             var start = BusinessCalendar.StartOfDay(from);
-            query = query.Where(m => m.OccurredAt >= start);
+            query = query.Where(m => (m.PostedAt ?? m.OccurredAt) >= start);
         }
 
         if (request.ToDate is { } to)
         {
             var end = BusinessCalendar.StartOfDay(to.AddDays(1));
-            query = query.Where(m => m.OccurredAt < end);
+            query = query.Where(m => (m.PostedAt ?? m.OccurredAt) < end);
         }
 
         var counts = await query.GroupBy(m => m.Status)
@@ -133,7 +133,7 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
         var posted = counts.GetValueOrDefault(StockMovementStatus.Posted);
         var reversed = counts.GetValueOrDefault(StockMovementStatus.Reversed);
         var summary = new StockMovementSummary(posted, reversed, total - posted - reversed);
-        var rows = await query.OrderByDescending(m => m.OccurredAt).ThenByDescending(m => m.Id)
+        var rows = await query.OrderByDescending(m => m.PostedAt ?? m.OccurredAt).ThenByDescending(m => m.Id)
             .Skip(request.Skip).Take(request.PageSize)
             .Select(m => new
             {
@@ -142,6 +142,7 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
                 m.MovementType,
                 m.Status,
                 m.OccurredAt,
+                m.PostedAt,
                 m.GoodsReceiptId,
                 m.OrderId,
                 m.DeliveryId,
@@ -163,7 +164,7 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
         var items = rows.Select((m, index) => new StockMovementListItem(
             m.Id, m.MovementNumber, EnumText.Format(m.MovementType), EnumText.Format(m.Status), m.OccurredAt,
             m.GoodsReceiptId, m.ItemCount, StockMovementReferences.Resolve(keys[index], numbers),
-            operators.GetValueOrDefault(m.OperatorId), m.ReasonCode)).ToList();
+            operators.GetValueOrDefault(m.OperatorId), m.ReasonCode, m.PostedAt)).ToList();
 
         return new StockMovementPage(items, request.Page, request.PageSize, total, summary);
     }
@@ -212,5 +213,6 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
         r.ExpiryDate < today, EnumText.Format(r.Status), r.QuantityOnHand, r.QuantityReserved,
         r.QuantityOnHand - r.QuantityReserved,
         r.QuantityOnHand > 0 ? CostRounding.RoundUnitCost(r.TotalCostValue / r.QuantityOnHand) : null,
-        r.TotalCostValue);
+        r.TotalCostValue,
+        r.Status == InventoryLotStatus.Active && !(r.ExpiryDate < today) ? r.QuantityOnHand - r.QuantityReserved : 0);
 }

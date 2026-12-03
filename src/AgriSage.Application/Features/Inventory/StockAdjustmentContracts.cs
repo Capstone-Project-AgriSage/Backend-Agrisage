@@ -1,6 +1,7 @@
 namespace AgriSage.Application.Features.Inventory;
 
-public sealed record StockAdjustmentRequest(string ReasonCode, string Note, IReadOnlyList<StockAdjustmentLine> Lines);
+public sealed record StockAdjustmentRequest(string ReasonCode, string Note, IReadOnlyList<StockAdjustmentLine> Lines,
+    Guid? OperationKey = null);
 public sealed record StockAdjustmentLine(Guid InventoryLotId, long QuantityDeltaBase, decimal? UnitCost = null);
 
 public interface IStockAdjustmentService

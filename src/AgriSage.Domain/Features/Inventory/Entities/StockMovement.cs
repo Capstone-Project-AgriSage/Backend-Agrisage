@@ -86,12 +86,13 @@ public sealed class StockMovement : SoftDeletableEntity
 
     public IReadOnlyCollection<StockMovementItem> Items => _items.AsReadOnly();
 
-    public StockMovementItem AddItem(Guid inventoryLotId, LotBalanceChange change, string? note = null)
+    public StockMovementItem AddItem(Guid inventoryLotId, LotBalanceChange change, string? note = null,
+        Guid? goodsReceiptItemId = null)
     {
         EnsureStatus(StockMovementStatus.Draft);
         EnsureDirectionMatchesType(change.QuantityDelta);
 
-        var item = new StockMovementItem(Id, inventoryLotId, change, note);
+        var item = new StockMovementItem(Id, inventoryLotId, change, note, goodsReceiptItemId);
         _items.Add(item);
 
         return item;

@@ -100,6 +100,9 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
     public DbSet<SeasonalSuggestionItem> SeasonalSuggestionItems => Set<SeasonalSuggestionItem>();
 
     public DbSet<InventoryLotBalance> InventoryLotBalances => Set<InventoryLotBalance>();
+    public DbSet<InventoryWriteOperation> InventoryWriteOperations => Set<InventoryWriteOperation>();
+    public DbSet<PurchasePlan> PurchasePlans => Set<PurchasePlan>();
+    public DbSet<PurchasePlanLine> PurchasePlanLines => Set<PurchasePlanLine>();
 
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
 
@@ -224,6 +227,15 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
             ? new JoinedTransaction(existing)
             : await Database.BeginTransactionAsync(cancellationToken);
 
+    public async Task<IDbContextTransaction> BeginSnapshotReadAsync(CancellationToken cancellationToken) =>
+        Database.CurrentTransaction is { } existing
+            ? new JoinedTransaction(existing)
+            : await Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+
+    public Task<long> NextStockMovementSequenceAsync(CancellationToken cancellationToken) =>
+        Database.SqlQueryRaw<long>("SELECT nextval('inventory_movement_number_seq') AS \"Value\"")
+            .SingleAsync(cancellationToken);
+
     private sealed class JoinedTransaction(IDbContextTransaction outer) : IDbContextTransaction
     {
         public Guid TransactionId => outer.TransactionId;
@@ -253,6 +265,7 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.HasSequence<long>("inventory_movement_number_seq");
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AgriSageDbContext).Assembly);
         PersistenceConventions.Apply(modelBuilder);
     }

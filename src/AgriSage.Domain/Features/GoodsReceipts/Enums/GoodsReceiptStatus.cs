@@ -4,5 +4,8 @@ public enum GoodsReceiptStatus
 {
     Draft,
     Confirmed,
-    Cancelled
+    Cancelled,
+    Reversed,
+    PendingApproval,
+    Rejected
 }

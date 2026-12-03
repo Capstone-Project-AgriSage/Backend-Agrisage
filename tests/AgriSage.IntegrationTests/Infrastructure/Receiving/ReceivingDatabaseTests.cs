@@ -89,16 +89,18 @@ public class ReceivingDatabaseTests
     [CreditDbFact]
     public async Task Draft_edit_waits_for_confirmation_and_rechecks_the_receipt_status()
     {
+        await using var db = await CreditTestDatabase.StartAsync(Token);
+        using var setup = db.Scope();
+        var supplier = await setup.ServiceProvider.GetRequiredService<ISupplierService>()
+            .CreateAsync(new("Concurrent receipt supplier", Code: "RACE"), Token);
+        var draft = await setup.ServiceProvider.GetRequiredService<IGoodsReceiptService>().CreateAsync(new(supplier.Id,
+            Items: [new(db.StoreProductId, db.PackagingId, 10, 100, "RACE-LOT", ExpiryDate: new DateOnly(2028, 3, 10))]), Token);
+
+        await setup.ServiceProvider.GetRequiredService<IGoodsReceiptService>().SubmitAsync(draft.Id, Token);
+
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
-        await using var db = await CreditTestDatabase.StartAsync(token);
-        using var setup = db.Scope();
-        var supplier = await setup.ServiceProvider.GetRequiredService<ISupplierService>()
-            .CreateAsync(new("Concurrent receipt supplier", Code: "RACE"), token);
-        var draft = await setup.ServiceProvider.GetRequiredService<IGoodsReceiptService>().CreateAsync(new(supplier.Id,
-            Items: [new(db.StoreProductId, db.PackagingId, 10, 100, "RACE-LOT", ExpiryDate: new DateOnly(2028, 3, 10))]), token);
-
         using var confirm = db.Scope();
         using var edit = db.Scope();
         var editContext = edit.ServiceProvider.GetRequiredService<AgriSageDbContext>();
@@ -172,8 +174,8 @@ public class ReceivingDatabaseTests
             return unit.Id;
         }
 
-        var admin = await RoleAsync(RoleCode.Admin);
-        var actor = new User(admin.Id, "Receiving Tester", "hash", $"{Tag()}@example.test", null);
+        var owner = await RoleAsync(RoleCode.StoreOwner);
+        var actor = new User(owner.Id, "Receiving Tester", "hash", $"{Tag()}@example.test", null);
         context.Users.Add(actor);
         await context.SaveChangesAsync(Token);
 
@@ -193,7 +195,7 @@ public class ReceivingDatabaseTests
         }
 
         env.StoreId = storeId;
-        env.BuildServices(new RealDb.MutableUser { UserId = actor.Id, Role = "ADMIN" });
+        env.BuildServices(new RealDb.MutableUser { UserId = actor.Id, Role = "STORE_OWNER" });
         return env;
     }
 
@@ -220,6 +222,9 @@ public class ReceivingDatabaseTests
     private static GoodsReceiptItemRequest Line(
         Stocked stocked, long boxes, decimal costPerBox, string? lot = "LOT-A", DateOnly? expiry = null, string? note = null) =>
         new(stocked.StoreProductId, stocked.BoxId, boxes, costPerBox, lot, null, expiry ?? Today.AddYears(1), note);
+
+    private static async Task<GoodsReceiptResponse> PendingAsync(Env env, SupplierResponse supplier, params GoodsReceiptItemRequest[] items) =>
+        await env.Receipts.SubmitAsync((await DraftAsync(env, supplier, items)).Id, Token);
 
     private static async Task<GoodsReceiptResponse> DraftAsync(Env env, SupplierResponse supplier, params GoodsReceiptItemRequest[] items) =>
         await env.Receipts.CreateAsync(new CreateGoodsReceiptRequest(supplier.Id, Items: items), Token);
@@ -377,6 +382,7 @@ public class ReceivingDatabaseTests
         var expiry = Today.AddYears(1);
         var draft = await DraftAsync(env, supplier, Line(stocked, 2, 120_000m, "LOT-A", expiry, "first line"));
 
+        await env.Receipts.SubmitAsync(draft.Id, Token);
         var confirmed = await env.Receipts.ConfirmAsync(draft.Id, Token);
 
         Assert.Equal("CONFIRMED", confirmed.Status);
@@ -388,7 +394,7 @@ public class ReceivingDatabaseTests
         var audit = await env.Context.AuditLogs.SingleAsync(a => a.EntityId == draft.Id && a.Action == "GOODS_RECEIPT_CONFIRMED", Token);
         Assert.Equal(env.Actor.Id, audit.ActorUserId);
         Assert.Equal(env.StoreId, audit.StoreId);
-        Assert.Equal("DRAFT", AuditValues.Parse(audit.OldValues)!.Value.GetProperty("status").GetString());
+        Assert.Equal("PENDING_APPROVAL", AuditValues.Parse(audit.OldValues)!.Value.GetProperty("status").GetString());
         Assert.Equal("CONFIRMED", AuditValues.Parse(audit.NewValues)!.Value.GetProperty("status").GetString());
 
         var lot = await env.Inventory.GetLotAsync(item.InventoryLotId!.Value, Token);
@@ -435,11 +441,11 @@ public class ReceivingDatabaseTests
         var expiry = Today.AddYears(1);
 
         var firstReceipt = await env.Receipts.ConfirmAsync(
-            (await DraftAsync(env, supplier, Line(stocked, 10, 600_000m, "LOT-A", expiry))).Id, Token);
+            (await PendingAsync(env, supplier, Line(stocked, 10, 600_000m, "LOT-A", expiry))).Id, Token);
         var lotId = firstReceipt.Items.Single().InventoryLotId!.Value;
         // Same lot written differently (case, spaces): still the same logical lot.
         var secondReceipt = await env.Receipts.ConfirmAsync(
-            (await DraftAsync(env, supplier, Line(stocked, 10, 660_000m, " lot-a ", expiry))).Id, Token);
+            (await PendingAsync(env, supplier, Line(stocked, 10, 660_000m, " lot-a ", expiry))).Id, Token);
 
         Assert.Equal(lotId, secondReceipt.Items.Single().InventoryLotId);
         var lot = await env.Inventory.GetLotAsync(lotId, Token);
@@ -466,7 +472,7 @@ public class ReceivingDatabaseTests
         var expiry = Today.AddYears(1);
 
         var confirmed = await env.Receipts.ConfirmAsync(
-            (await DraftAsync(
+            (await PendingAsync(
                 env, supplier,
                 Line(stocked, 1, 60_000m, "LOT-A", expiry),
                 Line(stocked, 2, 60_000m, "LOT-A", expiry),
@@ -495,9 +501,9 @@ public class ReceivingDatabaseTests
         GoodsReceiptItemRequest Plain(long boxes, decimal cost, string? lot, DateOnly? expiry) =>
             new(stocked.StoreProductId, stocked.BoxId, boxes, cost, lot, null, expiry);
 
-        var first = await env.Receipts.ConfirmAsync((await DraftAsync(env, supplier, Plain(1, 60_000m, null, null))).Id, Token);
+        var first = await env.Receipts.ConfirmAsync((await PendingAsync(env, supplier, Plain(1, 60_000m, null, null))).Id, Token);
         var second = await env.Receipts.ConfirmAsync(
-            (await DraftAsync(env, supplier, Plain(2, 90_000m, "WHATEVER", Today.AddYears(1)))).Id, Token);
+            (await PendingAsync(env, supplier, Plain(2, 90_000m, "WHATEVER", Today.AddYears(1)))).Id, Token);
 
         var lotId = first.Items.Single().InventoryLotId!.Value;
         Assert.Equal(lotId, second.Items.Single().InventoryLotId);
@@ -516,17 +522,17 @@ public class ReceivingDatabaseTests
         var supplier = await NewSupplierAsync(env);
         var stocked = await NewStockedProductAsync(env);
         var expiry = Today.AddYears(1);
-        var first = await env.Receipts.ConfirmAsync((await DraftAsync(env, supplier, Line(stocked, 1, 60_000m, "LOT-A", expiry))).Id, Token);
+        var first = await env.Receipts.ConfirmAsync((await PendingAsync(env, supplier, Line(stocked, 1, 60_000m, "LOT-A", expiry))).Id, Token);
         var lotId = first.Items.Single().InventoryLotId!.Value;
 
         var depleted = await env.Context.InventoryLots.SingleAsync(l => l.Id == lotId, Token);
         depleted.ChangeStatus(InventoryLotStatus.Depleted);
         await env.Context.SaveChangesAsync(Token);
-        await env.Receipts.ConfirmAsync((await DraftAsync(env, supplier, Line(stocked, 1, 60_000m, "LOT-A", expiry))).Id, Token);
+        await env.Receipts.ConfirmAsync((await PendingAsync(env, supplier, Line(stocked, 1, 60_000m, "LOT-A", expiry))).Id, Token);
         Assert.Equal("ACTIVE", (await env.Inventory.GetLotAsync(lotId, Token)).Status);
 
         await env.Inventory.ChangeLotStatusAsync(lotId, new ChangeLotStatusRequest("BLOCKED"), Token);
-        await env.Receipts.ConfirmAsync((await DraftAsync(env, supplier, Line(stocked, 1, 60_000m, "LOT-A", expiry))).Id, Token);
+        await env.Receipts.ConfirmAsync((await PendingAsync(env, supplier, Line(stocked, 1, 60_000m, "LOT-A", expiry))).Id, Token);
 
         var lot = await env.Inventory.GetLotAsync(lotId, Token);
         Assert.Equal("BLOCKED", lot.Status);
@@ -546,20 +552,20 @@ public class ReceivingDatabaseTests
         var empty = await DraftAsync(env, supplier);
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Receipts.ConfirmAsync(empty.Id, Token));
 
-        var stale = await DraftAsync(env, supplier, Line(stocked, 1, 60_000m));
+        var stale = await PendingAsync(env, supplier, Line(stocked, 1, 60_000m));
         await env.Products.ChangeStatusAsync(stocked.Product.Id, new ChangeProductStatusRequest("DISCONTINUED"), Token);
         var error = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Receipts.ConfirmAsync(stale.Id, Token));
         Assert.StartsWith("Line 1:", error.Message);
 
         var other = await NewStockedProductAsync(env);
-        var inactive = await DraftAsync(env, supplier, Line(other, 1, 60_000m));
+        var inactive = await PendingAsync(env, supplier, Line(other, 1, 60_000m));
         await env.Suppliers.SetActiveAsync(supplier.Id, false, Token);
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Receipts.ConfirmAsync(inactive.Id, Token));
 
         await Assert.ThrowsAsync<NotFoundException>(() => env.Receipts.ConfirmAsync(Guid.NewGuid(), Token));
         Assert.Equal(lotsBefore, await env.Context.InventoryLots.CountAsync(Token));
         Assert.Equal(movementsBefore, await env.Context.StockMovements.CountAsync(Token));
-        Assert.Equal("DRAFT", (await env.Receipts.GetAsync(stale.Id, Token)).Status);
+        Assert.Equal("PENDING_APPROVAL", (await env.Receipts.GetAsync(stale.Id, Token)).Status);
     }
 
     [RealDbFact]
@@ -569,7 +575,7 @@ public class ReceivingDatabaseTests
         await using var env = await PrepareAsync(session);
         var supplier = await NewSupplierAsync(env);
         var stocked = await NewStockedProductAsync(env);
-        var confirmed = await env.Receipts.ConfirmAsync((await DraftAsync(env, supplier, Line(stocked, 1, 60_000m))).Id, Token);
+        var confirmed = await env.Receipts.ConfirmAsync((await PendingAsync(env, supplier, Line(stocked, 1, 60_000m))).Id, Token);
         var lotId = confirmed.Items.Single().InventoryLotId!.Value;
 
         await using var first = session.NewContext();
@@ -607,7 +613,7 @@ public class ReceivingDatabaseTests
         var soon = Today.AddMonths(2);
         var late = Today.AddYears(2);
         var confirmed = await env.Receipts.ConfirmAsync(
-            (await DraftAsync(env, supplier, Line(stocked, 2, 60_000m, "SOON", soon), Line(stocked, 1, 60_000m, "LATE", late))).Id, Token);
+            (await PendingAsync(env, supplier, Line(stocked, 2, 60_000m, "SOON", soon), Line(stocked, 1, 60_000m, "LATE", late))).Id, Token);
         var soonLotId = confirmed.Items.First(i => i.SupplierLotNumber == "SOON").InventoryLotId!.Value;
 
         // Reserved quantity reduces availability but not the quantity on hand.
@@ -621,6 +627,7 @@ public class ReceivingDatabaseTests
         Assert.Equal(12, shown.QuantityOnHand);
         Assert.Equal(5, shown.QuantityReserved);
         Assert.Equal(7, shown.QuantityAvailable);
+        Assert.Equal(7, shown.SellableQuantity);
         Assert.Equal(stocked.Product.Sku, shown.Sku);
 
         var expiring = await env.Inventory.ListLotsAsync(
@@ -636,6 +643,11 @@ public class ReceivingDatabaseTests
             new InventoryLotListRequest { StoreProductId = stocked.StoreProductId, HasStock = true }, Token)).TotalCount);
         Assert.Equal(0, (await env.Inventory.ListLotsAsync(
             new InventoryLotListRequest { StoreProductId = stocked.StoreProductId, HasStock = false }, Token)).TotalCount);
+        soonLot.ChangeStatus(InventoryLotStatus.Blocked);
+        await env.Context.SaveChangesAsync(Token);
+        var blocked = await env.Inventory.GetLotAsync(soonLotId, Token);
+        Assert.Equal(7, blocked.QuantityAvailable);
+        Assert.Equal(0, blocked.SellableQuantity);
         await Assert.ThrowsAsync<NotFoundException>(() => env.Inventory.GetLotAsync(Guid.NewGuid(), Token));
     }
 
@@ -646,7 +658,7 @@ public class ReceivingDatabaseTests
         await using var env = await PrepareAsync(session);
         var supplier = await NewSupplierAsync(env);
         var stocked = await NewStockedProductAsync(env);
-        var confirmed = await env.Receipts.ConfirmAsync((await DraftAsync(env, supplier, Line(stocked, 1, 60_000m))).Id, Token);
+        var confirmed = await env.Receipts.ConfirmAsync((await PendingAsync(env, supplier, Line(stocked, 1, 60_000m))).Id, Token);
         var lotId = confirmed.Items.Single().InventoryLotId!.Value;
 
         Assert.Equal("QUARANTINED", (await env.Inventory.ChangeLotStatusAsync(lotId, new ChangeLotStatusRequest("quarantined"), Token)).Status);
@@ -671,7 +683,7 @@ public class ReceivingDatabaseTests
         var other = await NewSupplierAsync(env);
         var stocked = await NewStockedProductAsync(env);
         var draft = await DraftAsync(env, supplier, Line(stocked, 1, 60_000m));
-        var confirmed = await env.Receipts.ConfirmAsync((await DraftAsync(env, supplier, Line(stocked, 1, 60_000m))).Id, Token);
+        var confirmed = await env.Receipts.ConfirmAsync((await PendingAsync(env, supplier, Line(stocked, 1, 60_000m))).Id, Token);
         await DraftAsync(env, other);
 
         var bySupplier = await env.Receipts.ListAsync(new GoodsReceiptListRequest { SupplierId = supplier.Id }, Token);
@@ -811,6 +823,7 @@ public class ReceivingDatabaseTests
             "nhap-kho.xlsx",
             await env.Context.GoodsReceipts.Where(r => r.Id == draft.Id).Select(r => r.SourceFileName).SingleAsync(Token));
 
+        await env.Receipts.SubmitAsync(draft.Id, Token);
         var confirmed = await env.Receipts.ConfirmAsync(draft.Id, Token);
 
         // Same logical lot (lot number ignoring case/spaces + same expiry) → one lot of 18 bottles.
@@ -871,6 +884,7 @@ public class ReceivingDatabaseTests
             new UpdateGoodsReceiptItemRequest(1, 10_000, "LOT-A", Today, Today.AddMonths(1)), Token);
         await env.Receipts.UpdateHeaderAsync(draft.Id,
             new UpdateGoodsReceiptRequest(supplier.Id, BusinessCalendar.StartOfDay(Today.AddDays(-1)), "HD-RETRY"), Token);
+        await env.Receipts.SubmitAsync(draft.Id, Token);
         var failure = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Receipts.ConfirmAsync(draft.Id, Token));
         Assert.Contains("after the received date", failure.Message);
         Assert.False(await env.Context.StockMovements.AnyAsync(movement => movement.GoodsReceiptId == draft.Id, Token));

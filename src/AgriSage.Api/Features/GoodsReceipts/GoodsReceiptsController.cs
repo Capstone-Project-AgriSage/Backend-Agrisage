@@ -2,13 +2,14 @@ using AgriSage.Api.Extensions;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.GoodsReceipts;
 using AgriSage.Application.Features.GoodsReceipts.Import;
+using AgriSage.Application.Features.Inventory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 
 namespace AgriSage.Api.Features.GoodsReceipts;
 
-// Admin, Store Owner and Sales run the whole receiving flow, including confirmation.
+// Admin, Store Owner and Sales can prepare drafts. The Store Owner approves stock entry.
 [ApiController]
 [Route("api/goods-receipts")]
 [Authorize(Roles = ApiRoles.Operate)]
@@ -105,7 +106,7 @@ public sealed class GoodsReceiptsController(IGoodsReceiptService service, IGoods
         Guid id, CancelGoodsReceiptRequest request, CancellationToken cancellationToken) =>
         await service.CancelAsync(id, request, cancellationToken);
 
-    // Soft delete of a DRAFT receipt.
+    // Soft delete of an editable receipt.
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
@@ -114,8 +115,28 @@ public sealed class GoodsReceiptsController(IGoodsReceiptService service, IGoods
         return NoContent();
     }
 
+    [HttpPost("{id:guid}/submit")]
+    public async Task<ActionResult<GoodsReceiptResponse>> Submit(Guid id, CancellationToken cancellationToken) =>
+        await service.SubmitAsync(id, cancellationToken);
+
+    [HttpPost("{id:guid}/reject")]
+    [Authorize(Roles = ApiRoles.StoreOwner)]
+    public async Task<ActionResult<GoodsReceiptResponse>> Reject(Guid id, RejectGoodsReceiptRequest request, CancellationToken cancellationToken) =>
+        await service.RejectAsync(id, request, cancellationToken);
+
     // Creates/finds lots, adds stock at cost, posts STOCK_IN, marks the receipt CONFIRMED.
     [HttpPost("{id:guid}/confirm")]
+    [Authorize(Roles = ApiRoles.StoreOwner)]
     public async Task<ActionResult<GoodsReceiptResponse>> Confirm(Guid id, CancellationToken cancellationToken) =>
         await service.ConfirmAsync(id, cancellationToken);
+
+    [HttpPost("{id:guid}/supplier-returns"), Authorize(Roles = ApiRoles.Manage)]
+    public Task<StockMovementResponse> ReturnToSupplier(Guid id, GoodsReceiptCorrectionRequest request,
+        [FromServices] GoodsReceiptCorrections corrections, CancellationToken token) =>
+        corrections.PostAsync(id, request, reverse: false, token);
+
+    [HttpPost("{id:guid}/reverse"), Authorize(Roles = ApiRoles.Manage)]
+    public Task<StockMovementResponse> Reverse(Guid id, GoodsReceiptCorrectionRequest request,
+        [FromServices] GoodsReceiptCorrections corrections, CancellationToken token) =>
+        corrections.PostAsync(id, request, reverse: true, token);
 }

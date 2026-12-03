@@ -35,6 +35,8 @@ public sealed class CreateGoodsReceiptRequestValidator : AbstractValidator<Creat
     {
         RuleFor(r => r.SupplierId).NotEmpty();
         RuleFor(r => r.SupplierInvoiceNumber).MaximumLength(100);
+        RuleFor(r => r.SupplierDeliveryReference).MaximumLength(100);
+        RuleFor(r => r.SupplierInvoiceNumber).NotEmpty().When(r => !string.IsNullOrWhiteSpace(r.SupplierDeliveryReference));
         RuleFor(r => r.Note).MaximumLength(1000);
         RuleForEach(r => r.Items).SetValidator(new GoodsReceiptItemRequestValidator()).When(r => r.Items is not null);
     }
@@ -46,6 +48,8 @@ public sealed class UpdateGoodsReceiptRequestValidator : AbstractValidator<Updat
     {
         RuleFor(r => r.SupplierId).NotEmpty();
         RuleFor(r => r.SupplierInvoiceNumber).MaximumLength(100);
+        RuleFor(r => r.SupplierDeliveryReference).MaximumLength(100);
+        RuleFor(r => r.SupplierInvoiceNumber).NotEmpty().When(r => !string.IsNullOrWhiteSpace(r.SupplierDeliveryReference));
         RuleFor(r => r.Note).MaximumLength(1000);
     }
 }
@@ -55,13 +59,18 @@ public sealed class CancelGoodsReceiptRequestValidator : AbstractValidator<Cance
     public CancelGoodsReceiptRequestValidator() => RuleFor(r => r.Reason).MaximumLength(1000);
 }
 
+public sealed class RejectGoodsReceiptRequestValidator : AbstractValidator<RejectGoodsReceiptRequest>
+{
+    public RejectGoodsReceiptRequestValidator() => RuleFor(r => r.Reason).NotEmpty().MaximumLength(1000);
+}
+
 public sealed class GoodsReceiptListRequestValidator : AbstractValidator<GoodsReceiptListRequest>
 {
     public GoodsReceiptListRequestValidator()
     {
         Include(new PaginationRequestValidator());
         RuleFor(r => r.Status).Must(s => EnumText.TryParse<GoodsReceiptStatus>(s, out _))
-            .WithMessage("Status must be DRAFT, CONFIRMED or CANCELLED.")
+            .WithMessage("Status must be DRAFT, PENDING_APPROVAL, REJECTED, CONFIRMED, CANCELLED or REVERSED.")
             .When(r => !string.IsNullOrWhiteSpace(r.Status));
         RuleFor(r => r.ToDate).GreaterThanOrEqualTo(r => r.FromDate)
             .When(r => r.FromDate is not null && r.ToDate is not null)

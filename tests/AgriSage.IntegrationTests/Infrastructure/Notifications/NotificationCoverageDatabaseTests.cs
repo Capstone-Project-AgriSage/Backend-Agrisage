@@ -190,7 +190,22 @@ public sealed class NotificationCoverageDatabaseTests
     {
         await using var e = await OperationsTestEnvironment.CreateAsync();
         var owner = await MemberAsync(e, RoleCode.StoreOwner);
-        await MemberAsync(e, RoleCode.SalesStaff);
+        var sales = await MemberAsync(e, RoleCode.SalesStaff);
+        // This fixture reuses the database's active store. Existing posted movements are legitimate
+        // earlier work for a new owner and would otherwise consume the four one-row batches below.
+        await e.Context.SaveChangesAsync(Token);
+        var writer = new NotificationWriter(e.Context);
+        var owners = await e.Context.StoreMembers.Where(m => m.StoreId == e.Store.Id &&
+            m.Status == StoreMemberStatus.Active && m.User.Status == UserStatus.Active &&
+            m.User.Role.Code == RoleCode.StoreOwner && m.User.Role.IsActive && m.User.Role.DeletedAt == null)
+            .Select(m => m.UserId).Distinct().ToListAsync(Token);
+        var prior = await e.Context.StockMovements.Where(m => m.StoreId == e.Store.Id && m.PostedAt != null &&
+            (m.Status == StockMovementStatus.Posted || m.Status == StockMovementStatus.Reversed))
+            .Select(m => m.Id).ToListAsync(Token);
+        foreach (var id in prior)
+            await writer.AddAsync(owners, "STOCK_RECEIVED", "Earlier movement", "Already processed",
+                $"stock-posted:{id}", "STOCK_MOVEMENT", id, Token);
+        await e.Context.SaveChangesAsync(Token);
         var category = new Category("C" + Tag[..12], "Test");
         var product = new Product(category.Id, "P" + Tag[..12], "Test");
         var sp = new StoreProduct(e.Store.Id, product.Id);
@@ -209,12 +224,14 @@ public sealed class NotificationCoverageDatabaseTests
         for (var i = 0; i < 4; i++) await collector.StockAsync(1, Token);
         var keys = new[] { $"stock-posted:{received.Id}", $"stock-posted:{issued.Id}", $"stock-posted:{adjusted.Id}" };
         var notices = await e.Context.Notifications.Where(n => keys.Contains(n.DeduplicationKey!)).ToListAsync(Token);
-        Assert.Equal(3, notices.Count);
-        Assert.All(notices, n => Assert.Equal(owner.User.Id, n.UserId));
-        Assert.Equal(new[] { "STOCK_ADJUSTED", "STOCK_ISSUED", "STOCK_RECEIVED" }, notices.Select(n => n.NotificationType).Order());
+        Assert.Equal(3 * owners.Count, notices.Count);
+        Assert.DoesNotContain(notices, n => n.UserId == sales.User.Id);
+        Assert.All(owners, id => Assert.Equal(new[] { "STOCK_ADJUSTED", "STOCK_ISSUED", "STOCK_RECEIVED" },
+            notices.Where(n => n.UserId == id).Select(n => n.NotificationType).Order()));
         Assert.False(await e.Context.Notifications.AnyAsync(n => n.DeduplicationKey == $"stock-posted:{draft.Id}", Token));
         Assert.Equal(7, lot.Balance.QuantityOnHand);
-        Assert.Equal(4, await e.Context.StockMovements.CountAsync(m => m.StoreId == e.Store.Id, Token));
+        var ownIds = new[] { received.Id, issued.Id, adjusted.Id, draft.Id };
+        Assert.Equal(4, await e.Context.StockMovements.CountAsync(m => ownIds.Contains(m.Id), Token));
     }
 
     [RealDbFact]

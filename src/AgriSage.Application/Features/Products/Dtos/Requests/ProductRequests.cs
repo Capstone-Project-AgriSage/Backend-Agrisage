@@ -64,7 +64,8 @@ public sealed record CreateStoreProductRequest(Guid ProductId, string? StoreSku 
 
 public sealed record ReplenishmentSettings(bool Enabled = true, long? TargetStockLevelBase = null,
     int LeadTimeDays = 7, long SafetyStockBase = 0, int TargetCoverageDays = 14,
-    string? Method = null, Guid? PreferredSupplierId = null, long? FallbackMinStockLevelBase = null);
+    string? Method = null, Guid? PreferredSupplierId = null, long? FallbackMinStockLevelBase = null,
+    long? MaxStockLevelBase = null, bool UpdateMaxStockLevel = false);
 public sealed record UpdateStoreProductRequest(string? StoreSku, long? MinStockLevelBase,
     ReplenishmentSettings? Replenishment = null);
 

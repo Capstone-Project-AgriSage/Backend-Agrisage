@@ -162,8 +162,6 @@ public class ReplenishmentDatabaseTests
         var risk = await reports.ExpiryRiskAsync(new() { Search = "PLAN-A", WithinDays = 30 }, Token);
         Assert.Single(risk.Items);
         Assert.NotNull(risk.Items[0].AtRiskBaseQuantity);
-        var velocity = await reports.VelocityAsync(new() { Search = "PLAN-A" }, Token);
-        Assert.Equal(150, Assert.Single(velocity.Items).SoldBaseQuantity);
         Assert.Equal(20, (await db.InventoryLots.Include(l => l.Balance).SingleAsync(l => l.Id == lot.Id, Token)).Balance.QuantityOnHand);
         Assert.Equal(4, await db.StockMovements.CountAsync(Token));
         Assert.Contains(await db.AuditLogs.ToListAsync(Token), a => a.Action == "SEASONAL_RULE_CREATED");
@@ -182,8 +180,6 @@ public class ReplenishmentDatabaseTests
         db.StockMovements.Add(reversal);
         await db.SaveChangesAsync(Token);
 
-        velocity = await reports.VelocityAsync(new() { Search = "PLAN-A" }, Token);
-        Assert.Equal(100, Assert.Single(velocity.Items).SoldBaseQuantity);
         var seasonalSales = await planningData.SalesBetweenAsync(store.Id, [product.Id],
             BusinessCalendar.StartOfDay(today.AddDays(-40)), BusinessCalendar.StartOfDay(today), Token);
         Assert.Equal(100, Assert.Single(seasonalSales).NetQuantity);

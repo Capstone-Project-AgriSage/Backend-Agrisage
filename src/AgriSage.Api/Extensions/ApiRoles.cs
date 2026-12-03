@@ -6,6 +6,8 @@ public static class ApiRoles
     // System settings only the administrator changes (the AI provider and its API key).
     public const string Admin = "ADMIN";
 
+    public const string StoreOwner = "STORE_OWNER";
+
     // Create/change data: Admin and Store Owner.
     public const string Manage = "ADMIN,STORE_OWNER";
 

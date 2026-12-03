@@ -25,6 +25,7 @@ internal sealed class StoreProductConfiguration : EntityConfiguration<StoreProdu
         builder.HasReference<StoreProduct, Supplier>(p => p.PreferredSupplierId);
         builder.ToTable(t => t.HasCheckConstraint("ck_store_product_fallback_min_stock",
             "fallback_min_stock_level_base IS NULL OR fallback_min_stock_level_base >= 0"));
+        builder.HasCheck("max_stock_level", "max_stock_level_base IS NULL OR (max_stock_level_base >= 0 AND (min_stock_level_base IS NULL OR max_stock_level_base >= min_stock_level_base))");
         builder.ToTable(t => t.HasCheckConstraint("ck_store_product_order_terms",
             "replenishment_method IN ('MIN_MAX', 'DEMAND_BASED') AND (minimum_order_quantity_base IS NULL OR minimum_order_quantity_base > 0) AND (order_multiple_base IS NULL OR order_multiple_base > 0)"));
         builder.ToTable(t => t.HasCheckConstraint("ck_store_product_replenishment",

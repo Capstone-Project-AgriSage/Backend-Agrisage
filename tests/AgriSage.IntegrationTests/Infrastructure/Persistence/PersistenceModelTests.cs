@@ -22,6 +22,7 @@ public class PersistenceModelTests
         "inventory_lots", "inventory_lot_balances", "stock_movements", "stock_movement_items",
         "inventory_seasonal_rules", "inventory_seasonal_rule_items",
         "inventory_seasonal_suggestion_runs", "inventory_seasonal_suggestion_items",
+        "inventory_write_operations", "purchase_plans", "purchase_plan_lines",
         "stocktakes", "stocktake_items", "inventory_reservations", "inventory_reservation_items",
         "carts", "cart_items", "orders", "order_items", "payments", "payment_allocations",
         "deliveries", "delivery_items", "delivery_item_lot_allocations", "delivery_attempts",
@@ -59,11 +60,11 @@ public class PersistenceModelTests
         Table(table).GetCheckConstraints().Single(check => check.Name == $"ck_{table}_{name}");
 
     [Fact]
-    public void Model_maps_exactly_the_93_documented_tables()
+    public void Model_maps_exactly_the_97_documented_tables()
     {
         var tables = Model.GetEntityTypes().Select(entityType => entityType.GetTableName()).ToList();
 
-        Assert.Equal(94, DocumentedTables.Length);
+        Assert.Equal(97, DocumentedTables.Length);
         Assert.Equal(DocumentedTables.Order(), tables.Order());
         Assert.DoesNotContain(Model.GetEntityTypes(), entityType => entityType.IsOwned());
     }
@@ -84,7 +85,7 @@ public class PersistenceModelTests
     }
 
     [Fact]
-    public void Immutable_permission_configuration_and_audit_tables_have_no_soft_delete()
+    public void Documented_tables_without_soft_delete_match_the_model()
     {
         var withoutSoftDelete = Model.GetEntityTypes()
             .Where(entityType => entityType.FindProperty(nameof(SoftDeletableEntity.DeletedAt)) is null)
@@ -92,7 +93,9 @@ public class PersistenceModelTests
 
         // delivery_location_points: append-only driver positions (F2.8, §35.26), never updated or deleted.
         // simulated_sms_messages: append-only simulated SMS kept for the Admin (§35.27).
-        Assert.Equal(new[] { "audit_logs", "delivery_location_points", "invoice_emails", "permissions", "role_permissions", "sales_invoices", "simulated_sms_messages", "store_member_permissions" }, withoutSoftDelete.Order());
+        Assert.Equal(new[] { "audit_logs", "delivery_location_points", "inventory_write_operations", "invoice_emails",
+            "permissions", "purchase_plan_lines", "purchase_plans", "role_permissions", "sales_invoices",
+            "simulated_sms_messages", "store_member_permissions" }, withoutSoftDelete.Order());
         Assert.Null(Table("audit_logs").FindProperty(nameof(AuditableEntity.CreatedAt)));
     }
 

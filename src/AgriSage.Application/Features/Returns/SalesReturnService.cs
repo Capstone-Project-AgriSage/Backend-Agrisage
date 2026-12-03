@@ -221,7 +221,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         if (restock.Count > 0)
         {
             movement = new StockMovement(r.StoreId,
-                await DocumentNumbers.NextMovementNumberAsync(context, r.StoreId, BusinessCalendar.Today(clock.UtcNow), token),
+                await DocumentNumbers.NextMovementNumberAsync(context, BusinessCalendar.Today(clock.UtcNow), token),
                 StockMovementType.ReturnIn, clock.UtcNow, actor, orderId: r.OrderId, salesReturnId: r.Id,
                 reasonCode: "SALES_RETURN", reason: r.ReasonSummary);
             foreach (var item in restock.OrderBy(i => i.InventoryLotId).ThenBy(i => i.Id))

@@ -1,7 +1,4 @@
 using AgriSage.Application.Features.Stocktakes;
-using AgriSage.Domain.Features.Inventory;
-using AgriSage.Domain.Features.Inventory.Entities;
-using AgriSage.Domain.Features.Inventory.Enums;
 using AgriSage.Infrastructure.Persistence;
 using AgriSage.Infrastructure.Persistence.Migrations;
 using AgriSage.IntegrationTests.Infrastructure.Debt;
@@ -78,7 +75,9 @@ public class StocktakeMovementCountMigrationTests
     [CreditDbFact]
     public async Task Backfill_keeps_the_old_stale_result_of_every_existing_line()
     {
-        await using var e = await CreditTestDatabase.StartAsync(Token);
+        // Seed using the latest compatible schema before the forward-only guard exists, then
+        // downgrade this disposable schema to exercise the historical upgrade and backfill.
+        await using var e = await CreditTestDatabase.StartAsync(Token, "20261202155555_InventoryOperationsPhaseThree");
         var actor = e.User.UserId!.Value;
         var s = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeSeconds());
         using (var scope = e.Scope())
@@ -90,17 +89,24 @@ public class StocktakeMovementCountMigrationTests
         using (var scope = e.Scope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
-            StockMovement Movement(string number, DateTimeOffset? postedAt, bool reverse = false)
+            (string Number, DateTimeOffset? PostedAt, string Status)[] movements =
+            [
+                ($"SM-{s:yyyyMMdd}-0123", s.AddMinutes(-10), "POSTED"), ("SM-E", s.AddMinutes(-20), "REVERSED"),
+                ("SM-B", s.AddMinutes(-2), "POSTED"), ("SM-C", s.AddMinutes(5), "POSTED"), ("SM-D", null, "DRAFT")
+            ];
+            foreach (var (number, postedAt, status) in movements)
             {
-                var m = new StockMovement(e.StoreId, number, StockMovementType.AdjustmentIn, postedAt ?? s.AddMinutes(-30), actor);
-                m.AddItem(e.LotId, new LotBalanceChange(1, 1, 1, 1001, 1001));
-                if (postedAt is { } at) m.Post(actor, at);
-                if (reverse) m.MarkReversed();
-                return m;
+                var movementId = Guid.NewGuid();
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO stock_movements (id, store_id, movement_number, movement_type, status, occurred_at,
+                        created_by, posted_by, posted_at, created_at, updated_at)
+                    VALUES ({movementId}, {e.StoreId}, {number}, 'ADJUSTMENT_IN', {status}, {postedAt ?? s.AddMinutes(-30)},
+                        {actor}, {(postedAt is null ? (Guid?)null : actor)}, {postedAt}, {s}, {s});
+                    INSERT INTO stock_movement_items (stock_movement_id, inventory_lot_id, quantity_delta_base,
+                        unit_cost_snapshot, total_cost_snapshot, created_at, updated_at)
+                    VALUES ({movementId}, {e.LotId}, 1, 1, 1, {s}, {s});
+                    """, Token);
             }
-            db.StockMovements.AddRange(Movement("SM-A", s.AddMinutes(-10)), Movement("SM-E", s.AddMinutes(-20), reverse: true),
-                Movement("SM-B", s.AddMinutes(-2)), Movement("SM-C", s.AddMinutes(5)), Movement("SM-D", null));
-            await db.SaveChangesAsync(Token);
             // Stocktakes too are written as the previous schema had them: the current model has later columns
             // (recount_reason, StocktakeApprovalWorkflow) that do not exist yet at this migration.
             for (var i = 0; i < stocktakes.Length; i++)
@@ -134,6 +140,7 @@ public class StocktakeMovementCountMigrationTests
         using (var scope = e.Scope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            Assert.Equal(124L, await db.NextStockMovementSequenceAsync(Token));
             var counts = await db.StocktakeItems.AsNoTracking().ToDictionaryAsync(i => i.StocktakeId, i => i.SnapshotMovementCount, Token);
             Assert.Equal([2, 4, 3, 2], stocktakes.Select(id => counts[id]));
 

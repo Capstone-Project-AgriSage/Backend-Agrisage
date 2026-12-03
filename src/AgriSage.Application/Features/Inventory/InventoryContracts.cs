@@ -48,7 +48,8 @@ public sealed record InventoryLotResponse(
     long QuantityReserved,
     long QuantityAvailable,
     decimal? AverageUnitCost,
-    decimal TotalCostValue);
+    decimal TotalCostValue,
+    long SellableQuantity = 0);
 
 public sealed record StockMovementListItem(
     Guid Id,
@@ -57,7 +58,8 @@ public sealed record StockMovementListItem(
     string Status,
     DateTimeOffset OccurredAt,
     Guid? GoodsReceiptId,
-    int ItemCount, StockCardReference? Reference = null, string? OperatorName = null, string? ReasonCode = null);
+    int ItemCount, StockCardReference? Reference = null, string? OperatorName = null, string? ReasonCode = null,
+    DateTimeOffset? PostedAt = null);
 
 public sealed record StockMovementSummary(long Posted, long Reversed, long Unposted);
 
@@ -105,6 +107,7 @@ public sealed record StockMovementResponse(
 public interface IInventoryService
 {
     Task<PagedResult<StockSummaryItem>> GetStockSummaryAsync(StockSummaryRequest request, CancellationToken cancellationToken);
+    Task<IReadOnlyList<StockSummaryItem>> GetStockSummaryExportAsync(StockSummaryRequest request, CancellationToken cancellationToken);
 
     Task<PagedResult<InventoryAlertItem>> GetAlertsAsync(InventoryAlertsRequest request, CancellationToken cancellationToken);
 

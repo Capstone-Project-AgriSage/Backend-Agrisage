@@ -1,6 +1,7 @@
 using AgriSage.Api.Extensions;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Inventory;
+using AgriSage.Application.Features.Reports;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -17,6 +18,12 @@ public sealed class InventoryController(IInventoryService service) : ControllerB
     public async Task<ActionResult<PagedResult<StockSummaryItem>>> GetStockSummary(
         [FromQuery] StockSummaryRequest request, CancellationToken cancellationToken) =>
         await service.GetStockSummaryAsync(request, cancellationToken);
+
+    [HttpGet("stock-summary/export")]
+    public async Task<IActionResult> ExportSummary([FromQuery] StockSummaryRequest request,
+        [FromServices] IInventoryReportSpreadsheet spreadsheet, CancellationToken token) =>
+        File(spreadsheet.Export(await service.GetStockSummaryExportAsync(request, token)),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "ton-kho.xlsx");
 
     [HttpGet("alerts")]
     public async Task<ActionResult<PagedResult<InventoryAlertItem>>> GetAlerts(

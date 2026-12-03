@@ -1,10 +1,42 @@
 using AgriSage.Application.Features.Reports;
+using AgriSage.Application.Features.Inventory;
 using ClosedXML.Excel;
 
 namespace AgriSage.Infrastructure.Spreadsheets;
 
 public sealed class ClosedXmlInventoryReportSpreadsheet : IInventoryReportSpreadsheet
 {
+    public byte[] Export(IReadOnlyList<StockSummaryItem> rows)
+    {
+        using var book = new XLWorkbook();
+        var sheet = book.AddWorksheet("Tồn kho");
+        VietnameseSpreadsheetStyle.Setup(sheet);
+        VietnameseSpreadsheetStyle.TextLine(sheet, 1, 10, "TỒN KHO THEO SẢN PHẨM", true);
+        VietnameseSpreadsheetStyle.Header(sheet, 2,
+            ["SKU", "Sản phẩm", "Đơn vị cơ sở", "Tồn thực tế", "Đã giữ", "Chưa giữ", "Bán được", "Ngưỡng tối đa", "Số lô", "Giá trị (đ)"]);
+        var row = 3;
+        foreach (var item in rows)
+        {
+            sheet.Cell(row, 1).Value = item.Sku;
+            sheet.Cell(row, 2).Value = item.ProductName;
+            sheet.Cell(row, 3).Value = item.BaseUnit;
+            sheet.Cell(row, 4).Value = item.OnHandBaseQuantity;
+            sheet.Cell(row, 5).Value = item.ReservedBaseQuantity;
+            sheet.Cell(row, 6).Value = item.AvailableBaseQuantity;
+            sheet.Cell(row, 7).Value = item.SellableAvailableBaseQuantity;
+            if (item.MaxStockLevelBase is { } maximum)
+                sheet.Cell(row, 8).Value = maximum;
+            sheet.Cell(row, 9).Value = item.LotCount;
+            sheet.Cell(row++, 10).Value = item.StockValue;
+        }
+        sheet.Range(2, 1, Math.Max(2, row - 1), 10).SetAutoFilter();
+        sheet.Columns(1, 10).AdjustToContents(12, 38);
+        sheet.Column(10).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
+        using var stream = new MemoryStream();
+        book.SaveAs(stream);
+        return stream.ToArray();
+    }
+
     public byte[] Export(StockCardResponse card)
     {
         using var book = new XLWorkbook();

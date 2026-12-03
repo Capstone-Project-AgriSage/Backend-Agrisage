@@ -117,6 +117,7 @@ public class InventoryOverviewHttpTests : IClassFixture<StaffHttpTests.StaffApiF
         }
 
         public Task<PagedResult<StockSummaryItem>> GetStockSummaryAsync(StockSummaryRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<IReadOnlyList<StockSummaryItem>> GetStockSummaryExportAsync(StockSummaryRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<PagedResult<InventoryAlertItem>> GetAlertsAsync(InventoryAlertsRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<PagedResult<InventoryLotResponse>> ListLotsAsync(InventoryLotListRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<InventoryLotResponse> GetLotAsync(Guid id, CancellationToken cancellationToken) => throw new NotSupportedException();

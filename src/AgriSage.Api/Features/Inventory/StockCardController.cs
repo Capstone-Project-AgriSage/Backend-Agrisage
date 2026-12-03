@@ -17,7 +17,7 @@ public sealed class StockCardController(IInventoryReportService reports, IInvent
     [HttpGet("export")]
     public async Task<IActionResult> Export([FromQuery] StockCardRequest request, CancellationToken cancellationToken)
     {
-        var card = await reports.GetStockCardAsync(request, cancellationToken);
+        var card = await reports.GetStockCardAsync(request with { Page = 1, PageSize = null }, cancellationToken);
         return File(spreadsheet.Export(card), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             $"the-kho-{card.FromDate:yyyyMMdd}-{card.ToDate:yyyyMMdd}.xlsx");
     }
