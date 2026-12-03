@@ -455,6 +455,15 @@ Rules (design §35.9–35.11, rules 30, 55–58):
     `ReturnableSource` add `returnDeadline` (`yyyy-MM-dd`, the last day; on the item the latest of its sources with
     something left), and their `returnableBaseQuantity` is 0 for a source past its deadline. Clients offer whole
     selling units only (`returnableBaseQuantity ÷ conversionToBase`, rounded down).
+- **Returns and exchanges lock each other (user, 2026-12-03, `AfterSalesLock`)**, for Farmers and staff:
+  - an order with a plain return (any status but REJECTED/CANCELLED) can no longer be exchanged; the rest can still be
+    returned until nothing whole is left;
+  - an order with an exchange (any status but REJECTED/CANCELLED) can no longer be returned or exchanged again; once the
+    exchange is COMPLETED the new goods are returned or exchanged on the replacement order (its own 30 days);
+  - create refuses with 422 and the Vietnamese reason. On the returnable view `returnBlockedReason`, on the exchangeable
+    view `exchangeBlockedReason` gives the reason (priority: exchange, closed window, nothing left / a return) and every
+    `returnableBaseQuantity` is then 0; `replacementOrderId` / `replacementOrderNumber` name the replacement order of a
+    completed exchange.
 - Snapshots from the order item: unit price, conversion; `returnValue = round2(qty × unitPrice ÷ conversion)`
   AwayFromZero, multiply first (the only rounded computed money). Original COGS unit cost from the source
   stock movement item.
