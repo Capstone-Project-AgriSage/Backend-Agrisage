@@ -122,7 +122,11 @@ public sealed record DeliveryResponse(
     DateTimeOffset? CancelledAt,
     string? CancelReason,
     IReadOnlyList<DeliveryItemResponse> Items,
-    IReadOnlyList<DeliveryAttemptResponse> Attempts);
+    IReadOnlyList<DeliveryAttemptResponse> Attempts,
+    DeliveryCashRefundResponse? CashRefund = null);
+
+// The cash the driver hands over with the replacement of an AT_HOME exchange (EXCHANGES.md, exchange at home).
+public sealed record DeliveryCashRefundResponse(Guid RefundId, string RefundNumber, decimal Amount, string Status);
 
 // Items null = everything still undelivered on the delivery.
 public sealed record AttemptItemRequest(Guid AllocationId, long AttemptedBaseQuantity);
@@ -137,7 +141,10 @@ public sealed record CompleteAttemptRequest(
     string? ReceiverName = null,
     string? ProofImageUrl = null,
     string? FailureReasonCode = null,
-    string? Note = null);
+    string? Note = null,
+    // Only for a delivery carrying a PENDING cash refund (DeliveryResponse.cashRefund): confirmed handover + signature.
+    bool? CashHandedOver = null,
+    string? SignatureImageUrl = null);
 
 public sealed record CancelAttemptRequest(string Reason);
 

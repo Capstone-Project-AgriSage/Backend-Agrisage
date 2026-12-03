@@ -1,7 +1,11 @@
 # Exchanges (2026-11-25 user-requested extension)
 
 Exchange owns one existing SalesReturn and replacement snapshots. The original order and invoice remain immutable.
-Only COMPLETED orders are eligible. There is no additional time window in the current return policy.
+Only COMPLETED orders are eligible. The store return policy (FLOW_4 §6, 2026-12-03) applies to the exchange's return
+lines: within 30 days of receipt and in whole selling units; `exchangeBlockedReason` carries the closed window when
+nothing can be exchanged any more. Returns and exchanges lock each other (FLOW_4 §6, `AfterSalesLock`): an order with a
+return or an earlier exchange (not rejected/cancelled) cannot be exchanged; after a completed exchange the replacement
+order carries on.
 Return quantities include all active returns and exchanges, serialized on the original order.
 
 Staff routes (`ApiRoles.Operate`, dynamic EXCHANGES permissions):
@@ -96,3 +100,122 @@ quarantined-lot refusal, ownership, rejected/cancelled quantity release, repeate
 rollback on invalid picks and cashflow-report exclusion of exchange credit.
 Both client builds/type checks passed; repository lint has existing warnings, and the new Exchange files pass targeted lint.
 The mocked browser workflow passes with no page errors. Screenshot fixtures contain test data only.
+
+## Approved extension: exchange at home (2026-12-02)
+
+Requested and decided by the user on 2026-12-02 after testing an in-store exchange: a Farmer far from the store can
+exchange without coming in. Delivered as this docs PR, then backend, then clients. Schema: DATABASE_DESIGN, Exchange
+extension (migration `ExchangeAtHome`).
+
+**Today (`IN_STORE`, unchanged).** The Farmer brings the goods to the counter, staff receive and inspect them, and
+`complete` builds a COUNTER / PICKUP replacement order, records the money and fulfils it from staff-picked lots in one
+transaction.
+
+**`AT_HOME`, two trips.** A delivery staff member collects the old goods (the FLOW_4 pickup attempts), the store
+receives and inspects them as today, the exchange is settled, and the new goods go out as an ordinary delivery note.
+
+| Step | `AT_HOME` | Reused from |
+|---|---|---|
+| Request | `method: AT_HOME`, pickup address (saved or typed), refund method | return collection (address snapshot) |
+| Approve | stock check, as today | — |
+| Collect old goods | assign → driver `PICKED_UP` with a photo, or `FAILED` → assign again | `sales_return_pickups`, `/api/return-pickups` |
+| Receive, inspect | staff; receive needs the open attempt `PICKED_UP` | `SalesReturn.MarkReceived` rule |
+| Complete (settle) | replacement order DELIVERY to the pickup address; money per the table below; no lot picks | `OrderBuilder`, `OrderConfirmer` |
+| Deliver new goods | staff confirm the order when paid and create the delivery note; SALE on a successful attempt; failure → retry | FLOW_2 F2.5 / F2.6 |
+
+**Money** (difference = replacement value − exchange credit, as today):
+
+| Difference | Who pays | How |
+|---|---|---|
+| > 0 | Farmer | **payOS**, like an online order: the replacement order stays `PENDING_CONFIRMATION` with `remainingToPay` = difference; the Farmer pays it from the order (existing `POST /api/me/payments/payos`). Staff may instead record a payment through the existing staff payment route. Rule D3 holds: the order is confirmed only once paid. |
+| = 0 | — | the order is paid by exchange credit and confirmed at once (FEFO reservation) |
+| < 0, `CASH_ON_DELIVERY` | store | a CASH refund is created `PENDING`; the store gives the cash to the driver; at delivery the driver hands it over, takes the usual proof photo and the **recipient's signature**, and the refund completes in the same transaction as the delivery attempt |
+| < 0, `BANK_TRANSFER` | store | the Farmer entered bank name, account number and account holder; staff transfer the money and attach the **transfer screenshot** and its reference at completion; the BANK_TRANSFER refund completes at once |
+
+### Contract changes
+
+**Create** (`POST /api/exchanges`, `POST /api/me/exchanges`), appended fields:
+- `method`: `IN_STORE` (default) or `AT_HOME`. `AT_HOME` needs an order with a Farmer profile (walk-in → 422).
+- For `AT_HOME`: exactly one of `pickupAddressId` / `pickupAddress` (same fields and validation as return
+  collection; a Farmer's saved address resolves through their own user id). The exchange's return is created with
+  `collectionMethod = STAFF_PICKUP` and that immutable snapshot.
+- For `AT_HOME`: `refundMethod` `CASH_ON_DELIVERY` (default) or `BANK_TRANSFER`, used only if the store owes money.
+  `BANK_TRANSFER` requires `refundBank: { bankName ≤ 100, accountNumber 6–30 digits, accountHolder ≤ 150 }`.
+- All new fields are part of the request hash (a retry with other values conflicts, as today).
+
+**Staff routes** (additions to `/api/exchanges/{id}`):
+
+| Route | Roles / permission | Body → result |
+|---|---|---|
+| `POST /assign-pickup` | `Manage`, `EXCHANGES.APPROVE` | `{ storeMemberId, scheduledAt?, note? }` → `ExchangeResponse`; approved `AT_HOME`, before receipt; same rules as return `assign-pickup` |
+| `POST /cancel-pickup` | `Manage`, `EXCHANGES.APPROVE` | `{ reason }` → `ExchangeResponse` |
+| `POST /method` | `Operate`, `EXCHANGES.RECEIVE` | `{ method, pickupAddressId?, pickupAddress?, refundMethod?, refundBank? }` → `ExchangeResponse`; while REQUESTED / APPROVED and nothing picked up. To `IN_STORE`: the open attempt is cancelled, the snapshot and refund fields are cleared. Staying `AT_HOME` changes only the refund choice; to move the pickup address, switch to `IN_STORE` and back |
+
+**Driver side**: `/api/return-pickups` also lists the pickups of exchange returns; list and detail append
+`kind: RETURN | EXCHANGE`.
+
+**Complete** (`POST /api/exchanges/{id}/complete`): `lots` is required for `IN_STORE` only and ignored for `AT_HOME`;
+`settlementReference` is required for `IN_STORE` and for `AT_HOME` + `BANK_TRANSFER`, otherwise optional (default: the
+replacement order number); a reference sent blank or a `lots` list sent empty is still a 400; append `refundProofUrl` (required for `AT_HOME` + `BANK_TRANSFER` with a negative difference,
+a `delivery-proofs` upload). For `AT_HOME`, in the one transaction owned by Complete:
+1. Build the replacement order: FULL_PAYMENT, **DELIVERY**, recipient and address from the return's pickup snapshot;
+   EXCHANGE_CREDIT payment and refund as today.
+2. Difference ≤ 0: `OrderConfirmer` confirms it now with FEFO lots. Difference > 0: it stays `PENDING_CONFIRMATION`;
+   the Farmer is notified (`EXCHANGE_PAYMENT_REQUIRED`).
+3. Difference < 0: the refund of the difference as in the money table.
+4. The exchange becomes COMPLETED. Its return becomes COMPLETED when its refunds are complete (existing rule), so with
+   `CASH_ON_DELIVERY` only after the driver's handover.
+
+**Delivery** (FLOW_2 F2.6): `DeliveryResponse` appends `cashRefund: { refundId, refundNumber, amount, status } | null`
+(set for the replacement order of an `AT_HOME` exchange with a CASH refund). `CompleteAttemptRequest` appends
+`cashHandedOver` (bool) and `signatureImageUrl` (a `delivery-proofs` upload). An attempt that delivers goods while that
+refund is `PENDING` needs both (422 otherwise); it then locks the return (order → return), completes the refund with
+reference = delivery number and proof = the signature, completes the return when its refunds are complete, and records
+`REFUND_COMPLETED`.
+
+**Response** (`ExchangeResponse`): append `method`, `refundMethod`, `refundBank` (detail only: the owning Farmer and staff
+with `EXCHANGES.READ`; never in lists, notifications or audit values), and `replacement: { orderId, orderNumber,
+orderStatus, fulfillmentType, remainingToPay } | null`. `return.collection` already carries the pickups. Staff history
+items append `actorName`; the Farmer's view keeps actors hidden. Clients derive the label of a COMPLETED `AT_HOME`
+exchange: `remainingToPay > 0` → "Chờ thanh toán chênh lệch", order not COMPLETED → "Đang giao hàng mới", else
+"Hoàn thành".
+
+### Rules
+
+- `OrderCanceller` refuses an exchange replacement order (422) for the Farmer and for staff: it holds exchange credit.
+  A failed delivery attempt leaves the note RETRY_PENDING and is attempted again (existing flow).
+- The method cannot change once the goods are picked up or after completion.
+- Cancelling or rejecting an `AT_HOME` exchange calls off an ASSIGNED attempt; refused while an attempt is
+  `PICKED_UP` and the goods are not received (as for returns).
+- Pickups move no stock, debt or money; the delivery note moves stock only on a successful attempt (SALE).
+- Locks: original order → return → farmer → lot balances; replacement order → return for the cash handover. One
+  transaction and one SaveChanges per mutation.
+- The cash the store gives the driver before the trip is not ledgered (out of scope); the refund counts when the Farmer
+  receives it.
+- Signature and transfer screenshots live in the `delivery-proofs` bucket like other refund proofs.
+
+**Notifications.** Pickup events reuse `RETURN_PICKUP_*` (texts name the exchange when the return belongs to one);
+`EXCHANGE_PAYMENT_REQUIRED` goes to the Farmer when a replacement order waits for the difference; the replacement
+delivery and the refund reuse the existing `DELIVERY_*` and `REFUND_COMPLETED` notifications.
+
+**Permissions.** No new codes: `EXCHANGES.APPROVE` / `EXCHANGES.RECEIVE` for the new staff routes; drivers already hold
+`RETURN_PICKUPS.*` and the delivery permissions.
+
+**Clients.**
+- Farmer app and web: the request form offers "Mang hàng đến cửa hàng" or "Đổi tại nhà" with the address picker of the
+  return form, and "Nhận tiền hoàn" (cash via the driver or bank transfer + the three bank fields). The detail shows the
+  pickup trips, the derived label, a "Thanh toán chênh lệch" button that opens payOS for the replacement order, and the
+  refund. The Farmer web policy page states that bank details are kept only for an exchange refund by transfer.
+- Management web: method, address and refund choice on the exchange detail; assign / cancel pickup (the return detail's
+  block); the completion dialog per money case (no lot picks for `AT_HOME`; bank details with copy buttons, screenshot
+  upload and reference for a transfer); the replacement order block with a link to confirm it and create the delivery
+  note; "giao kèm tiền mặt" on the delivery note; the driver web asks for the cash handover and a signature.
+- Delivery app: the exchange label on pickups; on a delivery with a pending cash refund, the amount to hand over, a
+  confirmation and a signature pad.
+
+**Acceptance checks.** Create `AT_HOME` with a saved and a typed address, refused for a walk-in order, bank fields
+validated; receive refused before `PICKED_UP`; method change guards; complete with difference > 0 leaves the order
+pending with the right `remainingToPay`, a (simulated) payOS payment then confirm, delivery and SALE; = 0 confirms at once;
+< 0 cash creates a PENDING refund, an attempt without signature is refused, with it the refund and the return complete;
+< 0 transfer needs screenshot and reference and completes at once; replacement order cancel refused; repeated
+completion returns the completed result; `IN_STORE` and old clients unchanged.

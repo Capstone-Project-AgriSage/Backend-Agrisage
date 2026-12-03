@@ -7255,6 +7255,15 @@ Contract: api-flows/EXCHANGES.md. Two additive tables; no changes to original or
 All FKs Restrict. History uses existing audit_logs (entity_type EXCHANGE).
 PaymentMethod and RefundMethod add EXCHANGE_CREDIT, reserved for exchange settlement, excluded from cashflow.
 Quantity exclusion and return provenance reuse sales_returns/sales_return_items and original-order row locks.
+Exchange at home (2026-12-02, api-flows/EXCHANGES.md "exchange at home"), migration `ExchangeAtHome`, appends to
+sales_exchanges: `method` varchar(20) NOT NULL DEFAULT 'IN_STORE'; `refund_method` varchar(30) NULL;
+`refund_bank_name` varchar(100) NULL; `refund_bank_account_number` varchar(30) NULL; `refund_bank_account_holder`
+varchar(150) NULL. CHECKs: method IN ('IN_STORE','AT_HOME'); refund_method NULL or IN ('CASH_ON_DELIVERY',
+'BANK_TRANSFER'); method = 'IN_STORE' ⇒ refund_method NULL; the three bank columns are all set exactly when
+refund_method = 'BANK_TRANSFER'. Existing rows stay IN_STORE. AT_HOME keeps its address and pickups on the exchange's
+return (sales_returns collection columns, sales_return_pickups), its delivery on the replacement order (orders,
+deliveries) and its money on payments / refunds; no other table changes. Bank details are personal data: returned only
+in exchange detail to the owning Farmer and staff with EXCHANGES.READ, never logged.
 
 ## Automatic debt SMS extension (2026-11-25)
 

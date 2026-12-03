@@ -59,6 +59,7 @@ public class InitialCreateMigrationTests
                 "20261202113635_StocktakeSetup",
                 "20261202124517_InventoryWriteSafetyAndPurchasePlans",
                 "20261202155555_InventoryOperationsPhaseThree",
+                "20261202164505_ExchangeAtHome",
                 "20261203090000_InventoryForwardOnlySafety",
                 "20261203115919_GoodsReceiptApprovalWorkflow",
                 "20261203125205_PurchasePlanCommitment"

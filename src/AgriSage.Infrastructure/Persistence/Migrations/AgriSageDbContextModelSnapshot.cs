@@ -3619,6 +3619,13 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("farmer_profile_id");
 
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("IN_STORE")
+                        .HasColumnName("method");
+
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid")
                         .HasColumnName("order_id");
@@ -3628,6 +3635,26 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
                         .HasColumnName("reason");
+
+                    b.Property<string>("RefundBankAccountHolder")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("refund_bank_account_holder");
+
+                    b.Property<string>("RefundBankAccountNumber")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("refund_bank_account_number");
+
+                    b.Property<string>("RefundBankName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("refund_bank_name");
+
+                    b.Property<string>("RefundMethod")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("refund_method");
 
                     b.Property<decimal>("ReplacementAmount")
                         .HasPrecision(18, 2)
@@ -3705,7 +3732,15 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_sales_exchanges_completion", "(status = 'COMPLETED' AND replacement_order_id IS NOT NULL AND completed_at IS NOT NULL AND settlement_reference IS NOT NULL AND difference IS NOT NULL) OR (status <> 'COMPLETED' AND replacement_order_id IS NULL AND completed_at IS NULL)");
 
+                            t.HasCheckConstraint("ck_sales_exchanges_method", "method IN ('IN_STORE', 'AT_HOME')");
+
                             t.HasCheckConstraint("ck_sales_exchanges_order", "replacement_order_id IS NULL OR replacement_order_id <> order_id");
+
+                            t.HasCheckConstraint("ck_sales_exchanges_refund_bank", "(refund_method = 'BANK_TRANSFER' AND refund_bank_name IS NOT NULL AND refund_bank_account_number IS NOT NULL AND refund_bank_account_holder IS NOT NULL) OR (refund_method IS DISTINCT FROM 'BANK_TRANSFER' AND refund_bank_name IS NULL AND refund_bank_account_number IS NULL AND refund_bank_account_holder IS NULL)");
+
+                            t.HasCheckConstraint("ck_sales_exchanges_refund_method", "refund_method IN ('CASH_ON_DELIVERY', 'BANK_TRANSFER')");
+
+                            t.HasCheckConstraint("ck_sales_exchanges_refund_method_by_method", "(method = 'IN_STORE' AND refund_method IS NULL) OR (method = 'AT_HOME' AND refund_method IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_sales_exchanges_status", "status IN ('REQUESTED', 'APPROVED', 'RECEIVED', 'READY_TO_COMPLETE', 'COMPLETED', 'REJECTED', 'CANCELLED')");
                         });

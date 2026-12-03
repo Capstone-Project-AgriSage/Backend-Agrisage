@@ -21,7 +21,8 @@ public sealed class DeliveryAttemptService(
     FulfillmentPostingService posting,
     IRowLockService locks,
     IDateTimeProvider clock,
-    AuditTrail audit) : IDeliveryAttemptService
+    AuditTrail audit,
+    AgriSage.Application.Features.Exchanges.ExchangeCashHandover cashHandover) : IDeliveryAttemptService
 {
     public async Task<DeliveryAttemptResponse> StartAsync(Guid deliveryId, StartAttemptRequest request, CancellationToken cancellationToken)
     {
@@ -73,6 +74,11 @@ public sealed class DeliveryAttemptService(
         var delivery = await LockAndLoadAsync(actor, deliveryId, cancellationToken);
         var attempt = delivery.Attempts.FirstOrDefault(a => a.Id == attemptId && !a.IsDeleted)
             ?? throw new NotFoundException("Delivery attempt", attemptId);
+
+        // The replacement of an AT_HOME exchange may carry a cash refund: handed over (with the recipient's signature)
+        // when goods are delivered, in this transaction (EXCHANGES.md, exchange at home).
+        await cashHandover.HandOverIfDueAsync(orderId, delivery.DeliveryNumber, total > 0, request.CashHandedOver,
+            request.SignatureImageUrl, actor.UserId, now, cancellationToken);
 
         delivery.CompleteAttempt(attemptId, now, delivered, Texts.Clean(request.ReceiverName), proof,
             Texts.Clean(request.FailureReasonCode)?.ToUpperInvariant(), Texts.Clean(request.Note));

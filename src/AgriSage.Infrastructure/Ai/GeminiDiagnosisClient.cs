@@ -23,6 +23,15 @@ public sealed class GeminiDiagnosisClient(
     public const string BaseUrl = "https://generativelanguage.googleapis.com/";
     internal const string ApiKeyHeader = "x-goog-api-key";
 
+    // Google answers 503 UNAVAILABLE (and 429) when the model is overloaded; it usually passes within seconds. Such answers,
+    // and a dropped connection, are tried again after these pauses — all inside the admin's timeout, which still bounds the
+    // whole call. Tests set no pauses.
+    internal TimeSpan[] RetryDelays { get; init; } = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)];
+
+    internal static bool IsTransient(HttpStatusCode status) =>
+        status is HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+
     public async Task<AiPredictionResult> PredictAsync(AiPredictionRequest request, CancellationToken cancellationToken)
     {
         var settings = await ProviderCredentials.LoadAsync(context, protector, logger, AiProviderSetting.Google, cancellationToken)
@@ -40,28 +49,51 @@ public sealed class GeminiDiagnosisClient(
             GeneralModelPrompt.CaseText(request.CropName ?? request.CropType ?? "", candidates, request.FarmerNote), labels);
 
         var watch = Stopwatch.StartNew();
-        HttpStatusCode status;
-        string text;
+        HttpStatusCode status = default;
+        var text = "";
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
             timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
-            try
+            var json = body.ToJsonString();
+            for (var attempt = 0; ; attempt++)
             {
-                using var message = Request(HttpMethod.Post, $"{ModelPath(settings.ModelId)}:generateContent", settings.ApiKey);
-                message.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
-                using var response = await http.SendAsync(message, timeout.Token);
-                status = response.StatusCode;
-                text = await response.Content.ReadAsStringAsync(timeout.Token);
-            }
-            catch (HttpRequestException)
-            {
-                logger.LogWarning("Diagnosis {Case}: the AI provider could not be reached.", request.CaseReference);
-                throw new AiServiceUnavailableException();
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                logger.LogWarning("Diagnosis {Case}: the AI provider timed out.", request.CaseReference);
-                throw new AiServiceUnavailableException();
+                var retry = attempt < RetryDelays.Length;
+                try
+                {
+                    using var message = Request(HttpMethod.Post, $"{ModelPath(settings.ModelId)}:generateContent", settings.ApiKey);
+                    message.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                    using var response = await http.SendAsync(message, timeout.Token);
+                    status = response.StatusCode;
+                    text = await response.Content.ReadAsStringAsync(timeout.Token);
+                    if (!retry || !IsTransient(status)) break;
+                    logger.LogWarning("Diagnosis {Case}: the AI provider answered {Status} {Reason}; trying again ({Attempt}).",
+                        request.CaseReference, (int)status, ErrorReason(text), attempt + 2);
+                }
+                catch (HttpRequestException)
+                {
+                    if (!retry)
+                    {
+                        logger.LogWarning("Diagnosis {Case}: the AI provider could not be reached.", request.CaseReference);
+                        throw new AiServiceUnavailableException();
+                    }
+                    logger.LogWarning("Diagnosis {Case}: the AI provider could not be reached; trying again ({Attempt}).",
+                        request.CaseReference, attempt + 2);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning("Diagnosis {Case}: the AI provider timed out.", request.CaseReference);
+                    throw new AiServiceUnavailableException();
+                }
+
+                try
+                {
+                    if (RetryDelays[attempt] > TimeSpan.Zero) await Task.Delay(RetryDelays[attempt], timeout.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning("Diagnosis {Case}: the AI provider timed out.", request.CaseReference);
+                    throw new AiServiceUnavailableException();
+                }
             }
         }
 

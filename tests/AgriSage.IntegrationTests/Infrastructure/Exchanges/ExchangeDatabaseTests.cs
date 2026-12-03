@@ -42,7 +42,7 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
     private static (ExchangeService Exchange, SalesReturnService Returns) Services(AgriSageDbContext db, RealDb.MutableUser user)
     {
         var clock = new Clock(); var locks = new RowLockService(db); var audit = new AuditTrail(db, user, clock);
-        var sources = new ReturnSources(db); var queries = new SalesReturnQueries(db, sources);
+        var sources = new ReturnSources(db); var queries = new SalesReturnQueries(db, sources, clock);
         var permissions = new PermissionEvaluator(db, user);
         var returns = new SalesReturnService(db, locks, user, clock, audit, queries, sources, new DebtReturnPosting(db, locks, clock, audit), permissions);
         var ledger = new OrderPrepaymentLedger(db); var eligibility = new CreditEligibilityService(db, clock);
@@ -51,7 +51,8 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             new OrderConfirmer(db, locks, new OrderSettlementGuard(db, locks, ledger, eligibility, clock), user, clock, audit),
             new FulfillmentPostingService(db, locks, new FulfillmentFinancialPosting(db, locks, ledger, audit),
                 new OrderPaymentCancellation(db, locks, new FakePaymentGateway(), clock, audit)),
-            new PaymentAllocator(clock, new CreditReservationAdjuster(db, locks, clock), new DebtRepaymentPosting(db, locks, clock)), permissions), returns);
+            new PaymentAllocator(clock, new CreditReservationAdjuster(db, locks, clock), new DebtRepaymentPosting(db, locks, clock)), permissions,
+            new AgriSage.Application.Features.Deliveries.DeliveryProofUrls(new AgriSage.IntegrationTests.Api.FilesHttpTests.FakeStorage()), ledger), returns);
     }
     [RealDbFact]
     public async Task Isolated_postgres_verifies_cash_equal_refund_debt_restock_writeoff_ownership_retry_and_failure_atomicity()

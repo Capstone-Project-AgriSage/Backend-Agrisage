@@ -36,6 +36,13 @@ public sealed class ExchangesController(ExchangeService service) : ControllerBas
     public async Task<ActionResult<ExchangeResponse>> FinishInspection(Guid id, CancellationToken token) => await service.FinishInspectionAsync(id, token);
     [HttpPost("{id:guid}/complete")]
     public async Task<ActionResult<ExchangeResponse>> Complete(Guid id, CompleteExchangeRequest request, CancellationToken token) => await service.CompleteAsync(id, request, token);
+    // Exchange at home (EXCHANGES.md): the staff member who collects the old goods, and the method before collection.
+    [HttpPost("{id:guid}/assign-pickup"), Authorize(Roles = ApiRoles.Manage)]
+    public async Task<ActionResult<ExchangeResponse>> AssignPickup(Guid id, AssignReturnPickupRequest request, CancellationToken token) => await service.AssignPickupAsync(id, request, token);
+    [HttpPost("{id:guid}/cancel-pickup"), Authorize(Roles = ApiRoles.Manage)]
+    public async Task<ActionResult<ExchangeResponse>> CancelPickup(Guid id, ReturnReasonRequest request, CancellationToken token) => await service.CancelPickupAsync(id, request, token);
+    [HttpPost("{id:guid}/method")]
+    public async Task<ActionResult<ExchangeResponse>> ChangeMethod(Guid id, ExchangeMethodRequest request, CancellationToken token) => await service.ChangeMethodAsync(id, request, token);
 }
 
 [ApiController, Route("api/me/exchanges"), Authorize(Roles = "FARMER")]

@@ -460,6 +460,29 @@ Rules (design §35.9–35.11, rules 30, 55–58):
 - Only after fulfillment; exactly one source per line matching the order's fulfillment type
   (DELIVERY → allocation, PICKUP → stock movement item); quantity ≤ fulfilled − already returned
   (in-flight returns count).
+- **Store return policy (user, 2026-12-03)** — applies to returns and exchanges alike, for Farmers and staff, no
+  override:
+  - *30 days from receipt.* A source can be requested until the end of the 30th day (Vietnam calendar day) after the
+    goods were received: the posting time of its SALE movement (a delivered attempt, or the pickup/counter handover;
+    a delivery source with several attempts counts from the latest). Checked when a line is added (create or
+    `POST …/items`); a return requested in time is processed even after the deadline. Past the deadline → 422.
+  - *Whole selling units.* For each order item, the sum of `returnedBaseQuantity` over the return's lines is a
+    multiple of the item's `conversionToBase` (a bag, a bottle — never part of one). Lines may split a unit across
+    lots. Checked when a return is created and when it is approved (staff may add or remove lines in between) → 422.
+  - `ReturnableResponse` adds `returnWindowDays` (30) and `returnBlockedReason` (Vietnamese, shown as is) when nothing
+    can be requested because every remaining source is past its deadline. `ReturnableOrderItem` and
+    `ReturnableSource` add `returnDeadline` (`yyyy-MM-dd`, the last day; on the item the latest of its sources with
+    something left), and their `returnableBaseQuantity` is 0 for a source past its deadline. Clients offer whole
+    selling units only (`returnableBaseQuantity ÷ conversionToBase`, rounded down).
+- **Returns and exchanges lock each other (user, 2026-12-03, `AfterSalesLock`)**, for Farmers and staff:
+  - an order with a plain return (any status but REJECTED/CANCELLED) can no longer be exchanged; the rest can still be
+    returned until nothing whole is left;
+  - an order with an exchange (any status but REJECTED/CANCELLED) can no longer be returned or exchanged again; once the
+    exchange is COMPLETED the new goods are returned or exchanged on the replacement order (its own 30 days);
+  - create refuses with 422 and the Vietnamese reason. On the returnable view `returnBlockedReason`, on the exchangeable
+    view `exchangeBlockedReason` gives the reason (priority: exchange, closed window, nothing left / a return) and every
+    `returnableBaseQuantity` is then 0; `replacementOrderId` / `replacementOrderNumber` name the replacement order of a
+    completed exchange.
 - Snapshots from the order item: unit price, conversion; `returnValue = round2(qty × unitPrice ÷ conversion)`
   AwayFromZero, multiply first (the only rounded computed money). Original COGS unit cost from the source
   stock movement item.
@@ -730,4 +753,5 @@ Contact and address come from the return's pickup snapshot.
 **Permissions.** `RETURN_PICKUPS.READ` and `RETURN_PICKUPS.COMPLETE`, granted by default to Admin, Store Owner, Sales
 Staff and Delivery Staff.
 
-Out of scope: live location of pickup trips, pickup fees, pickups for exchanges.
+Out of scope: live location of pickup trips, pickup fees, pickups for exchanges (added separately on 2026-12-02:
+EXCHANGES.md, "exchange at home").

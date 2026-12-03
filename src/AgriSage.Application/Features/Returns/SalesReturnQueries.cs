@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Returns;
 
-public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources sources)
+public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources sources, IDateTimeProvider clock)
 {
     public async Task<Order> OrderAsync(Guid id, Guid storeId, Guid? farmerId, bool tracked, CancellationToken token)
     {
@@ -18,22 +18,44 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
         return await (tracked ? query : query.AsNoTracking()).SingleOrDefaultAsync(token) ?? throw new NotFoundException("Order", id);
     }
 
-    public async Task<ReturnableResponse> ReturnableAsync(Guid id, Guid? farmerId, CancellationToken token)
+    // forExchange: the exchangeable view (its lock reason zeroes the quantities); otherwise the returnable view.
+    public async Task<ReturnableResponse> ReturnableAsync(Guid id, Guid? farmerId, CancellationToken token, bool forExchange = false)
     {
         var order = await OrderAsync(id, await ActiveStore.GetIdAsync(context, token), farmerId, false, token);
         var rows = await sources.LoadAsync(order, token);
         var returned = await sources.ReturnedByItemAsync(id, null, token);
+        var now = clock.UtcNow;
+        var anyLeft = false;
         var items = order.Items.Where(i => !i.IsDeleted).Select(i =>
         {
             var used = returned.GetValueOrDefault(i.Id);
             var available = Math.Max(0, i.FulfilledBaseQuantity - used);
+            var itemSources = rows.Where(s => s.OrderItemId == i.Id).OrderBy(s => s.LotId).ThenBy(s => s.MovementItemId).ToList();
+            var left = itemSources.Where(s => s.Fulfilled - s.Returned > 0).ToList();
+            anyLeft |= available > 0 && left.Count > 0;
+            // A source past its 30-day window offers nothing (store policy, FLOW_4 §6).
+            var open = left.Where(s => ReturnPolicy.IsOpen(s.ReceivedAt, now)).Sum(s => s.Fulfilled - s.Returned);
             return new ReturnableOrderItem(i.Id, i.ProductSkuSnapshot, i.ProductNameSnapshot,
-                i.FulfilledBaseQuantity, used, available, i.UnitPrice, i.ConversionToBaseSnapshot,
-                rows.Where(s => s.OrderItemId == i.Id).OrderBy(s => s.LotId).ThenBy(s => s.MovementItemId).Select(s =>
-                    new ReturnableSource(s.DeliveryItemId, s.AllocationId, s.MovementItemId, s.LotId, s.LotNumber, s.ExpiryDate,
-                        s.Fulfilled, s.Returned, Math.Min(available, Math.Max(0, s.Fulfilled - s.Returned)), i.UnitPrice, i.ConversionToBaseSnapshot, s.Cost)).ToList());
+                i.FulfilledBaseQuantity, used, Math.Min(available, open), i.UnitPrice, i.ConversionToBaseSnapshot,
+                itemSources.Select(s => new ReturnableSource(s.DeliveryItemId, s.AllocationId, s.MovementItemId, s.LotId, s.LotNumber, s.ExpiryDate,
+                    s.Fulfilled, s.Returned, ReturnPolicy.IsOpen(s.ReceivedAt, now) ? Math.Min(available, Math.Max(0, s.Fulfilled - s.Returned)) : 0,
+                    i.UnitPrice, i.ConversionToBaseSnapshot, s.Cost, ReturnPolicy.Deadline(s.ReceivedAt))).ToList(),
+                left.Count == 0 ? null : left.Max(s => ReturnPolicy.Deadline(s.ReceivedAt)));
         }).OrderBy(i => i.Sku).ThenBy(i => i.OrderItemId).ToList();
-        return new(order.Id, order.OrderNumber, EnumText.Format(order.FulfillmentType), items);
+        var closed = anyLeft && items.All(i => i.ReturnableBaseQuantity == 0);
+        var state = await AfterSalesLock.LoadAsync(context, order.Id, token);
+        var nothingLeft = items.All(i => i.ReturnableBaseQuantity < i.ConversionToBase);
+        var returnReason = AfterSalesLock.ReturnReason(state, closed, nothingLeft);
+        var exchangeReason = forExchange ? AfterSalesLock.ExchangeReason(state, closed) : null;
+        if ((forExchange ? exchangeReason : returnReason) is not null)
+            items = items.Select(i => i with
+            {
+                ReturnableBaseQuantity = 0,
+                Sources = i.Sources.Select(s => s with { ReturnableBaseQuantity = 0 }).ToList(),
+            }).ToList();
+        return new(order.Id, order.OrderNumber, EnumText.Format(order.FulfillmentType), items,
+            ExchangeBlockedReason: exchangeReason, ReturnBlockedReason: returnReason,
+            ReplacementOrderId: state.Completed?.ReplacementOrderId, ReplacementOrderNumber: state.Completed?.ReplacementOrderNumber);
     }
 
     public async Task<PagedResult<SalesReturnListItem>> ListAsync(SalesReturnListRequest request, Guid? farmerId, CancellationToken token)
