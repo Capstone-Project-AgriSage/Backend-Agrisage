@@ -162,6 +162,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
             salesReturn.RequestStaffPickup(address);
         }
         await AddLinesAsync(salesReturn, order, request.Items, token);
+        salesReturn.EnsureWholeSellingUnits();
         return salesReturn;
     }
 
@@ -178,6 +179,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
 
     public Task<SalesReturnResponse> ApproveAsync(Guid id, CancellationToken token) => MutateAsync(id, null, true, (r, _, actor) =>
     {
+        r.EnsureWholeSellingUnits(); // store return policy: lines may have changed since create
         r.Approve(actor, clock.UtcNow);
         audit.Record("RETURN_APPROVED", "SALES_RETURN", r.Id, r.StoreId);
         return Task.CompletedTask;
@@ -277,6 +279,9 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
                 ?? throw new NotFoundException("Order item", request.OrderItemId);
             var source = sourceRows.SingleOrDefault(s => Matches(s, request.OrderItemId, request.DeliveryItemLotAllocationId, request.OriginalStockMovementItemId))
                 ?? throw new BusinessRuleException("The fulfillment source does not belong to this fulfilled order item.");
+            if (!ReturnPolicy.IsOpen(source.ReceivedAt, clock.UtcNow))
+                throw new BusinessRuleException(
+                    $"The {ReturnPolicy.WindowDays}-day return window after receipt has passed (last day {ReturnPolicy.Deadline(source.ReceivedAt):yyyy-MM-dd}).");
             var onThisReturn = r.Items.Where(i => !i.IsDeleted && i.DeliveryItemLotAllocationId == source.AllocationId
                 && i.OriginalStockMovementItemId == source.MovementItemId).Sum(i => i.ReturnedBaseQuantity);
             if (request.ReturnedBaseQuantity > source.Fulfilled - source.Returned - onThisReturn)

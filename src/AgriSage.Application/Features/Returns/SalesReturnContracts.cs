@@ -35,15 +35,18 @@ public sealed record SalesReturnListRequest : PaginationRequest
     public string? PickupStatus { get; init; }
 }
 
+// Store return policy (FLOW_4 §6, 2026-12-03): ReturnDeadline is the last Vietnam day a source can be requested back
+// (30 days after receipt); past it the source's ReturnableBaseQuantity is 0. On the item, the latest deadline among its
+// sources with something left. ReturnBlockedReason (Vietnamese, shown as is) when the window has closed on everything left.
 public sealed record ReturnableSource(Guid? DeliveryItemId, Guid? DeliveryItemLotAllocationId,
     Guid? OriginalStockMovementItemId, Guid InventoryLotId, string? LotNumber, DateOnly? ExpiryDate,
     long FulfilledBaseQuantity, long AlreadyReturnedBaseQuantity, long ReturnableBaseQuantity,
-    decimal UnitPrice, long ConversionToBase, decimal? OriginalCogsUnitCost);
+    decimal UnitPrice, long ConversionToBase, decimal? OriginalCogsUnitCost, DateOnly? ReturnDeadline = null);
 public sealed record ReturnableOrderItem(Guid OrderItemId, string Sku, string ProductName,
     long FulfilledBaseQuantity, long AlreadyReturnedBaseQuantity, long ReturnableBaseQuantity,
-    decimal UnitPrice, long ConversionToBase, IReadOnlyList<ReturnableSource> Sources);
+    decimal UnitPrice, long ConversionToBase, IReadOnlyList<ReturnableSource> Sources, DateOnly? ReturnDeadline = null);
 public sealed record ReturnableResponse(Guid OrderId, string OrderNumber, string FulfillmentType, IReadOnlyList<ReturnableOrderItem> Items,
-    string? ExchangeBlockedReason = null);
+    string? ExchangeBlockedReason = null, int ReturnWindowDays = ReturnPolicy.WindowDays, string? ReturnBlockedReason = null);
 public sealed record SalesReturnListItem(Guid Id, string ReturnNumber, Guid OrderId, string OrderNumber,
     Guid? FarmerProfileId, string CustomerName, string Status, decimal TotalReturnAmount, decimal TotalRefundAmount, DateTimeOffset RequestedAt,
     string CollectionMethod = "STORE_DROP_OFF", string? PickupStatus = null);
