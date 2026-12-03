@@ -122,6 +122,9 @@ Mapping of `POST {BaseUrl}/v1/inference` (multipart: `image`, `top_k`, `case_id`
 - Not configured, unreachable, timeout, non-2xx or an unparseable body → `AiServiceUnavailableException`
   (Application, no provider details), exactly like `PaymentGatewayUnavailableException`. Only the HTTP status is
   logged. The create-case flow turns it into a `FAILED` case (D4); the Farmer's retry returns it as 503.
+- Gemini only (2026-12-03, Google answered `503 UNAVAILABLE` while `gemini-3.8-flash` was overloaded): a 429, 500, 502,
+  503 or 504 answer, or a dropped connection, is tried again after 2 s and then 5 s (three calls at most), all inside the
+  admin's timeout for the case; any other answer fails at once.
 - A label that is not one of the five `diseases.code` values is a FAILED inference (`UNKNOWN_CLASS_LABEL`).
 - `predicted_disease_id` is looked up from `diseases` by code.
 
