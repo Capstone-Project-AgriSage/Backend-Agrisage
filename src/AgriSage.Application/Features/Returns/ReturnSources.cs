@@ -12,9 +12,11 @@ namespace AgriSage.Application.Features.Returns;
 // Queries the immutable SALE ledger and completed delivery attempts, never today's inventory cost.
 public sealed class ReturnSources(IAgriSageDbContext context)
 {
+    // ReceivedAt: when the Farmer got these goods (the SALE movement; the latest one for a delivery source handed over in
+    // several attempts). The return window counts from it (ReturnPolicy).
     public sealed record Source(Guid OrderItemId, Guid LotId, string? LotNumber, DateOnly? ExpiryDate,
         Guid? DeliveryItemId, Guid? AllocationId, Guid? MovementItemId, Guid? MovementId,
-        long Fulfilled, long Returned, decimal Cost);
+        long Fulfilled, long Returned, decimal Cost, DateTimeOffset ReceivedAt);
 
     public async Task<IReadOnlyList<Source>> LoadAsync(Order order, CancellationToken token, Guid? exceptReturnId = null)
     {
@@ -37,7 +39,8 @@ public sealed class ReturnSources(IAgriSageDbContext context)
                                lot.LotNumber,
                                lot.ExpiryDate,
                                Quantity = -mi.QuantityDeltaBase,
-                               mi.UnitCostSnapshot
+                               mi.UnitCostSnapshot,
+                               m.OccurredAt
                            }).ToListAsync(token);
         var result = new List<Source>();
         if (order.FulfillmentType == FulfillmentType.Pickup)
@@ -49,7 +52,7 @@ public sealed class ReturnSources(IAgriSageDbContext context)
                     // enforce both the source's shared capacity and the order item's capacity when accepting returns.
                     var used = returned.Where(r => r.OriginalStockMovementItemId == sale.Id).Sum(r => r.ReturnedBaseQuantity);
                     result.Add(new(item.Id, sale.InventoryLotId, sale.LotNumber, sale.ExpiryDate, null, null,
-                        sale.Id, sale.StockMovementId, sale.Quantity, used, sale.UnitCostSnapshot));
+                        sale.Id, sale.StockMovementId, sale.Quantity, used, sale.UnitCostSnapshot, sale.OccurredAt));
                 }
             return result;
         }
@@ -84,7 +87,8 @@ public sealed class ReturnSources(IAgriSageDbContext context)
                 {
                     a.DeliveredBaseQuantity,
                     a.SaleStockMovementId,
-                    Cost = entries.Count == 0 ? (decimal?)null : entries.Sum(s => s.Quantity * s.UnitCostSnapshot) / entries.Sum(s => s.Quantity)
+                    Cost = entries.Count == 0 ? (decimal?)null : entries.Sum(s => s.Quantity * s.UnitCostSnapshot) / entries.Sum(s => s.Quantity),
+                    ReceivedAt = entries.Count == 0 ? (DateTimeOffset?)null : entries.Max(s => s.OccurredAt)
                 };
             }).ToList();
             if (layers.Count == 0 || layers.Any(l => l.Cost is null)
@@ -94,7 +98,8 @@ public sealed class ReturnSources(IAgriSageDbContext context)
             var movementIds = layers.Select(l => l.SaleStockMovementId).Distinct().ToList();
             result.Add(new(allocation.OrderItemId, allocation.InventoryLotId, allocation.LotNumber, allocation.ExpiryDate,
                 allocation.DeliveryItemId, allocation.Id, null, movementIds.Count == 1 ? movementIds[0] : null,
-                allocation.DeliveredBaseQuantity, returned.Where(r => r.DeliveryItemLotAllocationId == allocation.Id).Sum(r => r.ReturnedBaseQuantity), cost));
+                allocation.DeliveredBaseQuantity, returned.Where(r => r.DeliveryItemLotAllocationId == allocation.Id).Sum(r => r.ReturnedBaseQuantity), cost,
+                layers.Max(l => l.ReceivedAt!.Value)));
         }
         return result;
     }

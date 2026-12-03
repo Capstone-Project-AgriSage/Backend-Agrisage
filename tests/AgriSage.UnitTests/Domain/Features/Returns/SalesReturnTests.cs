@@ -78,6 +78,23 @@ public class SalesReturnTests
         Assert.Throws<DomainException>(() => salesReturn.FinishInspectionResolution(Now));
     }
 
+    // Store return policy (2026-12-03): the fixture sells boxes of 6, so 6 or 12 base units pass, split across lots or
+    // not; 3, or 6 + 1, do not.
+    [Fact]
+    public void Whole_selling_units_are_required_per_order_item()
+    {
+        var whole = CreateReturn(); AddLine(whole, 6);
+        whole.EnsureWholeSellingUnits();
+        var split = CreateReturn(); AddLine(split, 4); AddLine(split, 2);
+        split.EnsureWholeSellingUnits();
+        var part = CreateReturn(); AddLine(part, 3);
+        Assert.Throws<DomainException>(() => part.EnsureWholeSellingUnits());
+        var extra = CreateReturn(); AddLine(extra, 6); var odd = AddLine(extra, 1);
+        Assert.Throws<DomainException>(() => extra.EnsureWholeSellingUnits());
+        extra.RemoveItem(odd.Id, StaffId, Now);
+        extra.EnsureWholeSellingUnits();
+    }
+
     private SalesReturnItem AddLine(SalesReturn salesReturn, long quantity, long alreadyReturned = 0) =>
         salesReturn.AddItem(
             _order,

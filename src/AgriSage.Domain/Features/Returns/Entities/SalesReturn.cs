@@ -305,6 +305,22 @@ public sealed class SalesReturn : SoftDeletableEntity
         return item;
     }
 
+    // Store return policy (2026-12-03, enforced by the use cases at create and approval): each order item comes back in
+    // whole selling units (a bag, a bottle), so the quantity over its lines is a multiple of the conversion; the lines
+    // may split a unit across lots.
+    public void EnsureWholeSellingUnits()
+    {
+        foreach (var group in ActiveItems.GroupBy(i => i.OrderItemId))
+        {
+            var conversion = group.First().ConversionToBaseSnapshot;
+            if (group.Sum(i => i.ReturnedBaseQuantity) % conversion != 0)
+            {
+                throw new DomainException(
+                    $"Goods come back in whole selling units: the quantity of order item {group.Key} must be a multiple of {conversion}.");
+            }
+        }
+    }
+
     public void RemoveItem(Guid itemId, Guid? deletedBy, DateTimeOffset deletedAt)
     {
         EnsureStatus(SalesReturnStatus.Requested);
