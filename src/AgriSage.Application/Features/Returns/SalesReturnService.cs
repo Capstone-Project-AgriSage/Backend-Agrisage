@@ -41,47 +41,59 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
     public Task<SalesReturnResponse> AssignPickupAsync(Guid id, AssignReturnPickupRequest request, CancellationToken token)
     {
         EnsureAppointment(request.ScheduledAt);
-        return MutateAsync(id, null, true, async (r, _, actor) =>
-        {
-            var eligible = await context.StoreMembers.AsNoTracking().AnyAsync(m => m.Id == request.StoreMemberId
-                && m.StoreId == r.StoreId && m.Status == StoreMemberStatus.Active && m.User.Status == UserStatus.Active
-                && m.User.Role.Code == RoleCode.DeliveryStaff, token);
-            if (!eligible) throw new BusinessRuleException("Pickup assignee must be active delivery staff of this store.");
-            var (current, cancelled) = r.AssignPickup(request.StoreMemberId, actor, clock.UtcNow, request.ScheduledAt,
-                Texts.Clean(request.Note), ReassignReason);
-            if (cancelled is not null) RecordPickupCancelled(r, cancelled);
-            RecordPickupAssigned(r, current);
-        }, token);
+        return MutateAsync(id, null, true, (r, _, actor) => AssignPickupCoreAsync(r, request, actor, false, token), token);
     }
 
     public Task<SalesReturnResponse> CancelPickupAsync(Guid id, ReturnReasonRequest request, CancellationToken token) =>
         MutateAsync(id, null, true, (r, _, actor) =>
         {
-            RecordPickupCancelled(r, r.CancelPickup(actor, clock.UtcNow, request.Reason.Trim()));
+            CancelPickupCore(r, request.Reason, actor, false);
             return Task.CompletedTask;
         }, token);
 
     // Staff change how the goods reach the store while REQUESTED or APPROVED (e.g. the Farmer brings them after all).
     public Task<SalesReturnResponse> ChangeCollectionMethodAsync(Guid id, CollectionMethodRequest request, CancellationToken token) =>
-        MutateAsync(id, null, false, async (r, _, actor) =>
-        {
-            var before = r.CollectionMethod;
-            if (request.CollectionMethod.Trim().ToUpperInvariant() == SalesReturn.StaffPickup)
-            {
-                var customerUser = await context.FarmerProfiles.AsNoTracking().Where(f => f.Id == r.FarmerProfileId)
-                    .Select(f => (Guid?)f.UserId).SingleOrDefaultAsync(token);
-                var (address, _) = await DeliveryAddressResolver.ResolveDeliveryAddressAsync(context, customerUser,
-                    request.PickupAddressId, request.PickupAddress, token);
-                r.ChangeToStaffPickup(address);
-            }
-            else if (r.ChangeToDropOff(actor, clock.UtcNow, DropOffReason) is { } cancelled)
-            {
-                RecordPickupCancelled(r, cancelled);
-            }
+        MutateAsync(id, null, false, (r, _, actor) => ChangeCollectionCoreAsync(r, request, actor, false, token), token);
 
-            audit.Record("RETURN_COLLECTION_METHOD_CHANGED", "SALES_RETURN", r.Id, r.StoreId,
-                new { collectionMethod = before }, new { collectionMethod = r.CollectionMethod });
-        }, token);
+    // Pickup steps on a return the caller has loaded (with its pickups) and locked (order → return). They do not save.
+    // The exchange workflow reuses them for the return of an AT_HOME exchange (`exchange` marks its notifications).
+    internal async Task AssignPickupCoreAsync(SalesReturn r, AssignReturnPickupRequest request, Guid actor, bool exchange,
+        CancellationToken token)
+    {
+        EnsureAppointment(request.ScheduledAt);
+        var eligible = await context.StoreMembers.AsNoTracking().AnyAsync(m => m.Id == request.StoreMemberId
+            && m.StoreId == r.StoreId && m.Status == StoreMemberStatus.Active && m.User.Status == UserStatus.Active
+            && m.User.Role.Code == RoleCode.DeliveryStaff, token);
+        if (!eligible) throw new BusinessRuleException("Pickup assignee must be active delivery staff of this store.");
+        var (current, cancelled) = r.AssignPickup(request.StoreMemberId, actor, clock.UtcNow, request.ScheduledAt,
+            Texts.Clean(request.Note), ReassignReason);
+        if (cancelled is not null) RecordPickupCancelled(r, cancelled, exchange);
+        RecordPickupAssigned(r, current, exchange);
+    }
+
+    internal void CancelPickupCore(SalesReturn r, string reason, Guid actor, bool exchange) =>
+        RecordPickupCancelled(r, r.CancelPickup(actor, clock.UtcNow, reason.Trim()), exchange);
+
+    internal async Task ChangeCollectionCoreAsync(SalesReturn r, CollectionMethodRequest request, Guid actor, bool exchange,
+        CancellationToken token)
+    {
+        var before = r.CollectionMethod;
+        if (request.CollectionMethod.Trim().ToUpperInvariant() == SalesReturn.StaffPickup)
+        {
+            var customerUser = await context.FarmerProfiles.AsNoTracking().Where(f => f.Id == r.FarmerProfileId)
+                .Select(f => (Guid?)f.UserId).SingleOrDefaultAsync(token);
+            var (address, _) = await DeliveryAddressResolver.ResolveDeliveryAddressAsync(context, customerUser,
+                request.PickupAddressId, request.PickupAddress, token);
+            r.ChangeToStaffPickup(address);
+        }
+        else if (r.ChangeToDropOff(actor, clock.UtcNow, DropOffReason) is { } cancelled)
+        {
+            RecordPickupCancelled(r, cancelled, exchange);
+        }
+
+        audit.Record("RETURN_COLLECTION_METHOD_CHANGED", "SALES_RETURN", r.Id, r.StoreId,
+            new { collectionMethod = before }, new { collectionMethod = r.CollectionMethod });
+    }
 
     // Cancel reasons the store's screens show (Vietnamese, as the users read them).
     internal const string DropOffReason = "Khách tự mang hàng đến cửa hàng.";
@@ -91,19 +103,23 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
 
     // The staff member is told (RETURN_PICKUP_ASSIGNED, from the member snapshot) and so is the Farmer
     // (RETURN_PICKUP_SCHEDULED).
-    private void RecordPickupAssigned(SalesReturn r, SalesReturnPickup pickup)
+    // `exchange` = the return belongs to an AT_HOME exchange; its notifications then speak of exchanged goods.
+    private void RecordPickupAssigned(SalesReturn r, SalesReturnPickup pickup, bool exchange)
     {
-        audit.Record("RETURN_PICKUP_ASSIGNED", "SALES_RETURN", r.Id, r.StoreId,
-            newValues: new { pickupId = pickup.Id, assignedToMemberId = pickup.AssignedToMemberId, scheduledAt = pickup.ScheduledAt });
-        audit.Record("RETURN_PICKUP_SCHEDULED", "SALES_RETURN", r.Id, r.StoreId,
-            newValues: new { pickupId = pickup.Id, scheduledAt = pickup.ScheduledAt });
+        audit.Record("RETURN_PICKUP_ASSIGNED", "SALES_RETURN", r.Id, r.StoreId, newValues: exchange
+            ? (object)new { pickupId = pickup.Id, assignedToMemberId = pickup.AssignedToMemberId, scheduledAt = pickup.ScheduledAt, exchange = true }
+            : new { pickupId = pickup.Id, assignedToMemberId = pickup.AssignedToMemberId, scheduledAt = pickup.ScheduledAt });
+        audit.Record("RETURN_PICKUP_SCHEDULED", "SALES_RETURN", r.Id, r.StoreId, newValues: exchange
+            ? (object)new { pickupId = pickup.Id, scheduledAt = pickup.ScheduledAt, exchange = true }
+            : new { pickupId = pickup.Id, scheduledAt = pickup.ScheduledAt });
     }
 
-    private void RecordPickupCancelled(SalesReturn r, SalesReturnPickup pickup) =>
-        audit.Record("RETURN_PICKUP_CANCELLED", "SALES_RETURN", r.Id, r.StoreId,
-            newValues: new { pickupId = pickup.Id, assignedToMemberId = pickup.AssignedToMemberId }, reason: pickup.CancelReason);
+    internal void RecordPickupCancelled(SalesReturn r, SalesReturnPickup pickup, bool exchange = false) =>
+        audit.Record("RETURN_PICKUP_CANCELLED", "SALES_RETURN", r.Id, r.StoreId, newValues: exchange
+            ? (object)new { pickupId = pickup.Id, assignedToMemberId = pickup.AssignedToMemberId, exchange = true }
+            : new { pickupId = pickup.Id, assignedToMemberId = pickup.AssignedToMemberId }, reason: pickup.CancelReason);
 
-    private void EnsureAppointment(DateTimeOffset? scheduledAt)
+    internal void EnsureAppointment(DateTimeOffset? scheduledAt)
     {
         if (scheduledAt is { } at && at < clock.UtcNow - ScheduleClockTolerance)
             throw new ValidationException(new Dictionary<string, string[]>

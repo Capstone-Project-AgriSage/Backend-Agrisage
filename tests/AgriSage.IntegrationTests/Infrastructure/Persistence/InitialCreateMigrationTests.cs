@@ -55,7 +55,8 @@ public class InitialCreateMigrationTests
                 "20261201151515_StocktakeApprovalWorkflow",
                 "20261202031813_SeasonalRuleItemPriority",
                 "20261202034028_ReplenishmentOrderTerms",
-                "20261202034918_DemandBasedFallbackMinimum"
+                "20261202034918_DemandBasedFallbackMinimum",
+                "20261202164505_ExchangeAtHome"
             ],
             context.Database.GetMigrations());
     }

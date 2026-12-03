@@ -29,4 +29,49 @@ public class ExchangeValidationTests
         Assert.False(validator.Validate(valid with { Lots = [null!] }).IsValid);
         Assert.False(new RefundRequestValidator().Validate(new RefundRequest("EXCHANGE_CREDIT", 10m)).IsValid);
     }
+
+    // Exchange at home: AT_HOME without lots and with an optional reference; sent but blank or empty stays invalid.
+    [Fact]
+    public void Settlement_lets_an_exchange_at_home_omit_lots_and_reference()
+    {
+        var validator = new CompleteExchangeRequestValidator();
+        Assert.True(validator.Validate(new CompleteExchangeRequest(-10m)).IsValid);
+        Assert.True(validator.Validate(new CompleteExchangeRequest(-10m, "CK-123", RefundProofUrl: "https://cdn/x.jpg")).IsValid);
+        Assert.False(validator.Validate(new CompleteExchangeRequest(-10m, " ")).IsValid);
+        Assert.False(validator.Validate(new CompleteExchangeRequest(-10m, Lots: [])).IsValid);
+    }
+
+    [Fact]
+    public void Create_at_home_needs_one_address_and_bank_details_only_for_a_transfer()
+    {
+        var id = Guid.NewGuid(); var validator = new CreateExchangeRequestValidator();
+        var address = new AgriSage.Application.Features.Orders.DeliveryAddressRequest("Nguyen Van A", "0912345678", "Ap 3", "Can Tho");
+        var bank = new ExchangeRefundBankRequest("Vietcombank", "0123456789", "NGUYEN VAN A");
+        var request = new CreateExchangeRequest(id, Guid.NewGuid(), "Reason", [new(id, 1, "OTHER", OriginalStockMovementItemId: id)],
+            [new(id, id, 1)], Method: "AT_HOME", PickupAddressId: id);
+        Assert.True(validator.Validate(request).IsValid);
+        Assert.True(validator.Validate(request with { PickupAddressId = null, PickupAddress = address }).IsValid);
+        Assert.True(validator.Validate(request with { RefundMethod = "BANK_TRANSFER", RefundBank = bank }).IsValid);
+        Assert.False(validator.Validate(request with { PickupAddressId = null }).IsValid);
+        Assert.False(validator.Validate(request with { PickupAddress = address }).IsValid);
+        Assert.False(validator.Validate(request with { PickupAddressId = null, PickupAddress = address with { RecipientPhone = "123" } }).IsValid);
+        Assert.False(validator.Validate(request with { RefundMethod = "BANK_TRANSFER" }).IsValid);
+        Assert.False(validator.Validate(request with { RefundBank = bank }).IsValid);
+        Assert.False(validator.Validate(request with { RefundMethod = "BANK_TRANSFER", RefundBank = bank with { AccountNumber = "12AB56" } }).IsValid);
+        Assert.False(validator.Validate(request with { Method = "DRONE" }).IsValid);
+        Assert.False(validator.Validate(request with { RefundMethod = "PAYOS" }).IsValid);
+        // In store: no address, no refund choice.
+        Assert.False(validator.Validate(request with { Method = null }).IsValid);
+        Assert.True(validator.Validate(request with { Method = null, PickupAddressId = null }).IsValid);
+    }
+
+    [Fact]
+    public void A_method_change_may_keep_the_address_while_staying_at_home()
+    {
+        var validator = new ExchangeMethodRequestValidator();
+        Assert.True(validator.Validate(new ExchangeMethodRequest("AT_HOME", RefundMethod: "CASH_ON_DELIVERY")).IsValid);
+        Assert.True(validator.Validate(new ExchangeMethodRequest("IN_STORE")).IsValid);
+        Assert.False(validator.Validate(new ExchangeMethodRequest("IN_STORE", RefundMethod: "CASH_ON_DELIVERY")).IsValid);
+        Assert.False(validator.Validate(new ExchangeMethodRequest("")).IsValid);
+    }
 }

@@ -162,6 +162,7 @@ public static class DependencyInjection
         services.AddScoped<IOrderPaymentCancellation, OrderPaymentCancellation>();                // F1.6 (real)
 
         services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangeService>();
+        services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangeCashHandover>();
         services.AddScoped<ReturnSources>();
         services.AddScoped<SalesReturnQueries>();
         services.AddScoped<SalesReturnService>();

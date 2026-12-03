@@ -17,6 +17,17 @@ internal sealed class SalesExchangeConfiguration : EntityConfiguration<SalesExch
         b.Property(x => x.Status).HasMaxLength(30); b.Property(x => x.RequestHash).HasMaxLength(64);
         b.Property(x => x.Reason).HasMaxLength(1000); b.Property(x => x.SettlementReference).HasMaxLength(200);
         b.Property(x => x.ReplacementAmount).IsMoney(); b.Property(x => x.Difference).IsMoney();
+        // Exchange at home (migration ExchangeAtHome). The enum CHECKs come from the persistence conventions.
+        b.Property(x => x.Method).HasMaxLength(20).HasDbDefault(ExchangeMethod.InStore);
+        b.Property(x => x.RefundMethod).HasMaxLength(30);
+        b.Property(x => x.RefundBankName).HasMaxLength(100);
+        b.Property(x => x.RefundBankAccountNumber).HasMaxLength(30);
+        b.Property(x => x.RefundBankAccountHolder).HasMaxLength(150);
+        b.HasCheck("refund_method_by_method",
+            "(method = 'IN_STORE' AND refund_method IS NULL) OR (method = 'AT_HOME' AND refund_method IS NOT NULL)");
+        b.HasCheck("refund_bank",
+            "(refund_method = 'BANK_TRANSFER' AND refund_bank_name IS NOT NULL AND refund_bank_account_number IS NOT NULL AND refund_bank_account_holder IS NOT NULL)"
+            + " OR (refund_method IS DISTINCT FROM 'BANK_TRANSFER' AND refund_bank_name IS NULL AND refund_bank_account_number IS NULL AND refund_bank_account_holder IS NULL)");
         b.HasReference<SalesExchange, Store>(x => x.StoreId);
         b.HasReference<SalesExchange, Order>(x => x.OrderId);
         b.HasReference<SalesExchange, Order>(x => x.ReplacementOrderId);

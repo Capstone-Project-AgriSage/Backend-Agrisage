@@ -1,11 +1,19 @@
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Common.Exceptions;
 using AgriSage.Domain.Features.Orders.Entities;
+using AgriSage.Domain.Features.Orders.Enums;
 using AgriSage.Domain.Features.Returns.Entities;
 
 namespace AgriSage.Domain.Features.Exchanges.Entities;
 
 public enum ExchangeStatus { Requested, Approved, Received, ReadyToComplete, Completed, Rejected, Cancelled }
+
+// IN_STORE: the Farmer brings the goods and takes the replacement at the counter. AT_HOME: a delivery staff member
+// collects the old goods and the replacement is delivered (EXCHANGES.md, exchange at home).
+public enum ExchangeMethod { InStore, AtHome }
+
+// How the store pays back a negative difference of an AT_HOME exchange.
+public enum ExchangeRefundMethod { CashOnDelivery, BankTransfer }
 
 public sealed class SalesExchange : SoftDeletableEntity
 {
@@ -33,7 +41,43 @@ public sealed class SalesExchange : SoftDeletableEntity
     public Guid? ReplacementOrderId { get; private set; }
     public string? SettlementReference { get; private set; }
     public DateTimeOffset? CompletedAt { get; private set; }
+    public ExchangeMethod Method { get; private set; }
+    public ExchangeRefundMethod? RefundMethod { get; private set; }
+    public string? RefundBankName { get; private set; }
+    public string? RefundBankAccountNumber { get; private set; }
+    public string? RefundBankAccountHolder { get; private set; }
     public IReadOnlyCollection<ExchangeItem> Items => _items.AsReadOnly();
+
+    // Before the goods are received. AT_HOME needs a refund method; a bank transfer needs the Farmer's bank details.
+    public void ChooseMethod(ExchangeMethod method, ExchangeRefundMethod? refundMethod = null,
+        string? bankName = null, string? bankAccountNumber = null, string? bankAccountHolder = null)
+    {
+        Ensure(ExchangeStatus.Requested, ExchangeStatus.Approved);
+        if (method == ExchangeMethod.InStore)
+        {
+            if (refundMethod is not null || bankName is not null || bankAccountNumber is not null || bankAccountHolder is not null)
+                throw new DomainException("An in-store exchange settles at the counter; it has no refund method.");
+            Method = method; RefundMethod = null; RefundBankName = RefundBankAccountNumber = RefundBankAccountHolder = null;
+            return;
+        }
+        var refund = refundMethod ?? ExchangeRefundMethod.CashOnDelivery;
+        if (refund == ExchangeRefundMethod.BankTransfer)
+        {
+            var name = Guard.NotNullOrWhiteSpace(bankName).Trim();
+            var account = Guard.NotNullOrWhiteSpace(bankAccountNumber).Trim();
+            var holder = Guard.NotNullOrWhiteSpace(bankAccountHolder).Trim();
+            if (name.Length > 100 || holder.Length > 150 || account.Length is < 6 or > 30 || !account.All(char.IsAsciiDigit))
+                throw new DomainException("Bank details: name up to 100 characters, account number of 6 to 30 digits, holder up to 150 characters.");
+            RefundBankName = name; RefundBankAccountNumber = account; RefundBankAccountHolder = holder;
+        }
+        else
+        {
+            if (bankName is not null || bankAccountNumber is not null || bankAccountHolder is not null)
+                throw new DomainException("Bank details are only kept for a refund by bank transfer.");
+            RefundBankName = RefundBankAccountNumber = RefundBankAccountHolder = null;
+        }
+        Method = method; RefundMethod = refund;
+    }
     public void AddReplacement(OrderItem item)
     {
         Ensure(ExchangeStatus.Requested);
@@ -52,7 +96,13 @@ public sealed class SalesExchange : SoftDeletableEntity
     public void Complete(Order replacement, decimal confirmedDifference, string reference, DateTimeOffset at)
     {
         Ensure(ExchangeStatus.ReadyToComplete);
-        if (replacement.Id == OrderId || replacement.Status != AgriSage.Domain.Features.Orders.Enums.OrderStatus.Completed || replacement.StoreId != StoreId
+        // IN_STORE hands the replacement over now; AT_HOME settles first and delivers it later (confirmed, or waiting for
+        // the Farmer's payment of the difference).
+        var handedOver = Method == ExchangeMethod.InStore
+            ? replacement.Status == OrderStatus.Completed
+            : replacement.FulfillmentType == FulfillmentType.Delivery
+              && replacement.Status is OrderStatus.PendingConfirmation or OrderStatus.Confirmed;
+        if (replacement.Id == OrderId || !handedOver || replacement.StoreId != StoreId
             || replacement.FarmerProfileId != FarmerProfileId || replacement.TotalAmount != ReplacementAmount || Difference != confirmedDifference)
             throw new DomainException("The completed replacement and confirmed settlement must match this exchange.");
         SettlementReference = Guard.NotNullOrWhiteSpace(reference);
