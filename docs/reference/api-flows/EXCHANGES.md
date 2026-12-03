@@ -3,7 +3,9 @@
 Exchange owns one existing SalesReturn and replacement snapshots. The original order and invoice remain immutable.
 Only COMPLETED orders are eligible. The store return policy (FLOW_4 §6, 2026-12-03) applies to the exchange's return
 lines: within 30 days of receipt and in whole selling units; `exchangeBlockedReason` carries the closed window when
-nothing can be exchanged any more.
+nothing can be exchanged any more. Returns and exchanges lock each other (FLOW_4 §6, `AfterSalesLock`): an order with a
+return or an earlier exchange (not rejected/cancelled) cannot be exchanged; after a completed exchange the replacement
+order carries on.
 Return quantities include all active returns and exchanges, serialized on the original order.
 
 Staff routes (`ApiRoles.Operate`, dynamic EXCHANGES permissions):
