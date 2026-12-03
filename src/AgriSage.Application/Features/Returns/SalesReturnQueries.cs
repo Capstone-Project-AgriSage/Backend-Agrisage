@@ -18,7 +18,8 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
         return await (tracked ? query : query.AsNoTracking()).SingleOrDefaultAsync(token) ?? throw new NotFoundException("Order", id);
     }
 
-    public async Task<ReturnableResponse> ReturnableAsync(Guid id, Guid? farmerId, CancellationToken token)
+    // forExchange: the exchangeable view (its lock reason zeroes the quantities); otherwise the returnable view.
+    public async Task<ReturnableResponse> ReturnableAsync(Guid id, Guid? farmerId, CancellationToken token, bool forExchange = false)
     {
         var order = await OrderAsync(id, await ActiveStore.GetIdAsync(context, token), farmerId, false, token);
         var rows = await sources.LoadAsync(order, token);
@@ -42,8 +43,19 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
                 left.Count == 0 ? null : left.Max(s => ReturnPolicy.Deadline(s.ReceivedAt)));
         }).OrderBy(i => i.Sku).ThenBy(i => i.OrderItemId).ToList();
         var closed = anyLeft && items.All(i => i.ReturnableBaseQuantity == 0);
+        var state = await AfterSalesLock.LoadAsync(context, order.Id, token);
+        var nothingLeft = items.All(i => i.ReturnableBaseQuantity < i.ConversionToBase);
+        var returnReason = AfterSalesLock.ReturnReason(state, closed, nothingLeft);
+        var exchangeReason = forExchange ? AfterSalesLock.ExchangeReason(state, closed) : null;
+        if ((forExchange ? exchangeReason : returnReason) is not null)
+            items = items.Select(i => i with
+            {
+                ReturnableBaseQuantity = 0,
+                Sources = i.Sources.Select(s => s with { ReturnableBaseQuantity = 0 }).ToList(),
+            }).ToList();
         return new(order.Id, order.OrderNumber, EnumText.Format(order.FulfillmentType), items,
-            ReturnBlockedReason: closed ? ReturnPolicy.WindowClosedReason : null);
+            ExchangeBlockedReason: exchangeReason, ReturnBlockedReason: returnReason,
+            ReplacementOrderId: state.Completed?.ReplacementOrderId, ReplacementOrderNumber: state.Completed?.ReplacementOrderNumber);
     }
 
     public async Task<PagedResult<SalesReturnListItem>> ListAsync(SalesReturnListRequest request, Guid? farmerId, CancellationToken token)

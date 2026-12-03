@@ -135,6 +135,9 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockOrderAsync(request.OrderId, token);
         var order = await queries.OrderAsync(request.OrderId, storeId, farmerId, false, token);
+        // An order with an exchange is no longer returned (AfterSalesLock); the replacement order carries on.
+        if (AfterSalesLock.ReturnReason(await AfterSalesLock.LoadAsync(context, order.Id, token), false, false) is { } blocked)
+            throw new BusinessRuleException(blocked);
         var salesReturn = await CreateCoreAsync(order, request, actor, token);
         context.SalesReturns.Add(salesReturn);
         audit.Record("RETURN_REQUESTED", "SALES_RETURN", salesReturn.Id, storeId);

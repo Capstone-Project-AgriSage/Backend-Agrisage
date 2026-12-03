@@ -233,6 +233,75 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
         }
     }
 
+    // User, 2026-12-03 (AfterSalesLock): a return locks the exchange (the rest can still be returned); an exchange locks
+    // returns and further exchanges; a completed one points to the replacement order.
+    [CreditDbFact]
+    public async Task A_return_locks_the_exchange_and_an_exchange_locks_returns_until_it_points_to_the_replacement()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var e = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, e);
+        var (owner, farmer, driver, _, _) = await ActorsAsync(host, e, token);
+        using (owner) using (farmer) using (driver)
+        {
+            var sold = await SoldAndPaidAsync(farmer, owner, e, token);
+            var item = (await OkAsync(await farmer.GetAsync($"/api/me/orders/{sold.OrderId}/returnable", token), token)).GetProperty("items")[0];
+            var line = new
+            {
+                orderItemId = item.GetProperty("orderItemId").GetGuid(), returnedBaseQuantity = 1L, reasonCode = "DAMAGED_PRODUCT",
+                originalStockMovementItemId = item.GetProperty("sources")[0].GetProperty("originalStockMovementItemId").GetGuid(),
+            };
+            var returned = await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns",
+                new { orderId = sold.OrderId, reasonSummary = "Chai bị móp", items = new[] { line }, collectionMethod = "STORE_DROP_OFF" }, token), token);
+            var returnNumber = returned.GetProperty("returnNumber").GetString()!;
+
+            // A return: no exchange any more, but the other 3 bottles can still be returned.
+            var exchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{sold.OrderId}/exchangeable", token), token);
+            Assert.Contains($"đã có yêu cầu trả hàng ({returnNumber})", exchangeable.GetProperty("exchangeBlockedReason").GetString());
+            Assert.Equal(0, exchangeable.GetProperty("items")[0].GetProperty("returnableBaseQuantity").GetInt64());
+            Assert.Equal(HttpStatusCode.UnprocessableEntity,
+                (await farmer.PostAsJsonAsync("/api/me/exchanges", sold.Request(1, new { }), token)).StatusCode);
+            var returnable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{sold.OrderId}/returnable", token), token);
+            Assert.Equal(JsonValueKind.Null, returnable.GetProperty("returnBlockedReason").ValueKind);
+            Assert.Equal(3, returnable.GetProperty("items")[0].GetProperty("returnableBaseQuantity").GetInt64());
+
+            // The return is cancelled: the exchange opens again. An exchange then locks returns and a second exchange.
+            await OkAsync(await farmer.PostAsJsonAsync($"/api/me/returns/{returned.GetProperty("id").GetGuid()}/cancel",
+                new { reason = "Đổi ý" }, token), token);
+            var exchange = await OkAsync(await farmer.PostAsJsonAsync("/api/me/exchanges", sold.Request(1, new { }), token), token);
+            var exchangeNumber = exchange.GetProperty("return").GetProperty("returnNumber").GetString()!;
+            returnable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{sold.OrderId}/returnable", token), token);
+            Assert.Contains($"đang có yêu cầu đổi hàng ({exchangeNumber})", returnable.GetProperty("returnBlockedReason").GetString());
+            Assert.Equal(0, returnable.GetProperty("items")[0].GetProperty("returnableBaseQuantity").GetInt64());
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns",
+                new { orderId = sold.OrderId, reasonSummary = "x", items = new[] { line }, collectionMethod = "STORE_DROP_OFF" }, token)).StatusCode);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity,
+                (await farmer.PostAsJsonAsync("/api/me/exchanges", sold.Request(1, new { }), token)).StatusCode);
+
+            // Settled at the counter: the original order points to the replacement order.
+            var id = exchange.GetProperty("id").GetGuid();
+            await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
+            await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/receive", null, token), token);
+            var detail = await OkAsync(await owner.GetAsync($"/api/exchanges/{id}", token), token);
+            foreach (var r in detail.GetProperty("return").GetProperty("items").EnumerateArray())
+                await OkAsync(await owner.PutAsJsonAsync($"/api/exchanges/{id}/items/{r.GetProperty("id").GetGuid()}/inspection",
+                    new { conditionStatus = "RESELLABLE" }, token), token);
+            var ready = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/complete-inspection", null, token), token);
+            var replacementLine = ready.GetProperty("replacements")[0];
+            var done = await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete", new
+            {
+                confirmedDifference = ready.GetProperty("difference").GetDecimal(), settlementReference = "TEST-LOCK",
+                lots = new[] { new { replacementItemId = replacementLine.GetProperty("id").GetGuid(), inventoryLotId = e.LotId, baseQuantity = 1L } },
+            }, token), token);
+            var replacementNumber = done.GetProperty("replacementOrderNumber").GetString()!;
+            returnable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{sold.OrderId}/returnable", token), token);
+            Assert.Contains($"đơn thay thế {replacementNumber}", returnable.GetProperty("returnBlockedReason").GetString());
+            Assert.Equal(done.GetProperty("replacementOrderId").GetGuid(), returnable.GetProperty("replacementOrderId").GetGuid());
+            exchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{sold.OrderId}/exchangeable", token), token);
+            Assert.StartsWith("Đơn hàng này đã đổi hàng thành công", exchangeable.GetProperty("exchangeBlockedReason").GetString());
+        }
+    }
+
     private static async Task<(HttpClient Owner, HttpClient Farmer, HttpClient Driver, Guid DriverMemberId, Guid DriverUserId)> ActorsAsync(
         EndToEndHost host, CreditTestDatabase e, CancellationToken token)
     {
