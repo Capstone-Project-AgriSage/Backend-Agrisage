@@ -434,6 +434,8 @@ public class SalesReportDatabaseTests
         var packaging = await env.Context.ProductPackagings.SingleAsync(p => p.Id == scenario.P.BottleId, Token);
         var receipt = new GoodsReceipt(env.StoreId, supplier.Id, "GR-" + Tag(), Utc(5, 4), env.Actor.Id, GoodsReceiptSourceType.Manual);
         var item = receipt.AddItem(product, packaging, 10, 5_000m);
+        // Since the receipt approval step (c49a415) a receipt is submitted before it is confirmed.
+        receipt.SubmitForApproval();
         receipt.Confirm(env.Actor.Id, Utc(5, 17), new Dictionary<Guid, Guid> { [item.Id] = scenario.P.Lot.Id });
         var draft = new GoodsReceipt(env.StoreId, supplier.Id, "GR-" + Tag(), Utc(5, 4), env.Actor.Id, GoodsReceiptSourceType.Manual);
         draft.AddItem(product, packaging, 20, 5_000m);
