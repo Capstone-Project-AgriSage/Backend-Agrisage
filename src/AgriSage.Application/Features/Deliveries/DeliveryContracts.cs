@@ -161,6 +161,15 @@ public sealed record ResolveIncidentRequest(
     string? ResolutionNote = null,
     Guid? RelatedStockMovementId = null);
 
+// Write off damaged goods of an incident in one step (FLOW_2 §8). The lot and quantity come from the incident; the request
+// names them only when the incident did not. ReplacementLotId: another lot of the product takes the damaged quantity on the
+// delivery (REPLACE_GOODS); without it the same lot's free stock replaces the goods when it can, else the delivery is short.
+public sealed record WriteOffIncidentRequest(
+    Guid? AllocationId = null,
+    long? BaseQuantity = null,
+    Guid? ReplacementLotId = null,
+    string? Note = null);
+
 public sealed record DeliveryIncidentResponse(
     Guid Id,
     Guid DeliveryId,
@@ -247,6 +256,8 @@ public interface IDeliveryIncidentService
     Task<IReadOnlyList<DeliveryIncidentResponse>> ListAsync(Guid deliveryId, CancellationToken cancellationToken);
 
     Task<DeliveryIncidentResponse> ResolveAsync(Guid deliveryId, Guid incidentId, ResolveIncidentRequest request, CancellationToken cancellationToken);
+
+    Task<DeliveryIncidentResponse> WriteOffAsync(Guid deliveryId, Guid incidentId, WriteOffIncidentRequest request, CancellationToken cancellationToken);
 }
 
 public interface IMyDeliveryService

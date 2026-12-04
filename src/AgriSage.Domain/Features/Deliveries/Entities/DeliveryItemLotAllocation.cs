@@ -65,6 +65,21 @@ public sealed class DeliveryItemLotAllocation : SoftDeletableChildEntity
             : DeliveryLotAllocationStatus.Delivered;
     }
 
+    // Part of the undelivered quantity leaves the delivery (damaged goods written off); the rest stays to be delivered.
+    internal void ReleasePart(long quantity)
+    {
+        if (Guard.Positive(quantity) > UndeliveredQuantity)
+        {
+            throw new DomainException($"Cannot release {quantity}; only {UndeliveredQuantity} remain undelivered on this lot allocation.");
+        }
+
+        ReleasedBaseQuantity += quantity;
+        if (UndeliveredQuantity == 0)
+        {
+            Status = DeliveredBaseQuantity > 0 ? DeliveryLotAllocationStatus.Delivered : DeliveryLotAllocationStatus.Released;
+        }
+    }
+
     internal void ReleaseRemaining(bool deliveryCancelled)
     {
         if (UndeliveredQuantity == 0)

@@ -4,6 +4,7 @@ using AgriSage.Application.Common.Interfaces;
 using AgriSage.Tests.TestDoubles;
 using AgriSage.Application.Features.Customers;
 using AgriSage.Application.Features.Deliveries;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Application.Features.Orders;
 using AgriSage.Application.Features.Payments;
 using AgriSage.Application.Features.Pricing;
@@ -79,7 +80,8 @@ public class DeliveryDatabaseTests
             Locks, _clock, Audit,
             new AgriSage.Application.Features.Exchanges.ExchangeCashHandover(Context, Locks, Audit, new DeliveryProofUrls(new FakeStorage())));
 
-        public DeliveryIncidentService Incidents => new(Context, Access, new DeliveryProofUrls(new FakeStorage()), Locks, _clock, Audit);
+        public DeliveryIncidentService Incidents => new(Context, Access, new DeliveryProofUrls(new FakeStorage()), Locks, _clock, Audit,
+            new StockAdjustmentPosting(Context, _clock), Data.User);
 
         public MyDeliveryService Mine => new(Context, new CurrentFarmer(Context, Data.User), Queries);
 
@@ -366,6 +368,132 @@ public class DeliveryDatabaseTests
         Assert.Equal("RESOLVED", resolved.Status);
         Assert.Equal("NO_ACTION", resolved.ResolutionType);
         Assert.Single(await s.Env.Incidents.ListAsync(delivery.Id, Token));
+    }
+
+    // D4 + D3 (same lot): reported damaged goods cannot be handed over; the open incident stops the next trip; the write-off
+    // takes sound goods of the same lot when it has free stock, so the delivery keeps its quantity.
+    [RealDbFact]
+    public async Task Damaged_goods_block_handover_and_dispatch_until_written_off_from_the_same_lot()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var s = await PrepareAsync(session);
+        var order = await ConfirmedOrderAsync(s, 4); // 4 reserved on the early lot (12 on hand)
+        var delivery = await DispatchedAsync(s, order.Id, order.Items.Single().Id, 4);
+        var allocation = delivery.Items.Single().Allocations.Single().Id;
+
+        s.Env.Data.ActAs(s.Driver.UserId, "DELIVERY_STAFF");
+        var incident = await s.Env.Incidents.ReportAsync(delivery.Id,
+            new ReportIncidentRequest("DAMAGED", "Bể 1 chai", AllocationId: allocation, AffectedBaseQuantity: 1), Token);
+        var attempt = await s.Env.Attempts.StartAsync(delivery.Id, new(), Token);
+        await Assert.ThrowsAsync<BusinessRuleException>(() =>
+            s.Env.Attempts.CompleteAsync(delivery.Id, attempt.Id, Delivered(attempt, 4), Token));
+        var partial = await s.Env.Attempts.CompleteAsync(delivery.Id, attempt.Id, Delivered(attempt, 3) with { FailureReasonCode = "DAMAGED" }, Token);
+        Assert.Equal("PARTIALLY_DELIVERED", partial.Status);
+        Assert.Single(await s.Env.Incidents.ListAsync(delivery.Id, Token)); // the driver's own incident; none added
+
+        s.Env.Data.ActAsStaff();
+        await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Deliveries.DispatchAsync(delivery.Id, Token));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Incidents.ResolveAsync(delivery.Id, incident.Id, new("WRITE_OFF"), Token));
+        await Assert.ThrowsAsync<DomainException>(() => s.Env.Incidents.ResolveAsync(delivery.Id, incident.Id, new("RETRY_DELIVERY"), Token));
+
+        var resolved = await s.Env.Incidents.WriteOffAsync(delivery.Id, incident.Id, new WriteOffIncidentRequest(), Token);
+        Assert.Equal(("RESOLVED", "REPLACE_GOODS"), (resolved.Status, resolved.ResolutionType));
+        var movement = await s.Env.Data.Context.StockMovements.AsNoTracking().Include(m => m.Items)
+            .SingleAsync(m => m.Id == resolved.RelatedStockMovementId, Token);
+        Assert.Equal((StockMovementType.AdjustmentOut, "DAMAGED", -1L), (movement.MovementType, movement.ReasonCode, movement.Items.Single().QuantityDeltaBase));
+        Assert.Equal((8L, 1L), await s.Env.Data.BalanceAsync(s.EarlyLot)); // 12 − 3 sold − 1 damaged; 1 still reserved
+
+        // The same adjustment cannot resolve another incident.
+        var other = await s.Env.Incidents.ReportAsync(delivery.Id, new ReportIncidentRequest("DAMAGED", "Móp thùng"), Token);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Incidents.ResolveAsync(delivery.Id, other.Id,
+            new("WRITE_OFF", RelatedStockMovementId: movement.Id), Token));
+        await Assert.ThrowsAsync<DomainException>(() => s.Env.Incidents.ResolveAsync(delivery.Id, other.Id, new("NO_ACTION"), Token)); // note required
+        await s.Env.Incidents.ResolveAsync(delivery.Id, other.Id, new("NO_ACTION", "Thùng móp nhẹ, hàng bên trong còn tốt"), Token);
+
+        Assert.Equal("OUT_FOR_DELIVERY", (await s.Env.Deliveries.DispatchAsync(delivery.Id, Token)).Status);
+        s.Env.Data.ActAs(s.Driver.UserId, "DELIVERY_STAFF");
+        var last = await s.Env.Attempts.StartAsync(delivery.Id, new(), Token);
+        Assert.Equal("DELIVERED", (await s.Env.Attempts.CompleteAsync(delivery.Id, last.Id, Delivered(last, 1), Token)).Status);
+    }
+
+    // D3 without free stock: the damaged quantity leaves the delivery and the reservation; the delivery cannot leave until
+    // the lots are changed. With a replacement lot the delivery stays whole.
+    [RealDbFact]
+    public async Task A_write_off_without_free_stock_needs_new_lots_and_a_replacement_lot_keeps_the_delivery_whole()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var s = await PrepareAsync(session, early: 6);
+        var order = await ConfirmedOrderAsync(s, 6); // all 6 of the early lot reserved
+        var delivery = await DispatchedAsync(s, order.Id, order.Items.Single().Id, 6);
+        var item = delivery.Items.Single();
+        var allocation = item.Allocations.Single().Id;
+
+        s.Env.Data.ActAs(s.Driver.UserId, "DELIVERY_STAFF");
+        var first = await s.Env.Incidents.ReportAsync(delivery.Id,
+            new ReportIncidentRequest("DAMAGED", "Rách 1 bao", AllocationId: allocation, AffectedBaseQuantity: 1), Token);
+        var second = await s.Env.Incidents.ReportAsync(delivery.Id,
+            new ReportIncidentRequest("DAMAGED", "Rách thêm 1 bao", AllocationId: allocation, AffectedBaseQuantity: 1), Token);
+        var attempt = await s.Env.Attempts.StartAsync(delivery.Id, new(), Token);
+        await s.Env.Attempts.CompleteAsync(delivery.Id, attempt.Id, new CompleteAttemptRequest(FailureReasonCode: "DAMAGED"), Token);
+
+        s.Env.Data.ActAsStaff();
+        await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Incidents.WriteOffAsync(delivery.Id, first.Id,
+            new WriteOffIncidentRequest(BaseQuantity: 2), Token)); // the incident says 1
+        var written = await s.Env.Incidents.WriteOffAsync(delivery.Id, first.Id, new WriteOffIncidentRequest(), Token);
+        Assert.Equal("WRITE_OFF", written.ResolutionType);
+        Assert.Equal((5L, 5L), await s.Env.Data.BalanceAsync(s.EarlyLot));
+
+        var replaced = await s.Env.Incidents.WriteOffAsync(delivery.Id, second.Id, new WriteOffIncidentRequest(ReplacementLotId: s.LateLot), Token);
+        Assert.Equal("REPLACE_GOODS", replaced.ResolutionType);
+        Assert.Equal((4L, 4L), await s.Env.Data.BalanceAsync(s.EarlyLot));
+        Assert.Equal((50L, 1L), await s.Env.Data.BalanceAsync(s.LateLot));
+
+        // One base unit is still missing from the delivery: no trip until the lots are changed.
+        await Assert.ThrowsAsync<DomainException>(() => s.Env.Deliveries.DispatchAsync(delivery.Id, Token));
+        await s.Env.Deliveries.ChangeLotsAsync(delivery.Id, item.Id, new ChangeLotsRequest([new(s.EarlyLot, 4), new(s.LateLot, 2)]), Token);
+        Assert.Equal((50L, 2L), await s.Env.Data.BalanceAsync(s.LateLot));
+        Assert.Equal("OUT_FOR_DELIVERY", (await s.Env.Deliveries.DispatchAsync(delivery.Id, Token)).Status);
+    }
+
+    // D5 + D6: a refusal opens an incident at once; plain failures open one at the third unsuccessful attempt. Each stops
+    // the next dispatch until the store decides; CANCEL_REMAINDER needs the delivery cancelled first.
+    [RealDbFact]
+    public async Task A_refusal_and_the_third_unsuccessful_attempt_need_a_store_decision()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var s = await PrepareAsync(session);
+        var order = await ConfirmedOrderAsync(s, 2);
+        var delivery = await DispatchedAsync(s, order.Id, order.Items.Single().Id, 2);
+
+        async Task FailAsync(string reason)
+        {
+            s.Env.Data.ActAs(s.Driver.UserId, "DELIVERY_STAFF");
+            var attempt = await s.Env.Attempts.StartAsync(delivery.Id, new(), Token);
+            await s.Env.Attempts.CompleteAsync(delivery.Id, attempt.Id, new CompleteAttemptRequest(FailureReasonCode: reason), Token);
+            s.Env.Data.ActAsStaff();
+        }
+
+        await FailAsync("CUSTOMER_REFUSED");
+        var refused = Assert.Single(await s.Env.Incidents.ListAsync(delivery.Id, Token));
+        Assert.Equal(("CUSTOMER_REFUSED", "OPEN"), (refused.IncidentType, refused.Status));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Deliveries.DispatchAsync(delivery.Id, Token));
+        await s.Env.Incidents.ResolveAsync(delivery.Id, refused.Id, new("RETRY_DELIVERY", "Khách hẹn nhận lại chiều mai"), Token);
+
+        await s.Env.Deliveries.DispatchAsync(delivery.Id, Token);
+        await FailAsync("CUSTOMER_ABSENT"); // a plain failure: retried without a decision
+        Assert.Single(await s.Env.Incidents.ListAsync(delivery.Id, Token));
+        await s.Env.Deliveries.DispatchAsync(delivery.Id, Token);
+        await FailAsync("UNREACHABLE");
+
+        var limit = (await s.Env.Incidents.ListAsync(delivery.Id, Token)).Single(i => i.Status == "OPEN");
+        Assert.Equal("UNREACHABLE", limit.IncidentType);
+        Assert.Contains("3 lần", limit.Description);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Deliveries.DispatchAsync(delivery.Id, Token));
+        await Assert.ThrowsAsync<BusinessRuleException>(() =>
+            s.Env.Incidents.ResolveAsync(delivery.Id, limit.Id, new("CANCEL_REMAINDER", "Khách không nhận nữa"), Token));
+        await s.Env.Deliveries.CancelAsync(delivery.Id, new("Khách không nhận nữa"), Token);
+        Assert.Equal("CANCEL_REMAINDER",
+            (await s.Env.Incidents.ResolveAsync(delivery.Id, limit.Id, new("CANCEL_REMAINDER", "Khách không nhận nữa"), Token)).ResolutionType);
     }
 
     [RealDbFact]

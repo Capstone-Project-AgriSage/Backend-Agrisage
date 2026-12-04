@@ -296,7 +296,7 @@ expiresAt, status }`. `qrCode` is the VietQR payload string (the client renders 
    Unknown code (including the registration test order) → `200` + information log.
 4. Already PAID (duplicate delivery) → `200`, nothing changes.
 5. `data.amount` ≠ payment amount → `200`, payment stays PENDING, error log for staff follow-up. An
-   overpayment is not accepted as paid.
+   overpayment is not accepted as paid. A status query answering `UNDERPAID` with money received is treated the same.
 6. Paid (`success` and `data.code == "00"`) → `MarkPaid(PAYOS_WEBHOOK, providerTransactionId = data.reference)`,
    raw `data` stored in `provider_metadata`, then L1's `PaymentAllocator` (ORDER allocation to `payments.order_id`
    + `ICreditReservationAdjuster`, or `IDebtRepaymentPosting` with no explicit allocations = oldest due first).
@@ -305,6 +305,12 @@ expiresAt, status }`. `qrCode` is the VietQR payload string (the client renders 
    manual handling; nothing is allocated automatically.
 8. Unexpected exception → `500` so payOS retries; business rejections after a valid signature never answer
    4xx, so payOS does not retry them forever.
+9. **Money to check by hand (2026-12-04).** Steps 5 and 7, and money paid that the allocation refuses (nothing of the
+   settlement is kept), also write the audit action `PAYMENT_NEEDS_REVIEW` on the payment with `{ kind: AMOUNT_MISMATCH |
+   PAID_AFTER_CLOSE | NOT_APPLIED, paymentNumber, expectedAmount, paidAmount, providerOrderCode, reference, status,
+   orderId }`, once per payment and kind (webhook retries and the reconciler add no second one). It notifies the store
+   owners and sales staff (notification type `PAYMENT_NEEDS_REVIEW`), never the Farmer. The same applies when the
+   status query (sync, reconciler) finds the money.
 
 ### 6.4 Simulated payments (test environment only)
 
@@ -431,6 +437,7 @@ recipientName, province, scheduledAt, dispatchedAt, completedAt, itemCount, crea
 | POST | `/api/deliveries/{id}/incidents` | Assigned DELIVERY_STAFF, Operate | `ReportIncidentRequest` | `201 DeliveryIncidentResponse` |
 | GET | `/api/deliveries/{id}/incidents` | Read* | — | `200 DeliveryIncidentResponse[]` |
 | POST | `/api/deliveries/{id}/incidents/{incidentId}/resolve` | Operate | `ResolveIncidentRequest` | `200 DeliveryIncidentResponse` |
+| POST | `/api/deliveries/{id}/incidents/{incidentId}/write-off` | Operate + `STOCK_ADJUSTMENTS.CREATE` | `WriteOffIncidentRequest` | `200 DeliveryIncidentResponse` |
 
 Photos are uploaded first with `POST /api/files/delivery-proofs` (exists); the returned `url` goes in the
 bodies below. The server accepts only URLs of the `delivery-proofs` bucket.
@@ -506,9 +513,55 @@ bodies below. The server accepts only URLs of the `delivery-proofs` bucket.
 affectedBaseQuantity, description, status (OPEN | RESOLVED), resolutionType, resolutionNote,
 evidenceImageUrl, relatedStockMovementId, reportedBy, reportedAt, resolvedBy, resolvedAt`.
 
-- `relatedStockMovementId` must be an ADJUSTMENT movement created through L4's `POST /api/inventory/adjustments`
-  (decision D5); F2.6 never posts that stock itself.
+- `relatedStockMovementId` must be a posted ADJUSTMENT movement of the store (L4's `POST /api/inventory/adjustments`, or
+  the write-off below) that no other incident uses.
 - A customer refusing goods **before** handover is an incident (`CUSTOMER_REFUSED`), not a sales return.
+
+**Strict failure and incident handling (2026-12-04).** Every rule answers 422.
+
+- *Reporting.* `affectedBaseQuantity` ≤ what of that lot allocation is still undelivered (handed-over goods are a return).
+- *An open incident is a decision the store owes.* `POST /{id}/dispatch` is refused while any incident of the delivery is
+  OPEN. Goods reported damaged by an OPEN incident cannot be handed over: on that allocation, delivered ≤ undelivered −
+  affected quantity.
+- *Incidents opened by the system* when an attempt leaves goods undelivered (FAILED or PARTIAL_SUCCESS), reported by the
+  driver, `deliveryAttemptId` set, description in Vietnamese, audit `automatic = true`:
+  - at once for `failureReasonCode` DAMAGED, CUSTOMER_REFUSED or ADDRESS_ISSUE (type = the reason), unless an OPEN incident
+    of that type exists;
+  - at every 3rd unsuccessful attempt of the delivery (`DeliveryAttemptService.MaxUnsuccessfulAttempts`), unless an incident
+    is already OPEN: the store calls the customer, then resolves it RETRY_DELIVERY or cancels.
+  - CUSTOMER_ABSENT, UNREACHABLE, WEATHER, VEHICLE_ISSUE, OTHER are otherwise retried without a decision.
+- *Resolution rules.*
+
+  | Resolution | Allowed when |
+  |---|---|
+  | RETRY_DELIVERY | not for DAMAGED; the delivery still has goods to deliver and is neither DELIVERED nor CANCELLED |
+  | REPLACE_GOODS, WRITE_OFF | DAMAGED or OTHER incident; with `relatedStockMovementId` = a posted ADJUSTMENT_OUT taking at least the affected quantity out of the incident's lot (or use write-off) |
+  | CANCEL_REMAINDER | the delivery was cancelled first (`POST /{id}/cancel`) |
+  | RETURN_TO_STORE | the delivery is not OUT_FOR_DELIVERY |
+  | NO_ACTION, OTHER | `resolutionNote` required; OTHER may link any posted adjustment |
+
+  Any other resolution with a `relatedStockMovementId` is refused.
+- *Dispatch* is also refused while an item has fewer base units allocated than it still has to deliver (after a write-off):
+  change the lots (`PUT /{id}/items/{itemId}/lots`) or cancel.
+
+`WriteOffIncidentRequest` — damaged goods leave stock in one step:
+
+```json
+{ "allocationId": "uuid | null", "baseQuantity": "integer > 0 | null", "replacementLotId": "uuid | null", "note": "string ≤1000 | null" }
+```
+
+- Only an OPEN DAMAGED or OTHER incident; not while the delivery is OUT_FOR_DELIVERY (finish the attempt first, so the goods
+  are back). The lot allocation and quantity come from the incident; the body names them only when the incident did not
+  (a different value → 422).
+- One transaction (locks: order → delivery → lots): an ADJUSTMENT_OUT with reason `DAMAGED` (L4's `StockAdjustmentPosting`
+  step, audit `INVENTORY_ADJUSTED`) is linked to the incident, which is resolved:
+  - `replacementLotId` (same product, sellable, another lot): that lot is reserved and allocated on the delivery for the
+    damaged quantity; the damaged quantity leaves the old allocation and the order's reservation → `REPLACE_GOODS`;
+  - else, when the damaged lot itself has that much free sellable stock: sound goods of the same lot go instead, the
+    delivery and reservation stay as they are → `REPLACE_GOODS`;
+  - else the damaged quantity leaves the delivery and the order's reservation → `WRITE_OFF`, and the delivery is short
+    until its lots are changed or it is cancelled. Refused when the order would keep no reserved goods at all: choose a
+    replacement lot, or cancel the delivery and the rest of the order first.
 
 **Cash refund handed over at delivery (2026-12-02, EXCHANGES.md "exchange at home").** `DeliveryResponse` appends
 `cashRefund: { refundId, refundNumber, amount, status } | null`, set when the delivery's order is the replacement of an
@@ -674,7 +727,7 @@ Rules:
 |---|---|
 | D1 | Farmer addresses come from F2.1; until F2.1 is merged, checkout and counter orders accept only an inline `deliveryAddress`; `addressId` is added to the same request once F2.1 exists (no route change) |
 | D2 | A delivery is assigned with the staff **user id** (`assignedToUserId`); the server resolves the ACTIVE store member |
-| D5 | F2.6 records every incident resolution; when a resolution must move stock, the movement is made through L4's stock adjustment and linked with `relatedStockMovementId` |
+| D5 | F2.6 records every incident resolution; when a resolution must move stock, the movement is made through L4's stock adjustment and linked with `relatedStockMovementId`. Since 2026-12-04 the write-off route makes that ADJUSTMENT_OUT itself, through L4's `StockAdjustmentPosting` step in the same transaction (§8) |
 | D8 | DELIVERY_STAFF use `/api/deliveries`, scoped to deliveries assigned to them |
 | D9 | Delivery notes `DL-yyyyMMdd-NNNN` |
 | B-D1 | Staff create store-managed Farmer accounts with `POST /api/customers` (phone required, no usable password); Farmers can still self-register; unregistered buyers stay WALK_IN |

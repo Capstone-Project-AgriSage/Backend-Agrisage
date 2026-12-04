@@ -223,6 +223,9 @@ public interface IAgriSageDbContext
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 
+    // Forgets every tracked change after a rolled-back transaction, so a follow-up record (an alert) is saved alone.
+    void DiscardChanges();
+
     // For the single transaction owner of a cross-aggregate use case (architecture §19).
     Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default);
     Task<IDbContextTransaction> BeginSnapshotReadAsync(CancellationToken cancellationToken);

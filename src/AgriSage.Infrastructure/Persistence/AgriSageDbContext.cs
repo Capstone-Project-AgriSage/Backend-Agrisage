@@ -227,6 +227,8 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
             ? new JoinedTransaction(existing)
             : await Database.BeginTransactionAsync(cancellationToken);
 
+    public void DiscardChanges() => ChangeTracker.Clear();
+
     public async Task<IDbContextTransaction> BeginSnapshotReadAsync(CancellationToken cancellationToken) =>
         Database.CurrentTransaction is { } existing
             ? new JoinedTransaction(existing)

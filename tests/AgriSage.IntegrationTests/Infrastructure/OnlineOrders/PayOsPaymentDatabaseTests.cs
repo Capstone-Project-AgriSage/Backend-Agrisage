@@ -223,6 +223,14 @@ public class PayOsPaymentDatabaseTests
         Assert.Equal(PayOsWebhookOutcome.AmountMismatch,
             (await env.PayOs.HandleWebhookAsync(FakePaymentGateway.Webhook(link.ProviderOrderCode, 60_000m), Token)).Outcome);
         Assert.Equal(PaymentStatus.Pending, (await env.PaymentAsync(link.PaymentId)).Status);
+        // P1: the store is told once (per payment and kind), with the amounts, and the alert goes to the notification outbox.
+        var review = Assert.Single(await ReviewsAsync(env, link.PaymentId));
+        using (var values = System.Text.Json.JsonDocument.Parse(review.NewValues!))
+        {
+            Assert.Equal("AMOUNT_MISMATCH", values.RootElement.GetProperty("kind").GetString());
+            Assert.Equal(40_000m, values.RootElement.GetProperty("paidAmount").GetDecimal());
+        }
+        Assert.True(await env.Data.Context.NotificationOutbox.AsNoTracking().AnyAsync(o => o.AuditLogId == review.Id, Token));
 
         Assert.Equal(PayOsWebhookOutcome.NotPaid,
             (await env.PayOs.HandleWebhookAsync(FakePaymentGateway.Webhook(link.ProviderOrderCode, 50_000m, paid: false), Token)).Outcome);
@@ -348,7 +356,15 @@ public class PayOsPaymentDatabaseTests
         Assert.Equal(PayOsWebhookOutcome.PaidAfterClose,
             (await env.PayOs.HandleWebhookAsync(FakePaymentGateway.Webhook(second.ProviderOrderCode, second.Amount), Token)).Outcome);
         Assert.Equal(PaymentStatus.Cancelled, (await env.PaymentAsync(second.PaymentId)).Status);
+        // P1: payOS retries the webhook; the store gets one PAID_AFTER_CLOSE alert.
+        await env.PayOs.HandleWebhookAsync(FakePaymentGateway.Webhook(second.ProviderOrderCode, second.Amount), Token);
+        using var values = System.Text.Json.JsonDocument.Parse(Assert.Single(await ReviewsAsync(env, second.PaymentId)).NewValues!);
+        Assert.Equal("PAID_AFTER_CLOSE", values.RootElement.GetProperty("kind").GetString());
     }
+
+    private static Task<List<AgriSage.Domain.Features.Audit.Entities.AuditLog>> ReviewsAsync(Env env, Guid paymentId) =>
+        env.Data.Context.AuditLogs.AsNoTracking()
+            .Where(a => a.EntityId == paymentId && a.Action == PayOsPaymentService.NeedsReviewAction).ToListAsync(Token);
 
     [RealDbFact]
     public async Task When_payos_refuses_the_payment_is_failed_and_the_call_is_unavailable()

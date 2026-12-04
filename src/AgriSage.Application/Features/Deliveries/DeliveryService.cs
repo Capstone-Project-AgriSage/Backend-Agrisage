@@ -349,12 +349,22 @@ public sealed class DeliveryService(
         return await queries.GetAsync(id, cancellationToken);
     }
 
+    // Refused while an incident of the delivery is open, and while an item is short of allocated lots (after a write-off).
     public async Task<DeliveryResponse> DispatchAsync(Guid id, CancellationToken cancellationToken)
     {
         var actor = await access.OperatorAsync(cancellationToken);
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         var delivery = await LockAndLoadAsync(actor, id, cancellationToken);
+        // An open incident is a decision the store still owes (FLOW_2 §8): no trip leaves until it is resolved.
+        var open = await context.DeliveryIncidents.AsNoTracking()
+            .CountAsync(i => i.DeliveryId == id && i.Status == DeliveryIncidentStatus.Open, cancellationToken);
+        if (open > 0)
+        {
+            throw new BusinessRuleException(
+                $"Delivery '{delivery.DeliveryNumber}' has {open} open incident(s): resolve them before dispatching it again.");
+        }
+
         var before = delivery.Status;
         delivery.Dispatch(clock.UtcNow);
         audit.Record("DELIVERY_DISPATCHED", "DELIVERY", delivery.Id, delivery.StoreId,
