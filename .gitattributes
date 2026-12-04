@@ -1,0 +1,2 @@
+# Scripts and units copied to the Linux deployment host must keep LF line endings on every checkout.
+deploy/aws/** text eol=lf
