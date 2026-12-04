@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new AgriSage API image every 2 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
