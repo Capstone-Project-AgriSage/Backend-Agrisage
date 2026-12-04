@@ -140,7 +140,12 @@ public sealed class GoodsReceiptConfirmer(
                 newValues: new { receiptId, plan.Status, amounts });
         }
 
+        var productIds = items.Select(i => i.StoreProductId).Distinct().ToArray();
+        var existingLotIds = await context.InventoryLots.AsNoTracking()
+            .Where(l => productIds.Contains(l.StoreProductId)).Select(l => l.Id).ToListAsync(cancellationToken);
+        await locks.LockLotBalancesAsync(existingLotIds, cancellationToken);
         var lots = await ResolveLotsAsync(items, cancellationToken);
+        var packagingModes = await LotPackagingPolicy.LoadAsync(context, productIds, cancellationToken);
 
         var movement = new StockMovement(
             storeId,
@@ -154,7 +159,11 @@ public sealed class GoodsReceiptConfirmer(
         foreach (var item in items)
         {
             var lot = lots[KeyOf(item)];
-            var change = lot.ReceiveStock(item.BaseQuantity, item.BaseUnitCost);
+            var wholeReceipt = packagingModes.TryGetValue(item.StoreProductId, out var mode)
+                && item.ProductPackagingId == mode.PackagingId && item.ConversionToBaseSnapshot == mode.Conversion;
+            var change = wholeReceipt
+                ? lot.ReceiveWholePackages(item.BaseQuantity, item.BaseUnitCost, mode!.PackagingId, mode.Conversion)
+                : lot.ReceiveStock(item.BaseQuantity, item.BaseUnitCost);
 
             movement.AddItem(lot.Id, change, item.Note, item.Id);
             lotIdsByItem[item.Id] = lot.Id;
@@ -166,7 +175,8 @@ public sealed class GoodsReceiptConfirmer(
         audit?.Record("GOODS_RECEIPT_CONFIRMED", "GOODS_RECEIPT", receipt.Id, storeId,
             new { receipt.ReceiptNumber, status = previousStatus },
             new { receipt.ReceiptNumber, status = "CONFIRMED", receipt.TotalAmount, movementId = movement.Id,
-                items = items.Select(i => new { i.Id, i.StoreProductId, i.BaseQuantity, i.BaseUnitCost,
+                items = items.Select(i => new { i.Id, i.StoreProductId, i.ProductPackagingId, i.ReceivedQuantity,
+                    i.ConversionToBaseSnapshot, i.BaseQuantity, i.BaseUnitCost,
                     inventoryLotId = lotIdsByItem[i.Id] }).ToArray() }, receipt.Note);
 
         try

@@ -20,7 +20,7 @@ public static class SellableStock
             return new Dictionary<Guid, long>();
         }
 
-        var rows = await context.InventoryLots.AsNoTracking()
+        var rows = await context.InventoryLots.AsNoTracking().Where(LotPackagingPolicy.SaleEligibility)
             .Where(l => storeProductIds.Contains(l.StoreProductId)
                 && l.Status == InventoryLotStatus.Active
                 && (l.ExpiryDate == null || l.ExpiryDate >= today))

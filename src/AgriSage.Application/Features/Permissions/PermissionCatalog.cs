@@ -9,6 +9,8 @@ public static class PermissionCatalog
     }
     public static IReadOnlyList<Definition> Entries { get; } = Array.AsReadOnly<Definition>(
     [
+        new(new Guid("7b04b3d6-62cc-4e60-a9e0-902612040001"), "INVENTORY.CONFIRM_PACKAGING", "INVENTORY", "Đối chiếu đóng gói", true, ["ADMIN", "STORE_OWNER"]),
+        new(new Guid("7b04b3d6-62cc-4e60-a9e0-902612040002"), "INVENTORY.OPEN_PACKAGES", "INVENTORY", "Mở bao nguyên", true, ["ADMIN", "STORE_OWNER", "SALES_STAFF"]),
         new(new Guid("5d3fab42-03d4-46f7-b72d-0db842d3aa64"), "EXCHANGES.READ", "EXCHANGES", "Xem đổi hàng", true, ["ADMIN", "STORE_OWNER", "SALES_STAFF"]),
         new(new Guid("12fe7285-dc25-4cb8-9e23-22329f3f73b1"), "EXCHANGES.CREATE", "EXCHANGES", "Tạo đổi hàng", true, ["ADMIN", "STORE_OWNER", "SALES_STAFF"]),
         new(new Guid("e723a6be-8da2-4dd9-ab0c-87bc5f33cfd0"), "EXCHANGES.APPROVE", "EXCHANGES", "Duyệt đổi hàng", true, ["ADMIN", "STORE_OWNER", "SALES_STAFF"]),

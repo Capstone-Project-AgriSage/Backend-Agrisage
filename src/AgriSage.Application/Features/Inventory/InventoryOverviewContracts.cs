@@ -20,6 +20,10 @@ public sealed record InventoryAlertsRequest : PaginationRequest
 }
 
 public sealed record StockDisplayPackaging(string UnitCode, long ConversionToBase);
+public sealed record StockPackagingSummary(bool Confirmed, long? WholePackageCount, long? AvailableWholePackageCount,
+    long? LooseBaseQuantity, long? AvailableLooseBaseQuantity, long UnverifiedBaseQuantity,
+    long? ReservedWholePackageCount = null, long? ReservedLooseBaseQuantity = null,
+    long? UnreservedWholePackageCount = null, long? UnreservedLooseBaseQuantity = null);
 
 public sealed record StockSummaryItem(
     Guid StoreProductId, string Sku, string ProductName, string BaseUnit,
@@ -27,13 +31,14 @@ public sealed record StockSummaryItem(
     long SellableAvailableBaseQuantity, decimal StockValue, long? MinStockLevelBase,
     bool IsLowStock, DateOnly? NearestExpiryDate, int LotCount, long? MaxStockLevelBase = null,
     StockDisplayPackaging? DisplayPackaging = null, string? ImageUrl = null, string? Description = null,
-    string? ReplenishmentMethod = null);
+    string? ReplenishmentMethod = null, StockPackagingSummary? Packaging = null);
 
 public sealed record InventoryAlertItem(
     string Type, Guid StoreProductId, string Sku, string ProductName,
     Guid? InventoryLotId, string? LotNumber, DateOnly? ExpiryDate, int? DaysToExpiry,
     string? LotStatus, long OnHandBaseQuantity, long ReservedBaseQuantity, long? MinStockLevelBase,
-    long? MaxStockLevelBase = null);
+    long? MaxStockLevelBase = null, string BaseUnit = "", StockDisplayPackaging? DisplayPackaging = null,
+    StockPackagingSummary? Packaging = null);
 
 public sealed record ExpiredLotItem(Guid Id, string? LotNumber, DateOnly? ExpiryDate);
 

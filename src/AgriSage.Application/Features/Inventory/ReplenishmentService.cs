@@ -36,6 +36,7 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
                                       line.ReceivedBaseQuantity < line.OrderedBaseQuantity
                                   select new { line.StoreProductId, plan.ExpectedOn,
                                       Quantity = line.OrderedBaseQuantity - line.ReceivedBaseQuantity }).ToListAsync(token);
+        var quantityMetadata = await InventoryQuantityReadModel.LoadAsync(context, productIds, today, token);
         await read.CommitAsync(token);
         var incomingByProduct = openReceipts.ToLookup(line => line.StoreProductId);
         var rows = new List<ReplenishmentItem>();
@@ -44,7 +45,7 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
             var productLots = lots[p.Id].ToArray();
             var onHand = productLots.Sum(l => l.OnHand);
             var reserved = productLots.Sum(l => l.Reserved);
-            var sellable = productLots.Where(l => l.Status == "ACTIVE" && (l.Expiry is null || l.Expiry >= today))
+            var sellable = productLots.Where(l => l.SaleAllowed && l.Status == "ACTIVE" && (l.Expiry is null || l.Expiry >= today))
                 .Sum(l => l.OnHand - l.Reserved);
             var incoming = incomingByProduct[p.Id];
             var pending = incoming.Sum(line => line.Quantity);
@@ -116,7 +117,8 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
                 applicable.Select(r => new SeasonalInfluence(r.Id, r.Name, r.CropType, r.Region, r.StartsOn, r.EndsOn,
                     r.PrepareDays, r.TargetStockLevelBase, EnumText.Format(r.Priority))).ToArray(), forecast,
                 p.Method, p.PreferredSupplierName, p.PreferredSupplierName is null ? null : p.PreferredSupplierId,
-                pending, inTime, incoming.Select(line => (DateOnly?)line.ExpectedOn).Min(), estimatedPurchaseUnitCost));
+                pending, inTime, incoming.Select(line => (DateOnly?)line.ExpectedOn).Min(), estimatedPurchaseUnitCost,
+                quantityMetadata.GetValueOrDefault(p.Id)?.DisplayPackaging, quantityMetadata.GetValueOrDefault(p.Id)?.Packaging));
         }
         IEnumerable<ReplenishmentItem> filtered = rows;
         if (!string.IsNullOrWhiteSpace(request.Priority)) filtered = filtered.Where(r => r.Priority == request.Priority.Trim().ToUpperInvariant());

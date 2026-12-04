@@ -8,21 +8,26 @@ namespace AgriSage.Application.Features.Inventory;
 
 public sealed partial class InventoryService
 {
-    private static readonly string[] MeasuredUnits = ["KG", "GRAM", "LITER", "ML"];
 
     public async Task<PagedResult<StockSummaryItem>> GetStockSummaryAsync(
         StockSummaryRequest request, CancellationToken cancellationToken)
     {
+        await using var read = await context.BeginSnapshotReadAsync(cancellationToken);
         var query = await FilterStockSummaryAsync(request, cancellationToken);
         var total = await query.LongCountAsync(cancellationToken);
         var rows = await query.Skip(request.Skip).Take(request.PageSize).ToListAsync(cancellationToken);
-        return new(rows.Select(ToSummaryItem).ToList(), request.Page, request.PageSize, total);
+        var summaries = await WithPackagingAsync(rows, cancellationToken);
+        await read.CommitAsync(cancellationToken);
+        return new(summaries, request.Page, request.PageSize, total);
     }
 
     public async Task<IReadOnlyList<StockSummaryItem>> GetStockSummaryExportAsync(StockSummaryRequest request, CancellationToken cancellationToken)
     {
+        await using var read = await context.BeginSnapshotReadAsync(cancellationToken);
         var query = await FilterStockSummaryAsync(request, cancellationToken);
-        return (await query.ToListAsync(cancellationToken)).Select(ToSummaryItem).ToList();
+        var result = await WithPackagingAsync(await query.ToListAsync(cancellationToken), cancellationToken);
+        await read.CommitAsync(cancellationToken);
+        return result;
     }
 
     private async Task<IOrderedQueryable<SummaryRow>> FilterStockSummaryAsync(
@@ -64,11 +69,20 @@ public sealed partial class InventoryService
             r.Sellable, r.StockValue, r.MinStockLevelBase,
             r.MinStockLevelBase is not null && r.Sellable < r.MinStockLevelBase,
             r.NearestExpiryDate, r.LotCount, r.MaxStockLevelBase,
-            MeasuredUnits.Contains(r.BaseUnit) ? r.DisplayPackaging : null, r.ImageUrl, r.Description, r.ReplenishmentMethod);
+            InventoryDisplayUnits.Packaging(r.BaseUnit, r.DisplayPackaging), r.ImageUrl, r.Description, r.ReplenishmentMethod);
+
+    private async Task<IReadOnlyList<StockSummaryItem>> WithPackagingAsync(IReadOnlyList<SummaryRow> rows, CancellationToken token)
+    {
+        var ids = rows.Select(r => r.StoreProductId).ToArray();
+        var today = BusinessCalendar.Today(clock.UtcNow);
+        var metadata = await InventoryQuantityReadModel.LoadAsync(context, ids, today, token);
+        return rows.Select(r => ToSummaryItem(r) with { Packaging = metadata.GetValueOrDefault(r.StoreProductId)?.Packaging }).ToArray();
+    }
 
     public async Task<PagedResult<InventoryAlertItem>> GetAlertsAsync(
         InventoryAlertsRequest request, CancellationToken cancellationToken)
     {
+        await using var read = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var today = BusinessCalendar.Today(clock.UtcNow);
         var lastDay = today.AddDays(request.WithinDays);
@@ -149,12 +163,17 @@ public sealed partial class InventoryService
         var rows = await query.OrderBy(r => r.Type).ThenBy(r => r.Sku).ThenBy(r => r.StoreProductId)
             .ThenBy(r => r.ExpiryDate).ThenBy(r => r.InventoryLotId)
             .Skip(request.Skip).Take(request.PageSize).ToListAsync(cancellationToken);
+        var metadata = await InventoryQuantityReadModel.LoadAsync(context, rows.Select(r => r.StoreProductId).Distinct().ToArray(), today, cancellationToken);
         var items = rows.Select(r => new InventoryAlertItem(
             r.Type, r.StoreProductId, r.Sku, r.ProductName, r.InventoryLotId, r.LotNumber, r.ExpiryDate,
             r.ExpiryDate is { } expiry ? expiry.DayNumber - today.DayNumber : null,
             r.LotStatus is { } status ? EnumText.Format(status) : null,
-            r.OnHand, r.Reserved, r.MinStockLevelBase, r.MaxStockLevelBase)).ToList();
+            r.OnHand, r.Reserved, r.MinStockLevelBase, r.MaxStockLevelBase,
+            metadata.GetValueOrDefault(r.StoreProductId)?.BaseUnit ?? "",
+            metadata.GetValueOrDefault(r.StoreProductId)?.DisplayPackaging,
+            r.InventoryLotId is null ? metadata.GetValueOrDefault(r.StoreProductId)?.Packaging : null)).ToList();
 
+        await read.CommitAsync(cancellationToken);
         return new PagedResult<InventoryAlertItem>(items, request.Page, request.PageSize, total);
     }
 
@@ -167,7 +186,7 @@ public sealed partial class InventoryService
         var due = context.InventoryLots.Where(l => l.StoreProduct.StoreId == storeId
             && l.Status == InventoryLotStatus.Active && l.ExpiryDate < today);
         var ids = await due.AsNoTracking().Select(l => l.Id).ToListAsync(cancellationToken);
-        await locks.LockInventoryLotsAsync(ids, cancellationToken);
+        await locks.LockLotBalancesAsync(ids, cancellationToken);
         // Re-evaluate after waiting: another call may have expired a lot or an operator may have blocked it.
         var lots = await due.Where(l => ids.Contains(l.Id)).OrderBy(l => l.Id).ToListAsync(cancellationToken);
         var expired = lots.Where(l => l.ExpireIfDue(today))
@@ -183,6 +202,11 @@ public sealed partial class InventoryService
 
     private IQueryable<SummaryRow> SummaryQuery(Guid storeId, DateOnly today)
     {
+        var sellable = context.InventoryLots.AsNoTracking().Where(LotPackagingPolicy.SaleEligibility)
+            .Where(l => l.StoreProduct.StoreId == storeId && l.Status == InventoryLotStatus.Active
+                && (l.ExpiryDate == null || l.ExpiryDate >= today))
+            .GroupBy(l => l.StoreProductId)
+            .Select(g => new { StoreProductId = g.Key, Quantity = g.Sum(l => l.Balance.QuantityOnHand - l.Balance.QuantityReserved) });
         var totals = context.InventoryLots.AsNoTracking()
             .Where(l => l.StoreProduct.StoreId == storeId)
             .GroupBy(l => l.StoreProductId)
@@ -206,6 +230,8 @@ public sealed partial class InventoryService
                where sp.StoreId == storeId
                join total in totals on sp.Id equals total.StoreProductId into joined
                from total in joined.DefaultIfEmpty()
+               join availability in sellable on sp.Id equals availability.StoreProductId into sellableJoined
+               from available in sellableJoined.DefaultIfEmpty()
                select new SummaryRow
                {
                    StoreProductId = sp.Id,
@@ -217,7 +243,7 @@ public sealed partial class InventoryService
                    BaseUnit = sp.Product.Packagings.Where(p => p.IsBaseUnit).Select(p => p.Unit.Code).FirstOrDefault() ?? "",
                    DisplayPackaging = sp.Product.Packagings
                        .Where(p => !p.IsBaseUnit && p.Status == PackagingStatus.Active && (p.IsSaleUnit || p.IsPurchaseUnit)
-                           && !MeasuredUnits.Contains(p.Unit.Code))
+                           && !InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit.Code))
                        .OrderByDescending(p => p.IsSaleUnit).ThenBy(p => p.ConversionToBase).ThenBy(p => p.Id)
                        .Select(p => new StockDisplayPackaging(p.Unit.Code, p.ConversionToBase)).FirstOrDefault(),
                    ImageUrl = sp.Product.ImageUrl,
@@ -227,7 +253,7 @@ public sealed partial class InventoryService
                    MaxStockLevelBase = sp.MaxStockLevelBase,
                    OnHand = (long?)total.OnHand ?? 0,
                    Reserved = (long?)total.Reserved ?? 0,
-                   Sellable = (long?)total.Sellable ?? 0,
+                   Sellable = (long?)available.Quantity ?? 0,
                    StockValue = (decimal?)total.StockValue ?? 0,
                    NearestExpiryDate = total.NearestExpiryDate,
                    LotCount = (int?)total.LotCount ?? 0

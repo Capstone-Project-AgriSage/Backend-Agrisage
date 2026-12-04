@@ -1,4 +1,5 @@
 using AgriSage.Domain.Features.Inventory.Entities;
+using AgriSage.Domain.Features.Inventory.Enums;
 using AgriSage.Domain.Features.Orders.Entities;
 using AgriSage.Infrastructure.Persistence.Configurations.Common;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +16,8 @@ internal sealed class InventoryReservationItemConfiguration : EntityConfiguratio
     {
         builder.Property(item => item.BaseQuantityConsumed).HasDbDefault(0L);
         builder.Property(item => item.BaseQuantityReleased).HasDbDefault(0L);
+        builder.Property(item => item.PackagingKind).HasMaxLength(20)
+            .HasDefaultValue(InventoryPackagingKind.Unverified).ValueGeneratedNever();
 
         builder.Ignore(item => item.RemainingQuantity);
 

@@ -14,7 +14,7 @@ public sealed class InventoryPlanningData(IAgriSageDbContext context, IDateTimeP
         Guid? PackagingId, string? PurchaseUnit, long Multiple, string Method,
         Guid? PreferredSupplierId, string? PreferredSupplierName, long? FallbackMinimum);
     public sealed record Lot(Guid Id, Guid ProductId, string? Number, DateOnly? Expiry, string Status,
-        long OnHand, long Reserved, decimal Value);
+        long OnHand, long Reserved, decimal Value, bool SaleAllowed = true);
     public sealed record SaleDay(Guid ProductId, DateOnly Day, long NetQuantity, long SaleQuantity);
     public sealed record Observation(Guid ProductId, DateTimeOffset FirstAt);
     public sealed record Snapshot(Guid StoreId, DateTimeOffset GeneratedAt, DateOnly Today,
@@ -53,6 +53,9 @@ public sealed class InventoryPlanningData(IAgriSageDbContext context, IDateTimeP
         var lots = await context.InventoryLots.AsNoTracking().Where(l => ids.Contains(l.StoreProductId))
             .Select(l => new Lot(l.Id, l.StoreProductId, l.LotNumber, l.ExpiryDate, EnumText.Format(l.Status),
                 l.Balance.QuantityOnHand, l.Balance.QuantityReserved, l.Balance.TotalCostValue)).ToListAsync(token);
+        var eligiblePackaging = (await context.InventoryLots.AsNoTracking().Where(l => ids.Contains(l.StoreProductId))
+            .Where(LotPackagingPolicy.SaleEligibility).Select(l => l.Id).ToListAsync(token)).ToHashSet();
+        lots = lots.Select(l => l with { SaleAllowed = eligiblePackaging.Contains(l.Id) }).ToList();
         var ledger = from m in context.StockMovements.AsNoTracking()
                      where m.StoreId == store && (m.Status == StockMovementStatus.Posted || m.Status == StockMovementStatus.Reversed)
                      join i in context.StockMovementItems on m.Id equals i.StockMovementId

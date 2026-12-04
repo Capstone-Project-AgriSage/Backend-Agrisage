@@ -4222,6 +4222,24 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasData(
                         new
                         {
+                            Id = new Guid("7b04b3d6-62cc-4e60-a9e0-902612040001"),
+                            Code = "INVENTORY.CONFIRM_PACKAGING",
+                            IsActive = true,
+                            IsDelegable = true,
+                            Module = "INVENTORY",
+                            Name = "Đối chiếu đóng gói"
+                        },
+                        new
+                        {
+                            Id = new Guid("7b04b3d6-62cc-4e60-a9e0-902612040002"),
+                            Code = "INVENTORY.OPEN_PACKAGES",
+                            IsActive = true,
+                            IsDelegable = true,
+                            Module = "INVENTORY",
+                            Name = "Mở bao nguyên"
+                        },
+                        new
+                        {
                             Id = new Guid("5d3fab42-03d4-46f7-b72d-0db842d3aa64"),
                             Code = "EXCHANGES.READ",
                             IsActive = true,
@@ -6986,6 +7004,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("inventory_lot_id");
 
+                    b.Property<long?>("LooseBaseQuantity")
+                        .HasColumnType("bigint")
+                        .HasColumnName("loose_base_quantity");
+
                     b.Property<long>("QuantityOnHand")
                         .HasColumnType("bigint")
                         .HasDefaultValue(0L)
@@ -6995,6 +7017,14 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasDefaultValue(0L)
                         .HasColumnName("quantity_reserved");
+
+                    b.Property<long?>("StockPackagingConversion")
+                        .HasColumnType("bigint")
+                        .HasColumnName("stock_packaging_conversion");
+
+                    b.Property<Guid?>("StockPackagingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("stock_packaging_id");
 
                     b.Property<decimal>("TotalCostValue")
                         .HasPrecision(20, 6)
@@ -7012,6 +7042,15 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(0L)
                         .HasColumnName("version");
 
+                    b.Property<long?>("WholePackageCount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("whole_package_count");
+
+                    b.Property<long>("WholeReservedBaseQuantity")
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("whole_reserved_base_quantity");
+
                     b.HasKey("Id")
                         .HasName("pk_inventory_lot_balances");
 
@@ -7019,8 +7058,19 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_inventory_lot_balances_inventory_lot_id");
 
+                    b.HasIndex("StockPackagingId")
+                        .HasDatabaseName("ix_inventory_lot_balances_stock_packaging_id");
+
                     b.ToTable("inventory_lot_balances", null, t =>
                         {
+                            t.HasCheckConstraint("ck_inventory_lot_balances_packaging_counts", "(whole_package_count IS NULL AND loose_base_quantity IS NULL) OR (stock_packaging_id IS NOT NULL AND whole_package_count >= 0 AND loose_base_quantity >= 0 AND whole_package_count::numeric * stock_packaging_conversion + loose_base_quantity = quantity_on_hand)");
+
+                            t.HasCheckConstraint("ck_inventory_lot_balances_packaging_counts_together", "(whole_package_count IS NULL) = (loose_base_quantity IS NULL)");
+
+                            t.HasCheckConstraint("ck_inventory_lot_balances_packaging_identity", "(stock_packaging_id IS NULL AND stock_packaging_conversion IS NULL) OR (stock_packaging_id IS NOT NULL AND stock_packaging_conversion IS NOT NULL AND stock_packaging_conversion > 1)");
+
+                            t.HasCheckConstraint("ck_inventory_lot_balances_packaging_reservation", "whole_reserved_base_quantity >= 0 AND whole_reserved_base_quantity <= quantity_reserved AND (whole_package_count IS NULL OR (whole_reserved_base_quantity <= whole_package_count::numeric * stock_packaging_conversion AND quantity_reserved - whole_reserved_base_quantity <= loose_base_quantity))");
+
                             t.HasCheckConstraint("ck_inventory_lot_balances_quantity_on_hand", "quantity_on_hand >= 0");
 
                             t.HasCheckConstraint("ck_inventory_lot_balances_quantity_reserved", "quantity_reserved >= 0");
@@ -7028,6 +7078,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_inventory_lot_balances_reserved_within_on_hand", "quantity_reserved <= quantity_on_hand");
 
                             t.HasCheckConstraint("ck_inventory_lot_balances_total_cost_value", "total_cost_value >= 0");
+
+                            t.HasCheckConstraint("ck_inventory_lot_balances_whole_reservation_multiple", "whole_reserved_base_quantity = 0 OR (stock_packaging_conversion IS NOT NULL AND stock_packaging_conversion > 1 AND whole_reserved_base_quantity % stock_packaging_conversion = 0)");
 
                             t.HasCheckConstraint("ck_inventory_lot_balances_zero_quantity_zero_cost", "quantity_on_hand > 0 OR total_cost_value = 0");
                         });
@@ -7156,6 +7208,13 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("order_item_id");
 
+                    b.Property<string>("PackagingKind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("UNVERIFIED")
+                        .HasColumnName("packaging_kind");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -7184,6 +7243,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_inventory_reservation_items_base_quantity_released", "base_quantity_released >= 0");
 
                             t.HasCheckConstraint("ck_inventory_reservation_items_base_quantity_reserved", "base_quantity_reserved > 0");
+
+                            t.HasCheckConstraint("ck_inventory_reservation_items_packaging_kind", "packaging_kind IN ('BASE', 'WHOLE', 'LOOSE', 'UNVERIFIED')");
 
                             t.HasCheckConstraint("ck_inventory_reservation_items_within_reserved", "base_quantity_consumed + base_quantity_released <= base_quantity_reserved");
                         });
@@ -12777,6 +12838,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_inventory_lot_balances_inventory_lot_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Products.Entities.ProductPackaging", null)
+                        .WithMany()
+                        .HasForeignKey("StockPackagingId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_inventory_lot_balances_stock_packaging_id");
                 });
 
             modelBuilder.Entity("AgriSage.Domain.Features.Inventory.Entities.InventoryReservation", b =>

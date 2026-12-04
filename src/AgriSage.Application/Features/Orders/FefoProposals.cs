@@ -1,4 +1,5 @@
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Features.Inventory.Enums;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,10 +22,11 @@ public static class FefoProposals
                 && l.Balance.QuantityOnHand - l.Balance.QuantityReserved > 0)
             .ToListAsync(cancellationToken);
         var byId = lots.ToDictionary(l => l.Id);
+        var modes = await LotPackagingPolicy.LoadAsync(context, productIds, cancellationToken);
 
         var allocations = FefoAllocator.Allocate(
             demands,
-            lots.Select(l => new FefoLot(l.Id, l.StoreProductId, l.ExpiryDate, l.CreatedAt, l.Balance.AvailableQuantity)).ToList());
+            lots.Select(l => PackagingLot(l, modes)).ToList());
 
         return demands.Select(demand =>
         {
@@ -35,8 +37,22 @@ public static class FefoProposals
                 demand.BaseQuantity,
                 demand.BaseQuantity,
                 allocation.Picks.Select(p => new FefoLotSuggestion(
-                    p.LotId, byId[p.LotId].LotNumber, byId[p.LotId].ExpiryDate, byId[p.LotId].Balance.AvailableQuantity, p.BaseQuantity)).ToList(),
+                    p.LotId, byId[p.LotId].LotNumber, byId[p.LotId].ExpiryDate,
+                    LotPackagingPolicy.Available(byId[p.LotId], LotPackagingPolicy.Kind(byId[p.LotId], demand.ProductPackagingId ?? Guid.Empty,
+                        demand.ConversionToBase, modes)), p.BaseQuantity)).ToList(),
                 allocation.ShortageBaseQuantity);
         }).ToList();
+    }
+
+    internal static FefoLot PackagingLot(AgriSage.Domain.Features.Inventory.Entities.InventoryLot lot,
+        IReadOnlyDictionary<Guid, LotPackagingMode> modes)
+    {
+        var required = modes.TryGetValue(lot.StoreProductId, out var mode);
+        var confirmed = required && LotPackagingPolicy.Confirmed(lot, mode!);
+        return new(lot.Id, lot.StoreProductId, lot.ExpiryDate, lot.CreatedAt, lot.Balance.AvailableQuantity,
+            mode?.PackagingId, mode?.Conversion ?? 1,
+            confirmed ? lot.Balance.AvailableWholeBaseQuantity : null,
+            confirmed ? lot.Balance.AvailableLooseBaseQuantity : null,
+            required || lot.Balance.PackagingConfirmed);
     }
 }

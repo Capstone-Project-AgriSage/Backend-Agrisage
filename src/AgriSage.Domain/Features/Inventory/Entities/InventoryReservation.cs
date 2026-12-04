@@ -45,7 +45,8 @@ public sealed class InventoryReservation : SoftDeletableEntity
 
     public long RemainingQuantity => ActiveItems.Sum(i => i.RemainingQuantity);
 
-    public InventoryReservationItem AddItem(Guid orderItemId, Guid inventoryLotId, long baseQuantity)
+    public InventoryReservationItem AddItem(Guid orderItemId, Guid inventoryLotId, long baseQuantity,
+        InventoryPackagingKind packagingKind = InventoryPackagingKind.Base)
     {
         EnsureOpen();
 
@@ -54,7 +55,7 @@ public sealed class InventoryReservation : SoftDeletableEntity
             throw new DomainException("This order item already has a reservation line for the lot.");
         }
 
-        var item = new InventoryReservationItem(Id, orderItemId, inventoryLotId, baseQuantity);
+        var item = new InventoryReservationItem(Id, orderItemId, inventoryLotId, baseQuantity, packagingKind);
         _items.Add(item);
         RefreshStatus();
 
@@ -63,16 +64,19 @@ public sealed class InventoryReservation : SoftDeletableEntity
 
     // Reserves more for an order item in a lot: grows its line there, or adds the line (one line per order item and lot).
     // Used when the lot actually handed over is not the one reserved: the reservation moves to that lot, then is consumed.
-    public InventoryReservationItem ReserveMore(Guid orderItemId, Guid inventoryLotId, long baseQuantity)
+    public InventoryReservationItem ReserveMore(Guid orderItemId, Guid inventoryLotId, long baseQuantity,
+        InventoryPackagingKind packagingKind = InventoryPackagingKind.Base)
     {
         EnsureOpen();
 
         var existing = ActiveItems.FirstOrDefault(i => i.OrderItemId == orderItemId && i.InventoryLotId == inventoryLotId);
         if (existing is null)
         {
-            return AddItem(orderItemId, inventoryLotId, baseQuantity);
+            return AddItem(orderItemId, inventoryLotId, baseQuantity, packagingKind);
         }
 
+        if (existing.PackagingKind != packagingKind)
+            throw new DomainException("Không thể đổi dạng đóng gói của giữ chỗ đã có. Hãy xử lý giữ chỗ cũ trước.");
         existing.IncreaseReserved(baseQuantity);
         RefreshStatus();
 

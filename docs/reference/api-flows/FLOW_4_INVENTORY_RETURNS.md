@@ -1,5 +1,9 @@
 # Flow L4 — Inventory, Stocktake, Returns and Refunds (owner: Teammate 4)
 
+User-requested extension 2026-12-04: [physical lot packaging and explicit bag opening](../LOT_PACKAGING_INVENTORY.md).
+Stock unit conversion alone does not prove sealed package availability. Lot classification and opening are audited,
+versioned transactions against the same inventory balance; legacy packaging remains unverified.
+
 ## Replenishment extension — approved implementation scope (2026-11-02)
 
 The inventory extension keeps one operational store and never posts stock from a recommendation.
@@ -9,6 +13,10 @@ Store-product PUT accepts an optional nested `replenishment` object; omission pr
 The object contains enabled, method (MIN_MAX or DEMAND_BASED), targetStockLevelBase?,
 leadTimeDays, safetyStockBase, targetCoverageDays, preferredSupplierId?, and fallbackMinStockLevelBase?.
 An explicit null target clears the fixed target. Defaults: enabled=true, lead=7, safety=0, coverage=14.
+Store-product responses also include `baseUnit` and `displayPackaging? {unitCode, conversionToBase}`,
+using the same unit selection as stock-summary. Configuration displays stock thresholds in this management
+unit and converts input back to exact whole base-unit quantities before PUT. All `*Base` request/response
+quantities retain their existing meaning; unit metadata does not change historical stock or packaging conversions.
 An unconfigured target is not invented when sales history is insufficient.
 
 New GET `/api/inventory/replenishment/{suggestions|stockout|forecast|seasonal}` accepts search,

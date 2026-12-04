@@ -15,10 +15,12 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
     private sealed record LotRow(
         Guid Id, Guid StoreProductId, Guid ProductId, string Sku, string ProductName, string? LotNumber,
         DateOnly? ManufacturingDate, DateOnly? ExpiryDate, InventoryLotStatus Status,
-        long QuantityOnHand, long QuantityReserved, decimal TotalCostValue);
+        long QuantityOnHand, long QuantityReserved, decimal TotalCostValue, Guid? StockPackagingId,
+        long? StockPackagingConversion, long? WholePackageCount, long? LooseBaseQuantity, long WholeReservedBaseQuantity, long Version);
 
     public async Task<PagedResult<InventoryLotResponse>> ListLotsAsync(InventoryLotListRequest request, CancellationToken cancellationToken)
     {
+        await using var read = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var query = context.InventoryLots.AsNoTracking().Where(l => l.StoreProduct.StoreId == storeId);
 
@@ -59,23 +61,29 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
             .ToListAsync(cancellationToken);
 
         var today = BusinessCalendar.Today(clock.UtcNow);
-
-        return new PagedResult<InventoryLotResponse>(rows.Select(r => ToResponse(r, today)).ToList(), request.Page, request.PageSize, total);
+        var modes = await LotPackagingPolicy.LoadAsync(context, rows.Select(r => r.StoreProductId).Distinct().ToArray(), cancellationToken);
+        await read.CommitAsync(cancellationToken);
+        return new PagedResult<InventoryLotResponse>(rows.Select(r => ToResponse(r, today, modes.GetValueOrDefault(r.StoreProductId))).ToList(), request.Page, request.PageSize, total);
     }
 
     public async Task<InventoryLotResponse> GetLotAsync(Guid id, CancellationToken cancellationToken)
     {
+        await using var read = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var row = await Project(context.InventoryLots.AsNoTracking().Where(l => l.StoreProduct.StoreId == storeId && l.Id == id))
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new NotFoundException("Inventory lot", id);
 
-        return ToResponse(row, BusinessCalendar.Today(clock.UtcNow));
+        var modes = await LotPackagingPolicy.LoadAsync(context, [row.StoreProductId], cancellationToken);
+        await read.CommitAsync(cancellationToken);
+        return ToResponse(row, BusinessCalendar.Today(clock.UtcNow), modes.GetValueOrDefault(row.StoreProductId));
     }
 
     public async Task<InventoryLotResponse> ChangeLotStatusAsync(Guid id, ChangeLotStatusRequest request, CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
+        await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        await locks.LockLotBalancesAsync([id], cancellationToken);
         var lot = await context.InventoryLots.FirstOrDefaultAsync(l => l.Id == id && l.StoreProduct.StoreId == storeId, cancellationToken)
             ?? throw new NotFoundException("Inventory lot", id);
 
@@ -90,6 +98,7 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
         audit?.Record("INVENTORY_LOT_STATUS_CHANGED", "INVENTORY_LOT", lot.Id, storeId, before,
             new { lot.LotNumber, status = EnumText.Format(lot.Status) });
         await context.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return await GetLotAsync(id, cancellationToken);
     }
@@ -206,13 +215,28 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
         query.Select(l => new LotRow(
             l.Id, l.StoreProductId, l.StoreProduct.ProductId, l.StoreProduct.Product.Sku, l.StoreProduct.Product.Name,
             l.LotNumber, l.ManufacturingDate, l.ExpiryDate, l.Status,
-            l.Balance.QuantityOnHand, l.Balance.QuantityReserved, l.Balance.TotalCostValue));
+            l.Balance.QuantityOnHand, l.Balance.QuantityReserved, l.Balance.TotalCostValue,
+            l.Balance.StockPackagingId, l.Balance.StockPackagingConversion, l.Balance.WholePackageCount,
+            l.Balance.LooseBaseQuantity, l.Balance.WholeReservedBaseQuantity, l.Balance.Version));
 
-    private static InventoryLotResponse ToResponse(LotRow r, DateOnly today) => new(
+    private static InventoryLotResponse ToResponse(LotRow r, DateOnly today, LotPackagingMode? mode)
+    {
+        var confirmed = mode is not null && r.StockPackagingId == mode.PackagingId && r.StockPackagingConversion == mode.Conversion
+            && r.WholePackageCount.HasValue && r.LooseBaseQuantity.HasValue;
+        var eligible = r.Status == InventoryLotStatus.Active && !(r.ExpiryDate < today);
+        var cost = r.QuantityOnHand > 0 ? CostRounding.RoundUnitCost(r.TotalCostValue / r.QuantityOnHand) : (decimal?)null;
+        var packaging = mode is null ? null : new LotPackagingResponse(confirmed, mode.PackagingId, mode.UnitCode, mode.BaseUnit,
+            mode.Conversion, confirmed ? r.WholePackageCount : null, confirmed ? r.LooseBaseQuantity : null,
+            confirmed ? eligible ? r.WholePackageCount - r.WholeReservedBaseQuantity / mode.Conversion : 0 : null,
+            confirmed ? eligible ? r.LooseBaseQuantity - (r.QuantityReserved - r.WholeReservedBaseQuantity) : 0 : null,
+            r.WholeReservedBaseQuantity, r.QuantityReserved - r.WholeReservedBaseQuantity,
+            r.Version, cost * mode.Conversion, cost);
+        return new(
         r.Id, r.StoreProductId, r.ProductId, r.Sku, r.ProductName, r.LotNumber, r.ManufacturingDate, r.ExpiryDate,
         r.ExpiryDate < today, EnumText.Format(r.Status), r.QuantityOnHand, r.QuantityReserved,
         r.QuantityOnHand - r.QuantityReserved,
         r.QuantityOnHand > 0 ? CostRounding.RoundUnitCost(r.TotalCostValue / r.QuantityOnHand) : null,
         r.TotalCostValue,
-        r.Status == InventoryLotStatus.Active && !(r.ExpiryDate < today) ? r.QuantityOnHand - r.QuantityReserved : 0);
+        eligible && (mode is null || confirmed) ? r.QuantityOnHand - r.QuantityReserved : 0, packaging);
+    }
 }

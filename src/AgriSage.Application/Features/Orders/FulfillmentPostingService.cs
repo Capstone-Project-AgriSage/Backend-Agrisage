@@ -89,6 +89,8 @@ public sealed class FulfillmentPostingService(
             .Where(l => lotIds.Contains(l.Id))
             .ToDictionaryAsync(l => l.Id, cancellationToken);
 
+        var packagingModes = await AgriSage.Application.Features.Inventory.LotPackagingPolicy.LoadAsync(context,
+            items.Select(i => i.StoreProductId).Distinct().ToArray(), cancellationToken);
         errors = CheckLots(items, picks, lots, today);
         if (errors.Count > 0)
         {
@@ -114,13 +116,18 @@ public sealed class FulfillmentPostingService(
         foreach (var pick in ordered)
         {
             var lot = lots[pick.InventoryLotId];
+            var item = items.Single(i => i.Id == pick.OrderItemId);
+            var kind = AgriSage.Application.Features.Inventory.LotPackagingPolicy.Kind(lot, item.ProductPackagingId,
+                item.ConversionToBaseSnapshot, packagingModes);
             var held = reservation.Items.Where(i => !i.IsDeleted && i.OrderItemId == pick.OrderItemId).ToList();
             var here = held.FirstOrDefault(i => i.InventoryLotId == pick.InventoryLotId && i.RemainingQuantity > 0);
             var fromReservation = here is null ? 0 : Math.Min(pick.BaseQuantity, here.RemainingQuantity);
 
             if (fromReservation > 0)
             {
-                movement.AddItem(lot.Id, lot.IssueReserved(fromReservation, today));
+                if (here!.PackagingKind != kind && !(here.PackagingKind == InventoryPackagingKind.Unverified && kind == InventoryPackagingKind.Base))
+                    throw new BusinessRuleException("Giữ chỗ chưa xác định hoặc không khớp dạng đóng gói. Hãy xử lý giữ chỗ cũ trước.");
+                movement.AddItem(lot.Id, lot.IssueReserved(fromReservation, today, kind));
                 reservation.Consume(here!.Id, fromReservation);
             }
 
@@ -133,8 +140,8 @@ public sealed class FulfillmentPostingService(
             // Not (all) from the reserved lot: the reservation moves to the lot handed over (reserve there, which needs
             // the stock free; release the same quantity of the line's reservation elsewhere) and is consumed there.
             // So the reservation ends CONSUMED, not RELEASED, and no other order's reservation is ever touched.
-            lot.Reserve(rest, today);
-            var target = reservation.ReserveMore(pick.OrderItemId, pick.InventoryLotId, rest);
+            lot.Reserve(rest, today, kind);
+            var target = reservation.ReserveMore(pick.OrderItemId, pick.InventoryLotId, rest, kind);
             var toRelease = rest;
             foreach (var other in held.Where(i => i.InventoryLotId != pick.InventoryLotId && i.RemainingQuantity > 0)
                          .OrderBy(i => pickedLotIds.Contains(i.InventoryLotId) ? 1 : 0).ThenBy(i => i.Id))
@@ -145,7 +152,7 @@ public sealed class FulfillmentPostingService(
                 }
 
                 var release = Math.Min(toRelease, other.RemainingQuantity);
-                lots[other.InventoryLotId].ReleaseReservation(release);
+                lots[other.InventoryLotId].ReleaseReservation(release, other.PackagingKind);
                 reservation.Release(other.Id, release, actorId, at, "Another lot was handed over instead.");
                 toRelease -= release;
             }
@@ -156,7 +163,7 @@ public sealed class FulfillmentPostingService(
             }
 
             reservation.Consume(target.Id, rest);
-            movement.AddItem(lot.Id, lot.IssueReserved(rest, today));
+            movement.AddItem(lot.Id, lot.IssueReserved(rest, today, kind));
         }
 
         var fulfilled = new List<FulfilledLine>();
@@ -280,7 +287,7 @@ public sealed class FulfillmentPostingService(
 
         foreach (var line in open)
         {
-            lots[line.InventoryLotId].ReleaseReservation(line.RemainingQuantity);
+            lots[line.InventoryLotId].ReleaseReservation(line.RemainingQuantity, line.PackagingKind);
         }
 
         reservation.ReleaseRemaining(actorId, at, "The order has nothing left to hand over.");

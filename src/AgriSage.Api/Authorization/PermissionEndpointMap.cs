@@ -247,6 +247,8 @@ public static class PermissionEndpointMap
         ["Orders.RestoreItemPrice"] = "ORDERS.DELETE",
         ["Orders.RemoveItem"] = "ORDERS.DELETE",
         ["Inventory.GetStockSummary"] = "INVENTORY.READ",
+        ["Inventory.ConfirmPackaging"] = "INVENTORY.CONFIRM_PACKAGING",
+        ["Inventory.OpenPackages"] = "INVENTORY.OPEN_PACKAGES",
         ["Inventory.ExportSummary"] = "INVENTORY.READ",
         ["Stocktakes.History"] = "STOCKTAKES.READ",
         ["Inventory.GetAlerts"] = "INVENTORY.READ",

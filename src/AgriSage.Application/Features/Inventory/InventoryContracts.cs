@@ -33,6 +33,11 @@ public sealed record StockMovementListRequest : PaginationRequest
     public Guid? GoodsReceiptId { get; init; }
 }
 
+public sealed record LotPackagingResponse(bool Confirmed, Guid PackagingId, string UnitCode, string BaseUnit,
+    long ConversionToBase, long? WholePackageCount, long? LooseBaseQuantity, long? AvailableWholePackageCount,
+    long? AvailableLooseBaseQuantity, long WholeReservedBaseQuantity, long LooseReservedBaseQuantity,
+    long Version, decimal? CostPerPackage, decimal? CostPerBaseUnit);
+
 public sealed record InventoryLotResponse(
     Guid Id,
     Guid StoreProductId,
@@ -49,7 +54,7 @@ public sealed record InventoryLotResponse(
     long QuantityAvailable,
     decimal? AverageUnitCost,
     decimal TotalCostValue,
-    long SellableQuantity = 0);
+    long SellableQuantity = 0, LotPackagingResponse? Packaging = null);
 
 public sealed record StockMovementListItem(
     Guid Id,

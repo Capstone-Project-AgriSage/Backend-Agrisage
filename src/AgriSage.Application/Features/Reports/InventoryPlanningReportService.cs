@@ -18,7 +18,7 @@ public sealed class InventoryPlanningReportService(InventoryPlanningData data) :
             var days = observations.TryGetValue(p.Id, out var first) ? Math.Clamp(s.Today.DayNumber - first.DayNumber, 0, request.HistoryDays) : 0;
             var rate = ReplenishmentMath.DailyDemand(Math.Max(0, sales[p.Id].Sum(x => x.NetQuantity)), days,
                 sales[p.Id].Count(x => x.SaleQuantity > 0));
-            var remaining = all.Where(l => l.Status == "ACTIVE" && (l.Expiry is null || l.Expiry >= s.Today))
+            var remaining = all.Where(l => l.SaleAllowed && l.Status == "ACTIVE" && (l.Expiry is null || l.Expiry >= s.Today))
                 .ToDictionary(l => l.Id, l => (decimal)(l.OnHand - l.Reserved));
             var risk = new Dictionary<Guid, long>();
             if (rate.HasValue) {
@@ -42,7 +42,7 @@ public sealed class InventoryPlanningReportService(InventoryPlanningData data) :
                 var value = atRisk.HasValue ? Math.Round(l.Value * atRisk.Value / l.OnHand, 2) : (decimal?)null;
                 rows.Add(new(l.Id, p.Id, p.Sku, p.Name, p.Unit, l.Number, l.Expiry!.Value, l.Status,
                     l.OnHand, l.Reserved, atRisk, value, l.Expiry < s.Today ? "EXPIRED"
-                        : l.Status != "ACTIVE" ? "HELD_STOCK" : rate is null ? "INSUFFICIENT_HISTORY" : "ESTIMATED"));
+                        : l.Status != "ACTIVE" ? "HELD_STOCK" : !l.SaleAllowed ? "PACKAGING_UNVERIFIED" : rate is null ? "INSUFFICIENT_HISTORY" : "ESTIMATED"));
             }
         }
         rows = rows.OrderBy(r => r.ExpiryDate).ThenBy(r => r.Sku).ThenBy(r => r.InventoryLotId).ToList();

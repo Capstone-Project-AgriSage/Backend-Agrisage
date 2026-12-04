@@ -135,7 +135,7 @@ public sealed class OrderConfirmationService(
             await FefoProposals.ProposeAsync(
                 context,
                 BusinessCalendar.Today(clock.UtcNow),
-                items.Select(i => new FefoDemand(i.Id, i.StoreProductId, i.BaseQuantity)).ToList(),
+                items.Select(i => new FefoDemand(i.Id, i.StoreProductId, i.BaseQuantity, i.ProductPackagingId, i.ConversionToBaseSnapshot)).ToList(),
                 cancellationToken));
 
     private async Task<FefoSuggestionResponse> FromReservationAsync(Order order, List<OrderItem> items, CancellationToken cancellationToken)

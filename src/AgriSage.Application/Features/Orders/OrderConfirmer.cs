@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Credit;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Features.Inventory.Entities;
 using AgriSage.Domain.Features.Inventory.Enums;
 using AgriSage.Domain.Features.Orders.Entities;
@@ -66,13 +67,14 @@ public sealed class OrderConfirmer(
         var lots = await context.InventoryLots.Include(l => l.Balance)
             .Where(l => lotIds.Contains(l.Id))
             .ToDictionaryAsync(l => l.Id, cancellationToken);
+        var modes = await LotPackagingPolicy.LoadAsync(context, items.Select(i => i.StoreProductId).Distinct().ToArray(), cancellationToken);
 
         var allocations = chosenLots is null
             ? FefoAllocator.Allocate(
-                items.Select(i => new FefoDemand(i.Id, i.StoreProductId, i.BaseQuantity)).ToList(),
+                items.Select(i => new FefoDemand(i.Id, i.StoreProductId, i.BaseQuantity, i.ProductPackagingId, i.ConversionToBaseSnapshot)).ToList(),
                 lots.Values.Where(l => l.IsEligibleForSale(today) && l.Balance.AvailableQuantity > 0)
-                    .Select(l => new FefoLot(l.Id, l.StoreProductId, l.ExpiryDate, l.CreatedAt, l.Balance.AvailableQuantity)).ToList())
-            : AllocationsFromChosenLots(items, chosenLots, lots, today);
+                    .Select(l => FefoProposals.PackagingLot(l, modes)).ToList())
+            : AllocationsFromChosenLots(items, chosenLots, lots, today, modes);
 
         var errors = new Dictionary<string, string[]>();
         for (var index = 0; index < items.Count; index++)
@@ -101,8 +103,10 @@ public sealed class OrderConfirmer(
         {
             foreach (var pick in allocation.Picks)
             {
-                lots[pick.LotId].Reserve(pick.BaseQuantity, today);
-                reservation.AddItem(allocation.OrderItemId, pick.LotId, pick.BaseQuantity);
+                var item = items.Single(i => i.Id == allocation.OrderItemId);
+                var kind = LotPackagingPolicy.Kind(lots[pick.LotId], item.ProductPackagingId, item.ConversionToBaseSnapshot, modes);
+                lots[pick.LotId].Reserve(pick.BaseQuantity, today, kind);
+                reservation.AddItem(allocation.OrderItemId, pick.LotId, pick.BaseQuantity, kind);
             }
         }
 
@@ -177,10 +181,13 @@ public sealed class OrderConfirmer(
     // Explicit lots: each must belong to the item's product, be sellable and have enough left for all the picks on it;
     // an item's picks must add up to its base quantity. A pick that cannot stand counts as not covered (a shortage of that line).
     private static List<FefoAllocation> AllocationsFromChosenLots(
-        List<OrderItem> items, IReadOnlyList<LotPick> chosenLots, Dictionary<Guid, InventoryLot> lots, DateOnly today)
+        List<OrderItem> items, IReadOnlyList<LotPick> chosenLots, Dictionary<Guid, InventoryLot> lots, DateOnly today,
+        IReadOnlyDictionary<Guid, LotPackagingMode> modes)
     {
         var left = lots.ToDictionary(l => l.Key, l => l.Value.IsEligibleForSale(today) ? l.Value.Balance.AvailableQuantity : 0);
         var result = new List<FefoAllocation>(items.Count);
+        var wholeLeft = lots.ToDictionary(l => l.Key, l => l.Value.Balance.AvailableWholeBaseQuantity);
+        var looseLeft = lots.ToDictionary(l => l.Key, l => l.Value.Balance.AvailableLooseBaseQuantity);
 
         // The same lot named twice for a line counts once (a reservation has one line per item and lot).
         chosenLots = chosenLots
@@ -203,8 +210,16 @@ public sealed class OrderConfirmer(
                     continue;
                 }
 
+                var kind = LotPackagingPolicy.Kind(lot, item.ProductPackagingId, item.ConversionToBaseSnapshot, modes);
+                var available = kind == InventoryPackagingKind.Whole ? wholeLeft[lot.Id]
+                    : kind == InventoryPackagingKind.Loose ? looseLeft[lot.Id] : left[lot.Id];
+                if (pick.BaseQuantity > available || (kind == InventoryPackagingKind.Whole && pick.BaseQuantity % item.ConversionToBaseSnapshot != 0))
+                    continue;
+
                 picks.Add(new FefoPick(pick.InventoryLotId, pick.BaseQuantity));
                 left[pick.InventoryLotId] -= pick.BaseQuantity;
+                if (kind == InventoryPackagingKind.Whole) wholeLeft[lot.Id] -= pick.BaseQuantity;
+                if (kind == InventoryPackagingKind.Loose) looseLeft[lot.Id] -= pick.BaseQuantity;
                 covered += pick.BaseQuantity;
             }
 
