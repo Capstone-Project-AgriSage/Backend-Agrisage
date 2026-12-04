@@ -66,6 +66,12 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
                     Text(ReceiptSheetColumns.ExpiryDate),
                     Text(ReceiptSheetColumns.ManufactureDate));
 
+                if (columns.TryGetValue("PlannedQuantity", out var plannedColumn) && CellText(row.Cell(plannedColumn)) is not null &&
+                    line is { Quantity: null, UnitCost: null, LotNumber: null, ExpiryDate: null, ManufactureDate: null })
+                {
+                    continue;
+                }
+
                 if (line is { Sku: null, Packaging: null, Quantity: null, UnitCost: null, LotNumber: null, ExpiryDate: null, ManufactureDate: null })
                 {
                     continue;
@@ -83,8 +89,8 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
         }
     }
 
-    public byte[] CreateTemplate(IReadOnlyList<ReceiptTemplateProduct> products) =>
-        VietnameseReceiptTemplateWriter.Create(products);
+    public byte[] CreateTemplate(IReadOnlyList<ReceiptTemplateProduct> products, ReceiptTemplateHeader? header = null) =>
+        VietnameseReceiptTemplateWriter.Create(products, header);
 
     private static void EnsureReasonableZip(Stream content)
     {
@@ -114,6 +120,8 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
             ["UnitCost", "Giá nhập", "Đơn giá nhập", "Đơn giá"], ["LotNumber", "Số lô"], ["ExpiryDate", "Hạn dùng"]];
         foreach (var alias in aliases)
             foreach (var label in alias.Skip(1)) known[Normalize(label)] = alias[0];
+        known[Normalize("SL kế hoạch")] = "PlannedQuantity";
+        known[Normalize("SL thực nhận")] = ReceiptSheetColumns.Quantity;
         var columns = new Dictionary<string, int>();
 
         foreach (var cell in sheet.Row(headerRow).CellsUsed())

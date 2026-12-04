@@ -70,8 +70,11 @@ public class ReceivingDatabaseTests
 
         public ValueTask DisposeAsync() => Context.DisposeAsync();
 
+        public RealDb.MutableUser User { get; private set; } = null!;
+
         public void BuildServices(RealDb.MutableUser user)
         {
+            User = user;
             var errors = new NpgsqlErrorClassifier();
             var clock = new DateTimeProvider();
             Locks = new RowLockService(Context);
@@ -96,8 +99,6 @@ public class ReceivingDatabaseTests
         var draft = await setup.ServiceProvider.GetRequiredService<IGoodsReceiptService>().CreateAsync(new(supplier.Id,
             Items: [new(db.StoreProductId, db.PackagingId, 10, 100, "RACE-LOT", ExpiryDate: new DateOnly(2028, 3, 10))]), Token);
 
-        await setup.ServiceProvider.GetRequiredService<IGoodsReceiptService>().SubmitAsync(draft.Id, Token);
-
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
@@ -120,7 +121,7 @@ public class ReceivingDatabaseTests
             loaded.SetResult();
             await proceed.Task.WaitAsync(token);
         };
-        var confirmation = confirm.ServiceProvider.GetRequiredService<IGoodsReceiptService>().ConfirmAsync(draft.Id, token);
+        var confirmation = confirm.ServiceProvider.GetRequiredService<IGoodsReceiptService>().SubmitAsync(draft.Id, token);
 
         Task<GoodsReceiptResponse> editAttempt;
         try
@@ -223,8 +224,20 @@ public class ReceivingDatabaseTests
         Stocked stocked, long boxes, decimal costPerBox, string? lot = "LOT-A", DateOnly? expiry = null, string? note = null) =>
         new(stocked.StoreProductId, stocked.BoxId, boxes, costPerBox, lot, null, expiry ?? Today.AddYears(1), note);
 
-    private static async Task<GoodsReceiptResponse> PendingAsync(Env env, SupplierResponse supplier, params GoodsReceiptItemRequest[] items) =>
-        await env.Receipts.SubmitAsync((await DraftAsync(env, supplier, items)).Id, Token);
+    private static async Task<GoodsReceiptResponse> PendingAsync(Env env, SupplierResponse supplier, params GoodsReceiptItemRequest[] items)
+    {
+        var draft = await DraftAsync(env, supplier, items);
+        var originalRole = env.User.Role;
+        try
+        {
+            env.User.Role = "SALES_STAFF";
+            return await env.Receipts.SubmitAsync(draft.Id, Token);
+        }
+        finally
+        {
+            env.User.Role = originalRole;
+        }
+    }
 
     private static async Task<GoodsReceiptResponse> DraftAsync(Env env, SupplierResponse supplier, params GoodsReceiptItemRequest[] items) =>
         await env.Receipts.CreateAsync(new CreateGoodsReceiptRequest(supplier.Id, Items: items), Token);
@@ -394,7 +407,7 @@ public class ReceivingDatabaseTests
         var audit = await env.Context.AuditLogs.SingleAsync(a => a.EntityId == draft.Id && a.Action == "GOODS_RECEIPT_CONFIRMED", Token);
         Assert.Equal(env.Actor.Id, audit.ActorUserId);
         Assert.Equal(env.StoreId, audit.StoreId);
-        Assert.Equal("PENDING_APPROVAL", AuditValues.Parse(audit.OldValues)!.Value.GetProperty("status").GetString());
+        Assert.Equal("DRAFT", AuditValues.Parse(audit.OldValues)!.Value.GetProperty("status").GetString());
         Assert.Equal("CONFIRMED", AuditValues.Parse(audit.NewValues)!.Value.GetProperty("status").GetString());
 
         var lot = await env.Inventory.GetLotAsync(item.InventoryLotId!.Value, Token);
@@ -423,7 +436,7 @@ public class ReceivingDatabaseTests
         Assert.Equal(lot.Id, movementItem.InventoryLotId);
         Assert.Equal("first line", movementItem.Note);
 
-        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Receipts.ConfirmAsync(draft.Id, Token));
+        Assert.Equal(confirmed.StockMovementId, (await env.Receipts.ConfirmAsync(draft.Id, Token)).StockMovementId);
         Assert.Equal(1, await env.Context.AuditLogs.CountAsync(a => a.EntityId == draft.Id && a.Action == "GOODS_RECEIPT_CONFIRMED", Token));
         await Assert.ThrowsAsync<DomainException>(() => env.Receipts.AddItemAsync(draft.Id, Line(stocked, 1, 1m), Token));
         await Assert.ThrowsAsync<DomainException>(() => env.Receipts.DeleteAsync(draft.Id, Token));
@@ -884,8 +897,7 @@ public class ReceivingDatabaseTests
             new UpdateGoodsReceiptItemRequest(1, 10_000, "LOT-A", Today, Today.AddMonths(1)), Token);
         await env.Receipts.UpdateHeaderAsync(draft.Id,
             new UpdateGoodsReceiptRequest(supplier.Id, BusinessCalendar.StartOfDay(Today.AddDays(-1)), "HD-RETRY"), Token);
-        await env.Receipts.SubmitAsync(draft.Id, Token);
-        var failure = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Receipts.ConfirmAsync(draft.Id, Token));
+        var failure = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Receipts.SubmitAsync(draft.Id, Token));
         Assert.Contains("after the received date", failure.Message);
         Assert.False(await env.Context.StockMovements.AnyAsync(movement => movement.GoodsReceiptId == draft.Id, Token));
     }

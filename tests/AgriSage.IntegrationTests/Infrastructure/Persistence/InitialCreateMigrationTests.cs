@@ -62,7 +62,8 @@ public class InitialCreateMigrationTests
                 "20261202164505_ExchangeAtHome",
                 "20261203090000_InventoryForwardOnlySafety",
                 "20261203115919_GoodsReceiptApprovalWorkflow",
-                "20261203125205_PurchasePlanCommitment"
+                "20261203125205_PurchasePlanCommitment",
+                "20261204023900_PurchaseReceivingApproval"
             ],
             context.Database.GetMigrations());
     }
@@ -73,6 +74,18 @@ public class InitialCreateMigrationTests
         using var context = CreateContext();
 
         Assert.False(context.Database.HasPendingModelChanges());
+    }
+
+    [Fact]
+    public void Purchase_receiving_migration_preserves_legacy_rows_and_adds_workflow_constraints()
+    {
+        var migration = new PurchaseReceivingApproval();
+        var creator = Assert.Single(migration.UpOperations.OfType<AddColumnOperation>());
+        Assert.Equal(("goods_receipts", "created_by", true), (creator.Table, creator.Name, creator.IsNullable));
+        Assert.DoesNotContain(migration.UpOperations, operation => operation is DropColumnOperation or SqlOperation);
+        Assert.Contains(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation => operation.Sql.Contains("CLOSED_SHORT"));
+        Assert.Contains(migration.UpOperations.OfType<AddCheckConstraintOperation>(), operation => operation.Sql.Contains("received_base_quantity >= 0"));
+        Assert.IsType<SqlOperation>(migration.DownOperations[0]);
     }
 
     [Fact]

@@ -49,13 +49,19 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
         }
     }
 
-    private sealed record Subject(Guid? FarmerId, Guid? OrderId, bool DebtPayment = false, bool FarmerCheckout = false);
+    private sealed record Subject(Guid? FarmerId, Guid? OrderId, bool DebtPayment = false, bool FarmerCheckout = false, Guid? AuthorId = null);
 
     private async Task<Subject?> SubjectAsync(AuditLog log, CancellationToken token)
     {
         if (log.EntityId is not { } id || log.StoreId is not { } storeId) return null;
         switch (log.EntityType)
         {
+            case "PURCHASE_PLAN":
+                return await context.PurchasePlans.AsNoTracking().Where(p => p.Id == id && p.StoreId == storeId)
+                    .Select(p => new Subject(null, null, false, false, p.CreatedBy)).SingleOrDefaultAsync(token);
+            case "GOODS_RECEIPT":
+                return await context.GoodsReceipts.AsNoTracking().Where(r => r.Id == id && r.StoreId == storeId)
+                    .Select(r => new Subject(null, null, false, false, r.CreatedBy ?? r.ReceivedBy)).SingleOrDefaultAsync(token);
             case "ORDER":
                 return await context.Orders.AsNoTracking().Where(o => o.Id == id && o.StoreId == storeId)
                     .Select(o => new Subject(o.FarmerProfileId, o.Id, false, o.FarmerProfileId != null
@@ -160,6 +166,19 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
     private async Task<List<Guid>> RecipientsAsync(AuditLog log, Subject subject, CancellationToken token)
     {
         var storeId = log.StoreId!.Value;
+        if (log.EntityType is "PURCHASE_PLAN" or "GOODS_RECEIPT")
+        {
+            var readPermission = log.EntityType == "PURCHASE_PLAN" ? "REPLENISHMENT.READ" : "GOODS_RECEIPTS.READ";
+            var readers = await NotificationRecipients.WithPermissionAsync(context, storeId, readPermission, token);
+            if (log.Action is "PURCHASE_PLAN_SUBMITTED" or "GOODS_RECEIPT_SUBMITTED")
+            {
+                var owners = await NotificationRecipients.StaffAsync(context, storeId, token, RoleCode.StoreOwner);
+                var reviewers = await NotificationRecipients.WithPermissionAsync(context, storeId, "GOODS_RECEIPTS.CONFIRM", token);
+                return owners.Intersect(reviewers).Intersect(readers).ToList();
+            }
+            return readers.Where(user => user == subject.AuthorId && user != log.ActorUserId).ToList();
+        }
+
         // Only Farmer checkout notifies the store team; counter sales do not create these alerts.
         if (log.Action == "ORDER_PLACED" && (log.EntityType != "ORDER" || !subject.FarmerCheckout)) return [];
         // The staff member alone, from the snapshot of the event (a later reassignment cannot notify the wrong employee).

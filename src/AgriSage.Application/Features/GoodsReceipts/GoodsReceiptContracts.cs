@@ -1,3 +1,4 @@
+using AgriSage.Application.Common;
 using AgriSage.Application.Common.Models;
 
 namespace AgriSage.Application.Features.GoodsReceipts;
@@ -80,6 +81,10 @@ public sealed record GoodsReceiptItemResponse(
     string? Note,
     long ReturnedBaseQuantity = 0);
 
+public sealed record PlannedReceiptItem(Guid StoreProductId, Guid ProductId, Guid ProductPackagingId,
+    string ProductName, string Sku, string PurchaseUnit, string BaseUnit, long RemainingBaseQuantity,
+    long SuggestedPurchaseQuantity, decimal? EstimatedUnitCost);
+
 public sealed record GoodsReceiptResponse(
     Guid Id,
     string ReceiptNumber,
@@ -104,7 +109,10 @@ public sealed record GoodsReceiptResponse(
     string? SupplierDeliveryReference = null,
     Guid? PurchasePlanId = null,
     IReadOnlyList<ReceiptCorrectionView>? Corrections = null,
-    string? RejectionReason = null);
+    string? RejectionReason = null,
+    IReadOnlyList<ApprovalEvent>? ApprovalHistory = null,
+    Guid? CreatedBy = null,
+    IReadOnlyList<PlannedReceiptItem>? PlannedItems = null);
 
 public sealed record GoodsReceiptListItem(
     Guid Id,

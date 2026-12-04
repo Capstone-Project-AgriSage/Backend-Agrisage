@@ -31,6 +31,7 @@ internal sealed class GoodsReceiptConfiguration : EntityConfiguration<GoodsRecei
         builder.HasReference<GoodsReceipt, PurchasePlan>(receipt => receipt.PurchasePlanId);
         builder.HasOne(receipt => receipt.Supplier).WithMany().HasForeignKey(receipt => receipt.SupplierId);
         builder.HasUserReference(receipt => receipt.ReceivedBy);
+        builder.HasUserReference(receipt => receipt.CreatedBy);
         builder.HasUserReference(receipt => receipt.ConfirmedBy);
         builder.HasUserReference(receipt => receipt.CancelledBy);
         builder.HasMany(receipt => receipt.Items).WithOne().HasForeignKey(item => item.GoodsReceiptId);

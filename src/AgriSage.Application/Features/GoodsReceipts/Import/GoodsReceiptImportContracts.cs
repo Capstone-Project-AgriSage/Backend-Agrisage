@@ -30,7 +30,8 @@ public sealed record ReceiptImportRow(
     DateOnly? ExpiryDate,
     DateOnly? ManufactureDate,
     decimal? LineTotalAmount,
-    IReadOnlyList<ReceiptImportError> Errors);
+    IReadOnlyList<ReceiptImportError> Errors,
+    IReadOnlyList<string>? ApprovalReasons = null);
 
 public sealed record ReceiptImportPreviewResponse(
     string FileName,
@@ -45,7 +46,7 @@ public sealed record DownloadFile(byte[] Content, string FileName, string Conten
 public interface IGoodsReceiptImportService
 {
     // The template with the store's purchasable products on a reference sheet.
-    Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken);
+    Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null);
 
     // Validates every row exactly like manual entry and saves nothing.
     Task<ReceiptImportPreviewResponse> PreviewAsync(

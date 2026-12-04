@@ -35,6 +35,7 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         StoreId = storeId;
         ReceiptNumber = Guard.NotNullOrWhiteSpace(receiptNumber);
         SourceType = sourceType;
+        CreatedBy = receivedBy;
         SourceFileName = sourceFileName;
         SourceFileUrl = sourceFileUrl;
         Status = GoodsReceiptStatus.Draft;
@@ -59,6 +60,8 @@ public sealed class GoodsReceipt : SoftDeletableEntity
     public DateTimeOffset ReceivedAt { get; private set; }
 
     public Guid ReceivedBy { get; private set; }
+
+    public Guid? CreatedBy { get; private set; }
 
     public GoodsReceiptSourceType SourceType { get; private set; }
 

@@ -25,7 +25,7 @@ internal sealed class PurchasePlanConfiguration : EntityConfiguration<PurchasePl
         builder.HasMany(plan => plan.Lines).WithOne().HasForeignKey(line => line.PurchasePlanId);
         builder.HasIndex(plan => new { plan.StoreId, plan.Status, plan.ExpectedOn });
         builder.HasIndex(plan => new { plan.StoreId, plan.PlanNumber }).IsUnique();
-        builder.HasCheck("status", "status IN ('DRAFT', 'COMMITTED', 'ORDERED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CANCELLED')");
+        builder.HasCheck("status", "status IN ('DRAFT', 'COMMITTED', 'ORDERED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CANCELLED', 'PENDING_APPROVAL', 'REJECTED', 'CLOSED_SHORT')");
     }
 }
 
@@ -40,6 +40,6 @@ internal sealed class PurchasePlanLineConfiguration : EntityConfiguration<Purcha
         builder.HasIndex(line => new { line.PurchasePlanId, line.StoreProductId }).IsUnique();
         builder.Property(line => line.EstimatedUnitCost).IsMoney();
         builder.HasCheck("estimated_unit_cost", "estimated_unit_cost >= 0");
-        builder.HasCheck("quantities", "purchase_quantity > 0 AND conversion_to_base > 0 AND ordered_base_quantity > 0 AND received_base_quantity BETWEEN 0 AND ordered_base_quantity");
+        builder.HasCheck("quantities", "purchase_quantity > 0 AND conversion_to_base > 0 AND ordered_base_quantity > 0 AND received_base_quantity >= 0");
     }
 }

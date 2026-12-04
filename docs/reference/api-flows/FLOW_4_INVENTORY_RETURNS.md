@@ -171,7 +171,7 @@ receipts count as received. Reversals and supplier returns for replacement reope
 | # | Step (screen) | API | Effect |
 |---|---|---|---|
 | 1 | Download the template, fill it, preview, import | `GET /api/goods-receipts/import-template`, `POST /import/preview`, `POST /import` | DRAFT receipt with validated lines |
-| 2 | Submit the receipt, then have the Store Owner approve it | `POST /api/goods-receipts/{id}/submit`, `POST /api/goods-receipts/{id}/confirm` | PENDING_APPROVAL, then lots, STOCK_IN and weighted average cost |
+| 2 | Confirm receipt or route exceptions to the Store Owner | `POST /api/goods-receipts/{id}/submit`, `POST /api/goods-receipts/{id}/confirm` | CONFIRMED and posted, or PENDING_APPROVAL before posting |
 | 3 | Stock overview and alerts | `GET /api/inventory/stock-summary`, `GET /api/inventory/alerts` | low stock, expiring and expired lots |
 | 4 | Mark expired lots | `POST /api/inventory/lots/expire-due` | lots EXPIRED (never sold anyway) |
 | 5 | Write off expired / damaged goods | `POST /api/inventory/adjustments` | ADJUSTMENT_OUT at average cost |
@@ -329,11 +329,26 @@ differenceCostValue, reasonCode, note, countedBy, countedAt, isStale}]`.
 
 ## 5. F4.3 — Goods receipt import from Excel (`Operate`) — done
 
+`GET /api/goods-receipts/import-template` accepts optional `supplierId` and `purchasePlanId` query parameters.
+The planned template requires purchase-plan read permission and an open plan. It fills the supplier and
+outstanding products, including ordered, received and remaining quantities in purchase units. Pre-filled reference
+cells are locked for editing in Excel. Staff leave unreceived rows blank and use one row per actual lot.
+The legacy and unplanned workbooks keep the same import endpoint and column aliases.
+
+Preview rows include `errors` for blocking data problems and `approvalReasons` for valid rows that may need
+Store Owner review. Preview uses a single snapshot. Import revalidates the uploaded data under the store lock.
+Receipt submission uses the same approval rules for Excel and manual receipts and recalculates the available quantities
+under the store and receipt locks before posting.
+
 Manual and Excel receipts start as `DRAFT`. `POST /api/goods-receipts/{id}/submit` requires
-`GOODS_RECEIPTS.UPDATE` and at least one line. A `PENDING_APPROVAL` receipt is locked for editing.
-Only the Store Owner with `GOODS_RECEIPTS.CONFIRM` can confirm it or call `POST /api/goods-receipts/{id}/reject`
-with a required `reason` of up to 1000 characters. Rejection sets `REJECTED`, returns `rejectionReason` in the
-detail, and allows edits and resubmission. Inventory changes only on confirmation.
+`GOODS_RECEIPTS.UPDATE`. It returns `CONFIRMED` when the operator also has `GOODS_RECEIPTS.CONFIRM`
+and the receipt is eligible for direct posting. It returns `PENDING_APPROVAL` for exceptions,
+including unplanned receipts submitted by staff and legacy unplanned receipts with an unknown creator.
+Only the Store Owner with `GOODS_RECEIPTS.CONFIRM` can call `/confirm` or `/reject` for pending receipts.
+Rejection requires a reason up to 1000 characters and allows edits and resubmission. The receipt detail
+includes `approvalHistory`. An editable receipt linked to an open purchase plan also includes `plannedItems`
+for outstanding products without an actual receipt line. Operators record the received quantities and lot data
+through the existing add-item action. See [purchase planning](../INVENTORY_WRITE_AND_PURCHASE_PLANNING.md) for the posting rules.
 
 Implemented by the lead (2026-10-03, decision F-D7); L4 maintains it. Design §22 "Excel workflow": template →
 upload → parse → preview → validate → correct → DRAFT receipt → submit → Store Owner decision.

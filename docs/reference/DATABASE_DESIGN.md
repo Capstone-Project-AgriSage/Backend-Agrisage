@@ -925,6 +925,8 @@ supplier_invoice_date   date NULL
 
 received_at             timestamptz NOT NULL
 received_by             uuid NOT NULL FK users.id
+created_by              uuid NULL FK users.id
+purchase_plan_id        uuid NULL FK purchase_plans.id
 
 source_type             varchar(20) NOT NULL
 source_file_name        varchar(255) NULL
@@ -980,7 +982,9 @@ total_amount >= 0
 Business rules:
 
 ```text
-DRAFT and REJECTED receipts may be directly edited and submitted for approval.
+DRAFT and REJECTED receipts may be edited and submitted. Eligible receipts may post directly.
+A linked receipt can be created only while its approved plan is open for receiving.
+The creator is captured for new receipts. Legacy receipts can have an unknown creator.
 
 PENDING_APPROVAL receipts are locked for editing. The Store Owner may confirm stock entry
 or reject the receipt with a reason. Rejected receipts can be edited and submitted again.
@@ -1690,14 +1694,17 @@ Recommended indexes:
 
 Purchase plans keep a unique store-scoped `plan_number`, `committed_at`, and an optional note.
 Each plan line can store an estimated cost per purchase package. Committed plans contribute only their remaining
-quantities to replenishment. Goods receipt approval, reversal and supplier replacement returns update the received
-quantities in the same transaction as their stock movements.
+quantities to replenishment. An approved receipt may exceed the planned quantity and the plan retains
+its actual quantity received. Approval, reversal and supplier replacement returns update received
+quantities alongside the stock movements. Approval decisions and short-close reasons are recorded in the audit log.
 
 Atomic transaction:
 
 ```text
 Lock the store and receipt
-→ Validate Store Owner and Receipt = PENDING_APPROVAL
+→ Validate receipt lines and lock-protected plan quantities
+→ Verify direct-posting eligibility or Store Owner approval of a pending receipt
+→ Save PENDING_APPROVAL and exit when owner approval is required
 → Resolve/Create Inventory Lots
 → Create STOCK_IN Movement
 → Post Stock Movement Items

@@ -56,9 +56,31 @@ public sealed class PurchasePlan : AuditableEntity
         _lines.Remove(line);
     }
 
-    public void Commit(DateTimeOffset now)
+    public void Submit()
     {
         EnsureDraft();
+        Status = "PENDING_APPROVAL";
+    }
+
+    public void Reject()
+    {
+        if (Status != "PENDING_APPROVAL")
+            throw new DomainException("Only a submitted purchase plan can be rejected.");
+        Status = "REJECTED";
+    }
+
+    public void CloseShort(DateTimeOffset now)
+    {
+        if (!IsReceiving)
+            throw new DomainException("Only an open purchase plan can be closed short.");
+        Status = "CLOSED_SHORT";
+        ClosedAt = now;
+    }
+
+    public void Commit(DateTimeOffset now)
+    {
+        if (Status is not ("DRAFT" or "PENDING_APPROVAL" or "REJECTED"))
+            throw new DomainException("Only an editable or submitted purchase plan can be approved.");
         if (_lines.Count == 0)
             throw new DomainException("The purchase plan needs at least one line.");
         Status = "COMMITTED";
@@ -79,34 +101,39 @@ public sealed class PurchasePlan : AuditableEntity
 
     public void Receive(IReadOnlyDictionary<Guid, long> byProduct, DateTimeOffset now)
     {
-        ValidateReceipt(byProduct);
-        var lines = _lines.ToDictionary(line => line.StoreProductId);
-        foreach (var (product, quantity) in byProduct)
-            lines[product].Receive(quantity);
-        var complete = _lines.All(line => line.OrderedBaseQuantity == line.ReceivedBaseQuantity);
-        Status = complete ? "COMPLETED" : "PARTIALLY_RECEIVED";
-        if (complete)
-            ClosedAt = now;
+        if (!IsReceiving && Status != "COMPLETED")
+            throw new DomainException("The purchase plan can no longer receive stock.");
+
+        foreach (var line in _lines)
+        {
+            if (byProduct.TryGetValue(line.StoreProductId, out var quantity))
+            {
+                if (quantity <= 0 || quantity > long.MaxValue - line.ReceivedBaseQuantity)
+                    throw new DomainException("The received quantity exceeds the supported limit.");
+                line.Receive(quantity);
+            }
+        }
+        UpdateReceivingStatus(now);
     }
 
-    public void ValidateReceipt(IReadOnlyDictionary<Guid, long> byProduct)
+    private void UpdateReceivingStatus(DateTimeOffset? now)
     {
-        if (!IsReceiving || byProduct.Count == 0)
-            throw new DomainException("Only an open purchase plan can receive stock.");
-        var lines = _lines.ToDictionary(line => line.StoreProductId);
-        foreach (var (product, quantity) in byProduct)
+        if (_lines.All(line => line.ReceivedBaseQuantity >= line.OrderedBaseQuantity))
         {
-            if (!lines.TryGetValue(product, out var line) || quantity <= 0 ||
-                quantity > line.OrderedBaseQuantity - line.ReceivedBaseQuantity)
-                throw new DomainException("A received item is outside the plan or exceeds its remaining quantity.");
+            Status = "COMPLETED";
+            ClosedAt ??= now;
+            return;
         }
+
+        Status = _lines.Any(line => line.ReceivedBaseQuantity > 0) ? "PARTIALLY_RECEIVED" : "ORDERED";
+        ClosedAt = null;
     }
 
     public void Cancel(DateTimeOffset now)
     {
         if (Status == "CANCELLED")
             return;
-        if (Status is not ("DRAFT" or "COMMITTED") && !IsReceiving)
+        if (Status is not ("DRAFT" or "REJECTED" or "PENDING_APPROVAL" or "COMMITTED") && !IsReceiving)
             throw new DomainException("Only a draft, committed or open purchase plan can be cancelled.");
         Status = "CANCELLED";
         ClosedAt = now;
@@ -114,23 +141,21 @@ public sealed class PurchasePlan : AuditableEntity
 
     public void UndoReceipt(IReadOnlyDictionary<Guid, long> byProduct)
     {
-        var lines = _lines.ToDictionary(line => line.StoreProductId);
-        foreach (var (id, quantity) in byProduct)
-        {
-            if (!lines.TryGetValue(id, out var line) || quantity <= 0 || line.ReceivedBaseQuantity < quantity)
-                throw new DomainException("The correction exceeds the quantity received on the purchase plan.");
-        }
-        foreach (var (id, quantity) in byProduct)
-            lines[id].Receive(-quantity);
-        if (Status == "CANCELLED")
-            return;
-        Status = _lines.Any(line => line.ReceivedBaseQuantity > 0) ? "PARTIALLY_RECEIVED" : "ORDERED";
-        ClosedAt = null;
+        var affected = _lines.Where(line => byProduct.ContainsKey(line.StoreProductId)).ToArray();
+        if (affected.Any(line => byProduct[line.StoreProductId] <= 0 ||
+            line.ReceivedBaseQuantity < byProduct[line.StoreProductId]))
+            throw new DomainException("The correction exceeds the quantity received on the purchase plan.");
+
+        foreach (var line in affected)
+            line.Receive(-byProduct[line.StoreProductId]);
+
+        if (Status is not ("CANCELLED" or "CLOSED_SHORT"))
+            UpdateReceivingStatus(null);
     }
 
     private void EnsureDraft()
     {
-        if (Status != "DRAFT")
+        if (Status is not ("DRAFT" or "REJECTED"))
             throw new DomainException("Only a draft purchase plan can be edited or committed.");
     }
 }

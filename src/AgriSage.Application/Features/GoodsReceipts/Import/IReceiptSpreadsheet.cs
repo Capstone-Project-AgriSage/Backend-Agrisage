@@ -10,7 +10,7 @@ public interface IReceiptSpreadsheet
     IReadOnlyList<ReceiptSheetRow> Read(Stream content, int maxRows);
 
     // Empty template: the receipt sheet with its header row, a guide and the given products for reference.
-    byte[] CreateTemplate(IReadOnlyList<ReceiptTemplateProduct> products);
+    byte[] CreateTemplate(IReadOnlyList<ReceiptTemplateProduct> products, ReceiptTemplateHeader? header = null);
 }
 
 // Header names of the receipt sheet (matched ignoring case, spaces and underscores; any order; extra columns ignored).
@@ -54,3 +54,8 @@ public sealed record ReceiptTemplateProduct(
     string BaseUnit,
     bool RequiresLotTracking,
     bool RequiresExpiryDate);
+
+public sealed record ReceiptTemplateHeader(string? SupplierName, string? PlanNumber = null,
+    IReadOnlyList<ReceiptTemplatePlanLine>? PlanLines = null);
+
+public sealed record ReceiptTemplatePlanLine(string Sku, string Packaging, decimal Ordered, decimal Received, decimal Remaining);

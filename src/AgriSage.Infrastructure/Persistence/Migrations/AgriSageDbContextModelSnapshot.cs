@@ -3778,6 +3778,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
                     b.Property<DateTimeOffset?>("DeletedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deleted_at");
@@ -7313,7 +7317,7 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("purchase_plans", null, t =>
                         {
-                            t.HasCheckConstraint("ck_purchase_plans_status", "status IN ('DRAFT', 'COMMITTED', 'ORDERED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CANCELLED')");
+                            t.HasCheckConstraint("ck_purchase_plans_status", "status IN ('DRAFT', 'COMMITTED', 'ORDERED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CANCELLED', 'PENDING_APPROVAL', 'REJECTED', 'CLOSED_SHORT')");
                         });
                 });
 
@@ -7374,7 +7378,7 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_purchase_plan_lines_estimated_unit_cost", "estimated_unit_cost >= 0");
 
-                            t.HasCheckConstraint("ck_purchase_plan_lines_quantities", "purchase_quantity > 0 AND conversion_to_base > 0 AND ordered_base_quantity > 0 AND received_base_quantity BETWEEN 0 AND ordered_base_quantity");
+                            t.HasCheckConstraint("ck_purchase_plan_lines_quantities", "purchase_quantity > 0 AND conversion_to_base > 0 AND ordered_base_quantity > 0 AND received_base_quantity >= 0");
                         });
                 });
 
@@ -12550,6 +12554,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ConfirmedBy")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_goods_receipts_confirmed_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_goods_receipts_created_by");
 
                     b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
                         .WithMany()

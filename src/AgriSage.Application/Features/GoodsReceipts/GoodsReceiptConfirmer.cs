@@ -3,7 +3,9 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.GoodsReceipts.Import;
 using AgriSage.Application.Features.Inventory;
+using AgriSage.Application.Features.Permissions;
 using AgriSage.Domain.Features.GoodsReceipts.Enums;
+using AgriSage.Domain.Features.GoodsReceipts.Entities;
 using AgriSage.Domain.Features.Inventory.Entities;
 using AgriSage.Domain.Features.Inventory.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -20,16 +22,18 @@ public sealed class GoodsReceiptConfirmer(
     ICurrentUserService currentUser,
     IDateTimeProvider clock,
     IDatabaseErrorClassifier databaseErrors,
-    AuditTrail? audit = null)
+    AuditTrail? audit = null,
+    IPermissionEvaluator? permissions = null)
 {
     // Logical lot identity (database design §24): store product + normalized lot number + expiry date. A product
     // without lot tracking has one no-lot bucket (no lot number, no expiry).
     internal sealed record LotKey(Guid StoreProductId, string? LotNumber, DateOnly? ExpiryDate);
 
-    public async Task ConfirmAsync(Guid receiptId, CancellationToken cancellationToken)
+    public async Task ConfirmAsync(Guid receiptId, CancellationToken cancellationToken, bool submit = false)
     {
         var actorId = currentUser.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
-        if (currentUser.Role != "STORE_OWNER")
+        var owner = currentUser.Role == "STORE_OWNER";
+        if (!submit && !owner)
             throw new ForbiddenException("Only the store owner may approve a goods receipt.");
 
         var now = clock.UtcNow;
@@ -47,12 +51,18 @@ public sealed class GoodsReceiptConfirmer(
             .FirstOrDefaultAsync(r => r.Id == receiptId && r.StoreId == storeId, cancellationToken)
             ?? throw new NotFoundException("Goods receipt", receiptId);
 
-        if (receipt.Status != GoodsReceiptStatus.PendingApproval)
+        if (receipt.Status == GoodsReceiptStatus.Confirmed ||
+            (submit && receipt.Status == GoodsReceiptStatus.PendingApproval))
         {
-            throw new BusinessRuleException(
-                $"Goods receipt '{receipt.ReceiptNumber}' is {EnumText.Format(receipt.Status)}; only receipts pending approval can be confirmed.");
+            await transaction.CommitAsync(cancellationToken);
+            return;
         }
 
+        if (submit ? receipt.Status is not (GoodsReceiptStatus.Draft or GoodsReceiptStatus.Rejected)
+            : receipt.Status != GoodsReceiptStatus.PendingApproval)
+            throw new BusinessRuleException("This receipt is not available for the requested approval action.");
+
+        var previousStatus = EnumText.Format(receipt.Status);
         if (!receipt.Supplier.IsActive)
         {
             throw new BusinessRuleException("The supplier is not active.");
@@ -94,12 +104,37 @@ public sealed class GoodsReceiptConfirmer(
                 throw new BusinessRuleException($"Line {index + 1}: Duplicate receipt line.");
         }
 
-        if (receipt.PurchasePlanId is { } planId)
+        var quantities = items.GroupBy(item => item.StoreProductId)
+            .ToDictionary(group => group.Key, group => group.Sum(item => (decimal)item.BaseQuantity));
+        if (quantities.Values.Any(quantity => quantity > long.MaxValue))
+            throw new BusinessRuleException("The combined receipt quantity exceeds the supported limit.");
+        var amounts = quantities.ToDictionary(pair => pair.Key, pair => (long)pair.Value);
+        PurchasePlan? plan = receipt.PurchasePlanId is { } planId
+            ? await PurchasePlanService.ForReceivingAsync(context, storeId, receipt.SupplierId, planId,
+                cancellationToken, existingReceipt: true)
+            : null;
+
+        if (submit)
         {
-            var plan = await PurchasePlanService.ForReceivingAsync(
-                context, storeId, receipt.SupplierId, planId, cancellationToken, tracking: true);
-            var amounts = items.GroupBy(item => item.StoreProductId)
-                .ToDictionary(group => group.Key, group => group.Sum(item => item.BaseQuantity));
+            receipt.SubmitForApproval();
+            var reasons = ReceiptApprovalRules.Classify(plan, items.Select(item => new ReceiptApprovalLine(
+                item.StoreProductId, item.BaseQuantity, item.PurchaseUnitCost, item.ConversionToBaseSnapshot)).ToList(),
+                owner && receipt.CreatedBy == actorId).SelectMany(reasons => reasons).Distinct().ToList();
+            if (reasons.Count == 0 && (currentUser.Role is not ("STORE_OWNER" or "SALES_STAFF") ||
+                (permissions is not null && !await permissions.HasAsync("GOODS_RECEIPTS.CONFIRM", cancellationToken))))
+                reasons.Add("DIRECT_CONFIRM_NOT_PERMITTED");
+            if (reasons.Count != 0)
+            {
+                audit?.Record("GOODS_RECEIPT_SUBMITTED", "GOODS_RECEIPT", receiptId, storeId,
+                    new { status = previousStatus }, new { status = "PENDING_APPROVAL" }, string.Join(',', reasons));
+                await context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+        }
+
+        if (plan is not null)
+        {
             plan.Receive(amounts, now);
             audit?.Record("PURCHASE_PLAN_RECEIVED", "PURCHASE_PLAN", plan.Id, storeId,
                 newValues: new { receiptId, plan.Status, amounts });
@@ -129,7 +164,7 @@ public sealed class GoodsReceiptConfirmer(
         movement.Post(actorId, now);
         context.StockMovements.Add(movement);
         audit?.Record("GOODS_RECEIPT_CONFIRMED", "GOODS_RECEIPT", receipt.Id, storeId,
-            new { receipt.ReceiptNumber, status = "PENDING_APPROVAL" },
+            new { receipt.ReceiptNumber, status = previousStatus },
             new { receipt.ReceiptNumber, status = "CONFIRMED", receipt.TotalAmount, movementId = movement.Id,
                 items = items.Select(i => new { i.Id, i.StoreProductId, i.BaseQuantity, i.BaseUnitCost,
                     inventoryLotId = lotIdsByItem[i.Id] }).ToArray() }, receipt.Note);

@@ -16,6 +16,7 @@ public sealed record PurchasePlanInput(Guid SupplierId, DateOnly ExpectedOn, IRe
 public sealed record PurchasePlanLineInput(Guid StoreProductId, Guid ProductPackagingId, long PurchaseQuantity,
     decimal? EstimatedUnitCost = null);
 public sealed record PurchasePlanSchedule(DateOnly ExpectedOn);
+public sealed record PurchasePlanDecision(string Reason);
 public sealed record PurchasePlanListRequest : PaginationRequest
 {
     public string? Search { get; init; }
@@ -30,7 +31,7 @@ public sealed class PurchasePlanListRequestValidator : AbstractValidator<Purchas
     {
         Include(new PaginationRequestValidator());
         RuleFor(r => r.Search).MaximumLength(100);
-        RuleFor(r => r.Status).Must(s => s is null or "" or "DRAFT" or "COMMITTED" or "ORDERED" or "PARTIALLY_RECEIVED" or "COMPLETED" or "CANCELLED");
+        RuleFor(r => r.Status).Must(s => s is null or "" or "DRAFT" or "COMMITTED" or "ORDERED" or "PARTIALLY_RECEIVED" or "COMPLETED" or "CANCELLED" or "PENDING_APPROVAL" or "REJECTED" or "CLOSED_SHORT");
         RuleFor(r => r.ToDate).GreaterThanOrEqualTo(r => r.FromDate).When(r => r.FromDate.HasValue && r.ToDate.HasValue);
     }
 }
@@ -38,23 +39,23 @@ public sealed record PurchasePlanLineView(Guid StoreProductId, Guid ProductPacka
     long ConversionToBase, long OrderedBaseQuantity, long ReceivedBaseQuantity, string ProductName, string Sku,
     string PurchaseUnit, string BaseUnit, decimal? EstimatedUnitCost)
 {
-    public long RemainingBaseQuantity => OrderedBaseQuantity - ReceivedBaseQuantity;
+    public long RemainingBaseQuantity => Math.Max(0, OrderedBaseQuantity - ReceivedBaseQuantity);
     public decimal? EstimatedAmount => PurchaseQuantity * EstimatedUnitCost;
 }
-public sealed record PurchasePlanReceiptLine(Guid StoreProductId, long BaseQuantity);
+public sealed record PurchasePlanReceiptLine(Guid StoreProductId, long BaseQuantity, string ProductName, string BaseUnit, long ReplacementBaseQuantity);
 public sealed record PurchasePlanReceipt(Guid Id, string ReceiptNumber, string Status, DateTimeOffset ReceivedAt,
-    IReadOnlyList<PurchasePlanReceiptLine> Lines);
+    IReadOnlyList<PurchasePlanReceiptLine> Lines, DateTimeOffset? ConfirmedAt);
 public sealed record PurchasePlanView(Guid Id, Guid SupplierId, string SupplierName, string Status, DateOnly ExpectedOn,
     DateTimeOffset? OrderedAt, IReadOnlyList<PurchasePlanLineView> Lines, IReadOnlyList<PurchasePlanReceipt> Receipts,
-    string PlanNumber, string? Note, DateTimeOffset CreatedAt, string? CreatedByName, DateTimeOffset? CommittedAt, Guid CreatedBy)
+    string PlanNumber, string? Note, DateTimeOffset CreatedAt, string? CreatedByName, DateTimeOffset? CommittedAt, Guid CreatedBy, IReadOnlyList<ApprovalEvent> ApprovalHistory)
 {
     public decimal? EstimatedTotal => Lines.All(line => line.EstimatedAmount.HasValue) ? Lines.Sum(line => line.EstimatedAmount) : null;
-    public decimal ProgressPercent => Lines.Count == 0 ? 0 : Lines.Average(line => 100m * line.ReceivedBaseQuantity / line.OrderedBaseQuantity);
+    public decimal ProgressPercent => Lines.Count == 0 ? 0 : Lines.Average(line => 100m * Math.Min(line.ReceivedBaseQuantity, line.OrderedBaseQuantity) / line.OrderedBaseQuantity);
 }
 public sealed record PurchasePlanListItem(Guid Id, Guid SupplierId, string SupplierName, string Status, DateOnly ExpectedOn,
     string PlanNumber, int ItemCount, decimal? EstimatedTotal, decimal ProgressPercent, string? CreatedByName);
 public sealed record PurchasePlanSummary(long Draft, long Committed, long AwaitingReceipt, long Completed, decimal EstimatedTotal,
-    decimal RemainingEstimatedTotal, long DraftsMissingUnitCost);
+    decimal RemainingEstimatedTotal, long DraftsMissingUnitCost, long PendingApproval);
 public sealed record PurchasePlanPage(IReadOnlyList<PurchasePlanListItem> Items, int Page, int PageSize,
     long TotalCount, PurchasePlanSummary Summary)
 {
@@ -87,7 +88,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
                 line.ReceivedBaseQuantity < line.OrderedBaseQuantity),
             Total = group.Sum(line => line.EstimatedUnitCost * line.PurchaseQuantity),
             RemainingTotal = group.Sum(line => line.EstimatedUnitCost *
-                (line.OrderedBaseQuantity - line.ReceivedBaseQuantity) / line.ConversionToBase)
+                (line.ReceivedBaseQuantity < line.OrderedBaseQuantity ? line.OrderedBaseQuantity - line.ReceivedBaseQuantity : 0) / line.ConversionToBase)
         });
         var planTotals = from row in plans
                          join totals in lineTotals on row.plan.Id equals totals.PlanId into byPlan
@@ -112,16 +113,16 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
                 row.plan.ExpectedOn, row.plan.PlanNumber, row.plan.Lines.Count,
                 row.plan.Lines.All(line => line.EstimatedUnitCost != null)
                     ? row.plan.Lines.Sum(line => line.EstimatedUnitCost * line.PurchaseQuantity) : null,
-                row.plan.Lines.Average(line => (decimal?)(100m * line.ReceivedBaseQuantity / line.OrderedBaseQuantity)) ?? 0,
+                row.plan.Lines.Average(line => (decimal?)(100m * (line.ReceivedBaseQuantity < line.OrderedBaseQuantity ? line.ReceivedBaseQuantity : line.OrderedBaseQuantity) / line.OrderedBaseQuantity)) ?? 0,
                 context.Users.IgnoreQueryFilters().Where(user => user.Id == row.plan.CreatedBy).Select(user => user.FullName).FirstOrDefault()))
             .Skip(request.Skip).Take(request.PageSize).ToListAsync(token);
         await snapshot.CommitAsync(token);
         long Count(string status) => groups.SingleOrDefault(group => group.Status == status)?.Count ?? 0;
         return new(page, request.Page, request.PageSize, groups.Sum(group => group.Count),
             new(Count("DRAFT"), Count("COMMITTED"), Count("ORDERED") + Count("PARTIALLY_RECEIVED"), Count("COMPLETED"),
-                groups.Where(group => group.Status is not ("DRAFT" or "CANCELLED")).Sum(group => group.Total),
+                groups.Where(group => group.Status is "COMMITTED" or "ORDERED" or "PARTIALLY_RECEIVED" or "COMPLETED" or "CLOSED_SHORT").Sum(group => group.Total),
                 groups.Where(group => group.Status is "COMMITTED" or "ORDERED" or "PARTIALLY_RECEIVED").Sum(group => group.RemainingTotal),
-                groups.SingleOrDefault(group => group.Status == "DRAFT")?.MissingUnitCost ?? 0));
+                groups.SingleOrDefault(group => group.Status == "DRAFT")?.MissingUnitCost ?? 0, Count("PENDING_APPROVAL")));
     }
 
     public async Task<PurchasePlanView> GetAsync(Guid id, CancellationToken token)
@@ -141,19 +142,30 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
             .Select(p => new { p.Id, p.Unit.Name }).ToDictionaryAsync(p => p.Id, p => p.Name, token);
         var creator = await context.Users.IgnoreQueryFilters().AsNoTracking().Where(u => u.Id == plan.CreatedBy)
             .Select(u => u.FullName).FirstOrDefaultAsync(token);
+        var replacements = from move in context.StockMovements.AsNoTracking()
+                           join item in context.StockMovementItems.AsNoTracking() on move.Id equals item.StockMovementId
+                           where move.StoreId == store && move.ReasonCode == "SUPPLIER_RETURN_REPLACEMENT"
+                               && move.Status == AgriSage.Domain.Features.Inventory.Enums.StockMovementStatus.Posted
+                           select item;
         var receipts = await context.GoodsReceipts.AsNoTracking().Where(r => r.PurchasePlanId == id && r.StoreId == store)
             .OrderBy(r => r.ReceivedAt).ThenBy(r => r.Id)
-            .Select(r => new { r.Id, r.ReceiptNumber, r.Status, r.ReceivedAt,
-                Lines = r.Items.Select(line => new PurchasePlanReceiptLine(line.StoreProductId, line.BaseQuantity)).ToList() })
+            .Select(r => new { r.Id, r.ReceiptNumber, r.Status, r.ReceivedAt, r.ConfirmedAt,
+                Lines = r.Items.OrderBy(line => line.Id).Select(line => new PurchasePlanReceiptLine(
+                    line.StoreProductId, line.BaseQuantity, line.StoreProduct.Product.Name,
+                    line.StoreProduct.Product.Packagings.Where(unit => unit.IsBaseUnit)
+                        .Select(unit => unit.Unit.Code).FirstOrDefault() ?? "",
+                    -(replacements.Where(item => item.GoodsReceiptItemId == line.Id).Sum(item => (long?)item.QuantityDeltaBase) ?? 0))).ToList() })
             .ToListAsync(token);
+        var history = await ApprovalEvent.ReadAsync(context, store, id, "PURCHASE_PLAN", token,
+            "PURCHASE_PLAN_SUBMITTED", "PURCHASE_PLAN_APPROVED", "PURCHASE_PLAN_REJECTED", "PURCHASE_PLAN_CLOSED_SHORT");
         await snapshot.CommitAsync(token);
         return new(plan.Id, plan.SupplierId, supplierName, plan.Status, plan.ExpectedOn, plan.OrderedAt,
             plan.Lines.OrderBy(line => line.Id).Select(line => new PurchasePlanLineView(
                 line.StoreProductId, line.ProductPackagingId, line.PurchaseQuantity, line.ConversionToBase,
                 line.OrderedBaseQuantity, line.ReceivedBaseQuantity, labels[line.StoreProductId].Name,
                 labels[line.StoreProductId].Sku, units[line.ProductPackagingId], labels[line.StoreProductId].BaseUnit, line.EstimatedUnitCost)).ToList(),
-            receipts.Select(r => new PurchasePlanReceipt(r.Id, r.ReceiptNumber, EnumText.Format(r.Status), r.ReceivedAt, r.Lines)).ToList(),
-            plan.PlanNumber, plan.Note, plan.CreatedAt, creator, plan.CommittedAt, plan.CreatedBy);
+            receipts.Select(r => new PurchasePlanReceipt(r.Id, r.ReceiptNumber, EnumText.Format(r.Status), r.ReceivedAt, r.Lines, r.ConfirmedAt)).ToList(),
+            plan.PlanNumber, plan.Note, plan.CreatedAt, creator, plan.CommittedAt, plan.CreatedBy, history);
     }
 
     public async Task<PurchasePlanView> CreateAsync(PurchasePlanInput request, CancellationToken token)
@@ -175,6 +187,8 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
         var plan = new PurchasePlan(store, request.SupplierId, actor, request.ExpectedOn, number, Texts.Clean(request.Note));
         await ApplyDraftAsync(plan, request, token);
         context.PurchasePlans.Add(plan);
+        if (request.Commit)
+            audit.Record("PURCHASE_PLAN_APPROVED", "PURCHASE_PLAN", plan.Id, store, newValues: new { plan.Status });
         replay?.Record(plan.Id, clock.UtcNow);
         audit.Record("PURCHASE_PLAN_CREATED", "PURCHASE_PLAN", plan.Id, store, newValues: new { plan.PlanNumber, plan.Status, request });
         await context.SaveChangesAsync(token);
@@ -192,6 +206,8 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
         var plan = await LoadAsync(context, store, id, token);
         if (plan.CreatedBy != actor && currentUser.Role != "STORE_OWNER")
             throw new ForbiddenException("Only the plan creator or the store owner may edit this draft.");
+        if (request.Commit && plan.CreatedBy != actor)
+            throw new ForbiddenException("The plan creator must submit the plan for approval.");
         var before = new { plan.Status, plan.SupplierId, plan.ExpectedOn, plan.Note };
         await ApplyDraftAsync(plan, request, token);
         audit.Record("PURCHASE_PLAN_UPDATED", "PURCHASE_PLAN", plan.Id, store, before, new { plan.Status, request });
@@ -247,53 +263,98 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
         return packagings.ToDictionary(entry => entry.Key, entry => entry.Value.ConversionToBase);
     }
 
+    private enum Change { Submit, Approve, Reject, Order, Cancel, CloseShort }
+
+    public Task<PurchasePlanView> SubmitAsync(Guid id, CancellationToken token) => ChangeAsync(id, Change.Submit, token);
+
+    public Task<PurchasePlanView> CommitAsync(Guid id, CancellationToken token) => ChangeAsync(id, Change.Approve, token);
+
+    public Task<PurchasePlanView> RejectAsync(Guid id, string reason, CancellationToken token) =>
+        ChangeAsync(id, Change.Reject, token, reason: reason);
+
     public Task<PurchasePlanView> OrderAsync(Guid id, DateOnly expectedOn, CancellationToken token) =>
-        ChangeAsync(id, expectedOn, commit: false, token);
+        ChangeAsync(id, Change.Order, token, expectedOn: expectedOn);
 
-    public Task<PurchasePlanView> CommitAsync(Guid id, CancellationToken token) => ChangeAsync(id, null, commit: true, token);
+    public Task<PurchasePlanView> CancelAsync(Guid id, CancellationToken token) => ChangeAsync(id, Change.Cancel, token);
 
-    public Task<PurchasePlanView> CancelAsync(Guid id, CancellationToken token) => ChangeAsync(id, null, commit: false, token);
+    public Task<PurchasePlanView> CloseShortAsync(Guid id, string reason, CancellationToken token) =>
+        ChangeAsync(id, Change.CloseShort, token, reason: reason);
 
-    private async Task<PurchasePlanView> ChangeAsync(Guid id, DateOnly? expectedOn, bool commit, CancellationToken token)
+    private async Task<PurchasePlanView> ChangeAsync(Guid id, Change change, CancellationToken token,
+        DateOnly? expectedOn = null, string? reason = null)
     {
-        EnsureOwner();
+        var actor = Actor();
+        if (change != Change.Submit) EnsureOwner();
+        reason = Texts.Clean(reason);
+        if (change is Change.Reject or Change.CloseShort && (reason is null || reason.Length > 1000))
+            throw new BusinessRuleException("Enter a reason of 1 to 1000 characters.");
+
         var store = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockStoreAsync(store, token);
         var plan = await LoadAsync(context, store, id, token);
-        if ((commit && plan.Status == "COMMITTED") || (!commit && expectedOn is null && plan.Status == "CANCELLED") ||
-            (plan.IsReceiving && expectedOn == plan.ExpectedOn))
-        {
-            await transaction.CommitAsync(token);
-            return await GetAsync(id, token);
-        }
+        if (change == Change.Submit && plan.CreatedBy != actor)
+            throw new ForbiddenException("Only the plan creator may submit it.");
+        if (change == Change.Approve && plan.Status is ("DRAFT" or "REJECTED") && plan.CreatedBy != actor)
+            throw new BusinessRuleException("The plan creator must submit the plan for approval.");
+
         var before = new { plan.Status, plan.ExpectedOn };
-        if (commit)
+        string action;
+        switch (change)
         {
-            await ValidateTermsAsync(store, new(plan.SupplierId, plan.ExpectedOn, plan.Lines.Select(line =>
-                new PurchasePlanLineInput(line.StoreProductId, line.ProductPackagingId, line.PurchaseQuantity, line.EstimatedUnitCost)).ToArray()), token);
-            plan.Commit(clock.UtcNow);
+            case Change.Submit when plan.Status != "PENDING_APPROVAL":
+                await ValidatePlanAsync(plan, token);
+                plan.Submit();
+                action = "PURCHASE_PLAN_SUBMITTED";
+                break;
+            case Change.Approve when plan.Status != "COMMITTED":
+                await ValidatePlanAsync(plan, token);
+                plan.Commit(clock.UtcNow);
+                action = "PURCHASE_PLAN_APPROVED";
+                break;
+            case Change.Reject when plan.Status != "REJECTED":
+                plan.Reject();
+                action = "PURCHASE_PLAN_REJECTED";
+                break;
+            case Change.Order when !plan.IsReceiving || plan.ExpectedOn != expectedOn:
+                var date = expectedOn!.Value;
+                ValidateDate(date);
+                if (!await context.Suppliers.AnyAsync(s => s.Id == plan.SupplierId && s.StoreId == store && s.IsActive, token))
+                    throw new BusinessRuleException("The supplier is not active.");
+                plan.Order(date, clock.UtcNow);
+                action = "PURCHASE_PLAN_UPDATED";
+                break;
+            case Change.Cancel when plan.Status != "CANCELLED":
+                plan.Cancel(clock.UtcNow);
+                action = "PURCHASE_PLAN_UPDATED";
+                break;
+            case Change.CloseShort when plan.Status != "CLOSED_SHORT":
+                if (await context.GoodsReceipts.AnyAsync(r => r.PurchasePlanId == id &&
+                    r.Status == AgriSage.Domain.Features.GoodsReceipts.Enums.GoodsReceiptStatus.PendingApproval, token))
+                    throw new BusinessRuleException("Resolve pending receipt approvals before closing the plan.");
+                plan.CloseShort(clock.UtcNow);
+                action = "PURCHASE_PLAN_CLOSED_SHORT";
+                break;
+            default:
+                await transaction.CommitAsync(token);
+                return await GetAsync(id, token);
         }
-        else if (expectedOn is { } date)
-        {
-            ValidateDate(date);
-            if (!await context.Suppliers.AnyAsync(s => s.Id == plan.SupplierId && s.StoreId == store && s.IsActive, token))
-                throw new BusinessRuleException("The supplier is not active.");
-            plan.Order(date, clock.UtcNow);
-        }
-        else
-            plan.Cancel(clock.UtcNow);
-        audit.Record("PURCHASE_PLAN_UPDATED", "PURCHASE_PLAN", id, store, before, new { plan.Status, plan.ExpectedOn });
+
+        audit.Record(action, "PURCHASE_PLAN", id, store, before, new { plan.Status, plan.ExpectedOn }, reason);
         await context.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return await GetAsync(id, token);
     }
 
+    private Task<Dictionary<Guid, long>> ValidatePlanAsync(PurchasePlan plan, CancellationToken token) =>
+        ValidateTermsAsync(plan.StoreId, new(plan.SupplierId, plan.ExpectedOn, plan.Lines.Select(line =>
+            new PurchasePlanLineInput(line.StoreProductId, line.ProductPackagingId, line.PurchaseQuantity, line.EstimatedUnitCost)).ToArray()), token);
+
     internal static async Task<PurchasePlan> ForReceivingAsync(IAgriSageDbContext context, Guid store, Guid supplier,
-        Guid planId, CancellationToken token, bool tracking = false)
+        Guid planId, CancellationToken token, bool existingReceipt = false)
     {
-        var plan = await LoadAsync(context, store, planId, token, tracking);
-        if (!plan.IsReceiving || plan.SupplierId != supplier)
+        var plan = await LoadAsync(context, store, planId, token, tracking: existingReceipt);
+        if ((!plan.IsReceiving && !(existingReceipt && plan.Status == "COMPLETED")) || plan.SupplierId != supplier)
             throw new BusinessRuleException("The receipt must use the supplier of an open purchase plan.");
         return plan;
     }

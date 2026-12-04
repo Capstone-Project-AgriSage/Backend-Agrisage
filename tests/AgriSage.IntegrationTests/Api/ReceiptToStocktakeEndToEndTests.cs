@@ -80,7 +80,7 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
         Assert.Equal("CONFIRMED", confirmed.GetProperty("status").GetString());
         Assert.Equal(81_000m, confirmed.GetProperty("items")[0].GetProperty("purchaseUnitCost").GetDecimal());
         Assert.Equal(e.User.UserId!.Value, confirmed.GetProperty("confirmedBy").GetGuid());
-        Assert.False((await owner.PostAsync(confirmUrl, null, token)).IsSuccessStatusCode);
+        Assert.Equal(receiptId, (await OkAsync(await owner.PostAsync(confirmUrl, null, token), token)).GetProperty("id").GetGuid());
         var lotId = confirmed.GetProperty("items")[0].GetProperty("inventoryLotId").GetGuid();
         Assert.NotEqual(e.LotId, lotId);
 

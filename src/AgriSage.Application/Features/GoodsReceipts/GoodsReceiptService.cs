@@ -107,6 +107,7 @@ public sealed class GoodsReceiptService(
 
     public async Task<GoodsReceiptResponse> GetAsync(Guid id, CancellationToken cancellationToken)
     {
+        await using var snapshot = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var receipt = await context.GoodsReceipts.AsNoTracking()
             .Include(r => r.Supplier)
@@ -137,12 +138,37 @@ public sealed class GoodsReceiptService(
             i.BaseQuantity, i.PurchaseUnitCost, i.BaseUnitCost, i.LineTotalAmount, i.SupplierLotNumber, i.ManufacturingDate,
             i.ExpiryDate, i.InventoryLotId, i.Note, returned.GetValueOrDefault(i.Id))).ToList();
 
+        List<PlannedReceiptItem> plannedItems = [];
+        if (receipt.PurchasePlanId is { } planId && receipt.Status is (GoodsReceiptStatus.Draft or GoodsReceiptStatus.Rejected))
+        {
+            var recordedProducts = items.Select(item => item.StoreProductId).ToArray();
+            plannedItems = await (from line in context.PurchasePlanLines.AsNoTracking()
+                                  join plan in context.PurchasePlans.AsNoTracking() on line.PurchasePlanId equals plan.Id
+                                  join product in context.StoreProducts.AsNoTracking() on line.StoreProductId equals product.Id
+                                  join packaging in context.ProductPackagings.AsNoTracking() on line.ProductPackagingId equals packaging.Id
+                                  where plan.Id == planId && plan.StoreId == storeId
+                                      && (plan.Status == "ORDERED" || plan.Status == "PARTIALLY_RECEIVED")
+                                      && line.ReceivedBaseQuantity < line.OrderedBaseQuantity
+                                      && !recordedProducts.Contains(line.StoreProductId)
+                                  orderby product.Product.Name, line.Id
+                                  select new PlannedReceiptItem(product.Id, product.ProductId, packaging.Id, product.Product.Name,
+                                      product.StoreSku ?? product.Product.Sku, packaging.PackagingName ?? packaging.Unit.Name,
+                                      product.Product.Packagings.Where(unit => unit.IsBaseUnit).Select(unit => unit.Unit.Code).FirstOrDefault() ?? "",
+                                      line.OrderedBaseQuantity - line.ReceivedBaseQuantity,
+                                      (line.OrderedBaseQuantity - line.ReceivedBaseQuantity) / line.ConversionToBase,
+                                      line.EstimatedUnitCost)).ToListAsync(cancellationToken);
+        }
+
+        var approvalHistory = await ApprovalEvent.ReadAsync(context, receipt.StoreId, receipt.Id, "GOODS_RECEIPT",
+            cancellationToken, "GOODS_RECEIPT_SUBMITTED", "GOODS_RECEIPT_REJECTED",
+            "GOODS_RECEIPT_CONFIRMED");
+        await snapshot.CommitAsync(cancellationToken);
         return new GoodsReceiptResponse(
             receipt.Id, receipt.ReceiptNumber, receipt.SupplierId, receipt.Supplier.Name, receipt.SupplierInvoiceNumber,
             receipt.SupplierInvoiceDate, receipt.ReceivedAt, receipt.ReceivedBy, EnumText.Format(receipt.SourceType),
             EnumText.Format(receipt.Status), receipt.SubtotalAmount, receipt.TotalAmount, receipt.Note, receipt.ConfirmedAt,
             receipt.ConfirmedBy, receipt.CancelledAt, receipt.CancelledBy, receipt.CancelReason, movementId, items,
-            receipt.SupplierDeliveryReference, receipt.PurchasePlanId, corrections, receipt.RejectionReason);
+            receipt.SupplierDeliveryReference, receipt.PurchasePlanId, corrections, receipt.RejectionReason, approvalHistory, receipt.CreatedBy, plannedItems);
     }
 
     public async Task<PagedResult<GoodsReceiptListItem>> ListAsync(GoodsReceiptListRequest request, CancellationToken cancellationToken)
@@ -263,20 +289,11 @@ public sealed class GoodsReceiptService(
         return await GetAsync(id, cancellationToken);
     }
 
-    public Task<GoodsReceiptResponse> SubmitAsync(Guid id, CancellationToken cancellationToken) =>
-        MutateAndGetAsync(id, async receipt =>
-        {
-            var previousStatus = EnumText.Format(receipt.Status);
-            receipt.SubmitForApproval();
-            if (receipt.PurchasePlanId is { } planId)
-            {
-                var plan = await PurchasePlanService.ForReceivingAsync(context, receipt.StoreId, receipt.SupplierId, planId, cancellationToken);
-                plan.ValidateReceipt(receipt.Items.GroupBy(item => item.StoreProductId)
-                    .ToDictionary(group => group.Key, group => group.Sum(item => item.BaseQuantity)));
-            }
-            audit?.Record("GOODS_RECEIPT_SUBMITTED", "GOODS_RECEIPT", id, receipt.StoreId,
-                new { status = previousStatus }, new { status = "PENDING_APPROVAL" });
-        }, cancellationToken, lockStore: true);
+    public async Task<GoodsReceiptResponse> SubmitAsync(Guid id, CancellationToken cancellationToken)
+    {
+        await confirmer.ConfirmAsync(id, cancellationToken, submit: true);
+        return await GetAsync(id, cancellationToken);
+    }
 
     public Task<GoodsReceiptResponse> RejectAsync(Guid id, RejectGoodsReceiptRequest request, CancellationToken cancellationToken)
     {
@@ -285,7 +302,10 @@ public sealed class GoodsReceiptService(
 
         return MutateAndGetAsync(id, receipt =>
         {
-            receipt.Reject(request.Reason.Trim());
+            var reason = request.Reason.Trim();
+            if (receipt.Status == GoodsReceiptStatus.Rejected && receipt.RejectionReason == reason)
+                return Task.CompletedTask;
+            receipt.Reject(reason);
             audit?.Record("GOODS_RECEIPT_REJECTED", "GOODS_RECEIPT", id, receipt.StoreId,
                 new { status = "PENDING_APPROVAL" }, new { status = "REJECTED" }, receipt.RejectionReason);
             return Task.CompletedTask;

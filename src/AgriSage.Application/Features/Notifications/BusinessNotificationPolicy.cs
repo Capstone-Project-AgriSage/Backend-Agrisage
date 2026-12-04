@@ -18,7 +18,8 @@ public static class BusinessNotificationPolicy
         or "REFUND_FAILED" or "REFUND_CANCELLED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED"
         or "ORDER_ITEM_REMAINING_CANCELLED"
         or "RETURN_PICKUP_ASSIGNED" or "RETURN_PICKUP_SCHEDULED" or "RETURN_PICKUP_CANCELLED"
-        or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "EXCHANGE_PAYMENT_REQUIRED";
+        or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "EXCHANGE_PAYMENT_REQUIRED"
+        or "PURCHASE_PLAN_SUBMITTED" or "PURCHASE_PLAN_APPROVED" or "PURCHASE_PLAN_REJECTED" or "PURCHASE_PLAN_CLOSED_SHORT" or "GOODS_RECEIPT_SUBMITTED" or "GOODS_RECEIPT_CONFIRMED" or "GOODS_RECEIPT_REJECTED";
 
     // With `facts`, debt, payment and credit-limit notifications name the amount, due date, order and Farmer (the type and
     // title stay the same, so the apps need no change); without them, or for other actions, the generic text below.
@@ -128,6 +129,13 @@ public static class BusinessNotificationPolicy
         "REFUND_COMPLETED" => ("REFUND_RESULT", "Hoàn tiền thành công", "Khoản hoàn tiền đã được xác nhận hoàn tất. Vui lòng kiểm tra chi tiết đơn hàng."),
         "REFUND_FAILED" => ("REFUND_RESULT", "Hoàn tiền không thành công", "Khoản hoàn tiền chưa thực hiện thành công. Vui lòng xem chi tiết hoặc liên hệ cửa hàng."),
         "REFUND_CANCELLED" => ("REFUND_RESULT", "Yêu cầu hoàn tiền đã được hủy", "Yêu cầu hoàn tiền đã được hủy. Vui lòng kiểm tra chi tiết đơn hàng."),
+        "PURCHASE_PLAN_SUBMITTED" => ("PURCHASE_REVIEW", "Kế hoạch nhập chờ duyệt", "Mở chứng từ để xem chi tiết."),
+        "PURCHASE_PLAN_APPROVED" => ("PURCHASE_REVIEW", "Kế hoạch nhập đã được duyệt", "Mở chứng từ để xem chi tiết."),
+        "PURCHASE_PLAN_REJECTED" => ("PURCHASE_REVIEW", "Kế hoạch nhập bị từ chối", "Mở chứng từ để xem chi tiết."),
+        "PURCHASE_PLAN_CLOSED_SHORT" => ("PURCHASE_REVIEW", "Đã kết thúc kế hoạch nhập thiếu hàng", "Mở chứng từ để xem chi tiết."),
+        "GOODS_RECEIPT_SUBMITTED" => ("PURCHASE_REVIEW", "Phiếu nhập chờ duyệt", "Mở chứng từ để xem chi tiết."),
+        "GOODS_RECEIPT_CONFIRMED" => ("PURCHASE_REVIEW", "Phiếu nhập đã được ghi kho", "Mở chứng từ để xem chi tiết."),
+        "GOODS_RECEIPT_REJECTED" => ("PURCHASE_REVIEW", "Phiếu nhập bị từ chối", "Mở chứng từ để xem chi tiết."),
         _ => throw new InvalidOperationException("Unsupported business notification.")
     };
 

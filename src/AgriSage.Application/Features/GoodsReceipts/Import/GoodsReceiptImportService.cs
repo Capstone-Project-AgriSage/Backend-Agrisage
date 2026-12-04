@@ -4,6 +4,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Inventory;
+using AgriSage.Application.Features.Permissions;
 using AgriSage.Domain.Features.GoodsReceipts.Enums;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Products.Enums;
@@ -19,12 +20,16 @@ public sealed class GoodsReceiptImportService(
     IRowLockService locks,
     IDateTimeProvider clock,
     IReceiptSpreadsheet spreadsheet,
-    GoodsReceiptService receipts) : IGoodsReceiptImportService
+    GoodsReceiptService receipts,
+    ICurrentUserService? currentUser = null, IPermissionEvaluator? permissions = null) : IGoodsReceiptImportService
 {
     private const int MaxTemplateProducts = 5000;
 
-    public async Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken)
+    public async Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null)
     {
+        if (purchasePlanId.HasValue && permissions is not null && !await permissions.HasAsync("REPLENISHMENT.READ", cancellationToken))
+            throw new ForbiddenException("You do not have permission to read purchase plans.");
+        await using var snapshot = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var rows = await context.StoreProducts.AsNoTracking()
             .Where(sp => sp.StoreId == storeId && sp.IsActive && sp.Product.Status != ProductStatus.Discontinued)
@@ -49,25 +54,70 @@ public sealed class GoodsReceiptImportService(
             r.Sku, r.ProductName, r.Packaging, r.Barcode, r.ConversionToBase, r.BaseUnit ?? "",
             r.RequiresLotTracking, r.RequiresExpiryDate)).ToList();
 
+        ReceiptTemplateHeader? header = null;
+        if (purchasePlanId is { } id)
+        {
+            var ownerSupplier = await context.PurchasePlans.AsNoTracking().Where(plan => plan.Id == id && plan.StoreId == storeId)
+                .Select(plan => (Guid?)plan.SupplierId).SingleOrDefaultAsync(cancellationToken)
+                ?? throw new NotFoundException("Purchase plan", id);
+            var plan = await PurchasePlanService.ForReceivingAsync(context, storeId, supplierId ?? ownerSupplier, id, cancellationToken);
+            var planLines = await (from line in context.PurchasePlanLines.AsNoTracking()
+                                   join product in context.StoreProducts.IgnoreQueryFilters() on line.StoreProductId equals product.Id
+                                   join packaging in context.ProductPackagings.IgnoreQueryFilters() on line.ProductPackagingId equals packaging.Id
+                                   where line.PurchasePlanId == id && line.ReceivedBaseQuantity < line.OrderedBaseQuantity
+                                   orderby product.Product.Name, line.Id
+                                   select new ReceiptTemplatePlanLine(product.StoreSku ?? product.Product.Sku,
+                                       packaging.PackagingName ?? packaging.Unit.Name, line.PurchaseQuantity,
+                                       (decimal)line.ReceivedBaseQuantity / line.ConversionToBase,
+                                       (decimal)(line.OrderedBaseQuantity - line.ReceivedBaseQuantity) / line.ConversionToBase))
+                .ToListAsync(cancellationToken);
+            header = new(await SupplierNameAsync(plan.SupplierId), plan.PlanNumber, planLines);
+        }
+        else if (supplierId is { } supplier)
+        {
+            header = new(await SupplierNameAsync(supplier));
+        }
+
+        async Task<string> SupplierNameAsync(Guid id)
+        {
+            await receipts.EnsureSupplierUsableAsync(storeId, id, cancellationToken);
+            return await context.Suppliers.AsNoTracking().Where(supplier => supplier.Id == id)
+                .Select(supplier => supplier.Name).SingleAsync(cancellationToken);
+        }
+
+        await snapshot.CommitAsync(cancellationToken);
         return new DownloadFile(
-            spreadsheet.CreateTemplate(products), ReceiptImportRules.TemplateFileName, ReceiptImportRules.ContentType);
+            spreadsheet.CreateTemplate(products, header),
+            header?.PlanNumber is { } number ? $"AgriSage-{number}.xlsx" : ReceiptImportRules.TemplateFileName,
+            ReceiptImportRules.ContentType);
     }
 
     public async Task<ReceiptImportPreviewResponse> PreviewAsync(
         ReceiptImportRequest request, ReceiptImportFile? file, CancellationToken cancellationToken)
     {
         var sheetRows = await ReadAsync(file, cancellationToken);
+        await using var snapshot = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
-        if (request.PurchasePlanId is { } planId)
-            await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, planId, cancellationToken);
+        var plan = request.PurchasePlanId is { } planId
+            ? await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, planId, cancellationToken)
+            : null;
         var rows = await AnalyseAsync(request, sheetRows, storeId, cancellationToken);
-        var valid = rows.Where(r => r.Item is not null).ToList();
+        var valid = rows.Where(row => row.Item is not null).ToList();
+        var reasons = ReceiptApprovalRules.Classify(plan, valid.Select(row => new ReceiptApprovalLine(
+            row.Item!.StoreProductId, row.Item.ReceivedQuantity * row.Conversion, row.Item.PurchaseUnitCost, row.Conversion)).ToList(),
+            currentUser?.Role == "STORE_OWNER");
+        var direct = currentUser?.Role is ("STORE_OWNER" or "SALES_STAFF") &&
+            (permissions is null || await permissions.HasAsync("GOODS_RECEIPTS.CONFIRM", cancellationToken));
+        var reasonsByRow = valid.Select((row, index) => (row.Row.RowNumber,
+            Reasons: reasons[index].Count == 0 && !direct ? (IReadOnlyList<string>)["DIRECT_CONFIRM_NOT_PERMITTED"] : reasons[index]))
+            .ToDictionary(entry => entry.RowNumber, entry => entry.Reasons);
         var duplicateInvoice = await ReceiptImportChecks.FindInvoiceAsync(
             context, storeId, request.SupplierId, request.SupplierInvoiceNumber, request.SupplierDeliveryReference, null, cancellationToken);
 
+        await snapshot.CommitAsync(cancellationToken);
         return new ReceiptImportPreviewResponse(
             ReceiptImportValues.FileName(file!.FileName), rows.Count, valid.Count,
-            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row).ToList(), duplicateInvoice);
+            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row with { ApprovalReasons = reasonsByRow.GetValueOrDefault(r.Row.RowNumber) ?? [] }).ToList(), duplicateInvoice);
     }
 
     public async Task<GoodsReceiptResponse> ImportAsync(
@@ -151,7 +201,7 @@ public sealed class GoodsReceiptImportService(
         return new Guid(hash.AsSpan(0, 16), bigEndian: true);
     }
 
-    private sealed record AnalysedRow(ReceiptImportRow Row, GoodsReceiptItemRequest? Item);
+    private sealed record AnalysedRow(ReceiptImportRow Row, GoodsReceiptItemRequest? Item, long Conversion = 0);
 
     private async Task<List<AnalysedRow>> AnalyseAsync(
         ReceiptImportRequest request, IReadOnlyList<ReceiptSheetRow> sheetRows, Guid storeId,
@@ -170,6 +220,7 @@ public sealed class GoodsReceiptImportService(
             .ToLookup(r => ReceiptImportChecks.DuplicateKey(r.Item!), r => r.Row.RowNumber);
 
         var subtotal = 0m;
+        var quantities = new Dictionary<Guid, decimal>();
         for (var index = 0; index < rows.Count; index++)
         {
             var row = rows[index];
@@ -179,11 +230,16 @@ public sealed class GoodsReceiptImportService(
             }
 
             ReceiptImportError? error = null;
+            var receivedBase = quantities.GetValueOrDefault(row.Item.StoreProductId) + (decimal)row.Item.ReceivedQuantity * row.Conversion;
             var otherRow = matchingRows[ReceiptImportChecks.DuplicateKey(row.Item)]
                 .FirstOrDefault(number => number != row.Row.RowNumber);
             if (otherRow != 0)
             {
                 error = new(ReceiptSheetColumns.Row, $"Duplicate of Excel row {otherRow}.");
+            }
+            else if (receivedBase > long.MaxValue)
+            {
+                error = new(ReceiptSheetColumns.Quantity, "The combined receipt quantity exceeds the supported limit.");
             }
             else if (subtotal + row.Row.LineTotalAmount!.Value > ReceiptImportChecks.MaxAmount)
             {
@@ -192,6 +248,7 @@ public sealed class GoodsReceiptImportService(
             else
             {
                 subtotal += row.Row.LineTotalAmount.Value;
+                quantities[row.Item.StoreProductId] = receivedBase;
             }
 
             if (error is not null)
@@ -340,7 +397,7 @@ public sealed class GoodsReceiptImportService(
                 storeProduct!.Id, packaging!.Id, quantity!.Value, unitCost!.Value, lotNumber, manufactureDate, expiryDate)
             : null;
 
-        return new AnalysedRow(result, item);
+        return new AnalysedRow(result, item, packaging?.ConversionToBase ?? 0);
     }
 
     private static DateOnly? Date(string? text, string column, Action<string, string> error, out bool valid)

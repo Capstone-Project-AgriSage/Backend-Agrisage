@@ -25,6 +25,17 @@ public sealed class PurchasePlansController(PurchasePlanService service) : Contr
     [HttpPut("{id:guid}")]
     public Task<PurchasePlanView> Update(Guid id, PurchasePlanInput request, CancellationToken token) => service.UpdateAsync(id, request, token);
 
+    [HttpPost("{id:guid}/submit")]
+    public Task<PurchasePlanView> Submit(Guid id, CancellationToken token) => service.SubmitAsync(id, token);
+
+    [HttpPost("{id:guid}/reject"), Authorize(Roles = ApiRoles.StoreOwner)]
+    public Task<PurchasePlanView> Reject(Guid id, PurchasePlanDecision request, CancellationToken token) =>
+        service.RejectAsync(id, request.Reason, token);
+
+    [HttpPost("{id:guid}/close-short"), Authorize(Roles = ApiRoles.StoreOwner)]
+    public Task<PurchasePlanView> CloseShort(Guid id, PurchasePlanDecision request, CancellationToken token) =>
+        service.CloseShortAsync(id, request.Reason, token);
+
     [HttpPost("{id:guid}/commit"), Authorize(Roles = ApiRoles.StoreOwner)]
     public Task<PurchasePlanView> Commit(Guid id, CancellationToken token) => service.CommitAsync(id, token);
 
