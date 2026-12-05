@@ -123,6 +123,7 @@ public static class DependencyInjection
         services.AddScoped<FulfillmentPostingService>();
         services.AddScoped<IOrderPickupService, OrderPickupService>();
         services.AddScoped<OrderCanceller>();
+        services.AddScoped<UnpaidOrderExpiryService>();
         services.AddScoped<IOrderCancellationService, OrderCancellationService>();
         services.AddScoped<IMeOrderService, MeOrderService>();
         services.AddScoped<PayOsPaymentService>();

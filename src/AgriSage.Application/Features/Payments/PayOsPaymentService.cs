@@ -297,7 +297,7 @@ public sealed class PayOsPaymentService(
             // An overpayment is not accepted as paid either: staff follow it up.
             if (paidAmount != payment.Amount)
             {
-                return PayOsWebhookOutcome.AmountMismatch;
+                return CloseMismatchIfExpired(payment, status, paidAmount, now);
             }
 
             payment.MarkPaid(PaymentConfirmationSource.PayOsWebhook, now, null, reference, metadata);
@@ -314,10 +314,10 @@ public sealed class PayOsPaymentService(
             return PayOsWebhookOutcome.NotPaid;
         }
 
-        // Part of the amount arrived: not paid, left PENDING, and the store is told (P1).
+        // Part of the amount arrived: not paid, left PENDING while the link is open, and the store is told (P1).
         if (status == PaymentLinkStatus.Underpaid && paidAmount > 0)
         {
-            return PayOsWebhookOutcome.AmountMismatch;
+            return CloseMismatchIfExpired(payment, status, paidAmount, now);
         }
 
         switch (status)
@@ -334,6 +334,50 @@ public sealed class PayOsPaymentService(
         }
 
         return PayOsWebhookOutcome.NotPaid;
+    }
+
+    // P2 (FLOW_2 §6.3 step 5, 2026-12-05): money of another amount is never taken as paid. While the link is open the
+    // payment stays PENDING (the Farmer may still be paying); once the link has expired it is closed as FAILED (reason
+    // AMOUNT_MISMATCH), so the reconciler stops asking payOS and the Farmer can start a new payment. The money itself is
+    // handled by hand by the store (PAYMENT_NEEDS_REVIEW, written by the caller). The outcome stays AmountMismatch.
+    private PayOsWebhookOutcome CloseMismatchIfExpired(Payment payment, PaymentLinkStatus status, long paidAmount, DateTimeOffset now)
+    {
+        if (LinkExpiresAt(payment) is { } expiresAt && now >= expiresAt)
+        {
+            payment.MarkFailed(now);
+            audit.Record("PAYMENT_FAILED", "PAYMENT", payment.Id, payment.StoreId, null,
+                new
+                {
+                    payment.PaymentNumber, linkStatus = EnumText.Format(status), reason = "AMOUNT_MISMATCH",
+                    expectedAmount = payment.Amount, paidAmount,
+                });
+        }
+
+        return PayOsWebhookOutcome.AmountMismatch;
+    }
+
+    // The link's expiry, kept in provider_metadata when the link was made ({ qrCode, expiresAt }); null when unknown.
+    private static DateTimeOffset? LinkExpiresAt(Payment payment)
+    {
+        if (string.IsNullOrEmpty(payment.ProviderMetadata))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payment.ProviderMetadata);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("expiresAt", out var value)
+                && value.ValueKind == JsonValueKind.String
+                && value.TryGetDateTimeOffset(out var expiresAt)
+                    ? expiresAt
+                    : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     // Status query result → payment, in its own short transaction.

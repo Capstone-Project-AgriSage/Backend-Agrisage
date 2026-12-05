@@ -72,7 +72,7 @@ public class DeliveryDatabaseTests
             new OrderConfirmer(Context, Locks, new StubOrderSettlementGuard(), Data.User, _clock, Audit), OrderQueries, _clock,
             _errors, Audit);
 
-        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit);
+        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit, new OrderPrepaymentLedger(Context));
 
         public DeliveryAttemptService Attempts => new(Context, Access, Queries, new DeliveryProofUrls(new FakeStorage()),
             new FulfillmentPostingService(Context, Locks, new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
@@ -119,7 +119,9 @@ public class DeliveryDatabaseTests
                 DeliveryAddress: Address),
             Token);
 
-        return await s.Env.Confirmation.ConfirmAsync(order.Id, Token);
+        var confirmed = await s.Env.Confirmation.ConfirmAsync(order.Id, Token);
+        await TestOrderPayments.PayInFullAsync(s.Env.Data.Context, order.Id, Token);
+        return confirmed;
     }
 
     private static async Task<DeliveryResponse> DispatchedAsync(Setup s, Guid orderId, Guid orderItemId, long planned)
@@ -496,6 +498,64 @@ public class DeliveryDatabaseTests
             (await s.Env.Incidents.ResolveAsync(delivery.Id, limit.Id, new("CANCEL_REMAINDER", "Khách không nhận nữa"), Token)).ResolutionType);
     }
 
+    // D1: a FULL_PAYMENT order leaves only when the money paid and not yet used covers everything still to hand over.
+    [RealDbFact]
+    public async Task An_unpaid_full_payment_order_is_not_dispatched_until_it_is_paid_in_full()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var s = await PrepareAsync(session);
+        var order = await s.Env.Orders.CreateAsync(
+            new CreateCounterOrderRequest("WALK_IN", "FULL_PAYMENT", "DELIVERY",
+                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 4)], DeliveryAddress: Address), Token);
+        order = await s.Env.Confirmation.ConfirmAsync(order.Id, Token);
+        var delivery = await s.Env.Deliveries.CreateAsync(new CreateDeliveryRequest(order.Id, [new(order.Items.Single().Id, 4)]), Token);
+        await s.Env.Deliveries.AssignAsync(delivery.Id, new(s.Driver.UserId), Token);
+
+        var unpaid = await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Deliveries.DispatchAsync(delivery.Id, Token));
+        Assert.Contains($"Đơn {order.OrderNumber} chưa thanh toán đủ", unpaid.Message);
+        Assert.Contains("còn thiếu", unpaid.Message);
+
+        var part = decimal.Truncate(order.TotalAmount / 2);
+        await TestOrderPayments.PayAsync(s.Env.Data.Context, order.Id, part, Token);
+        var half = await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Deliveries.DispatchAsync(delivery.Id, Token));
+        var missing = (order.TotalAmount - part).ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("vi-VN")) + " đ";
+        Assert.Contains($"còn thiếu {missing}", half.Message);
+        Assert.Equal("ASSIGNED", (await s.Env.Deliveries.GetAsync(delivery.Id, Token)).Status);
+
+        await TestOrderPayments.PayInFullAsync(s.Env.Data.Context, order.Id, Token);
+        Assert.Equal("OUT_FOR_DELIVERY", (await s.Env.Deliveries.DispatchAsync(delivery.Id, Token)).Status);
+    }
+
+    // D6: a cancelled note that leaves the order holding goods (and the Farmer's money) tells the store team, once nobody
+    // else carries the rest; while another open note carries it, nothing is added.
+    [RealDbFact]
+    public async Task Cancelling_the_last_open_note_of_an_order_asks_the_store_to_follow_it_up()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var s = await PrepareAsync(session);
+        var order = await ConfirmedOrderAsync(s, 4);
+        var item = order.Items.Single().Id;
+        var first = await s.Env.Deliveries.CreateAsync(new CreateDeliveryRequest(order.Id, [new(item, 2)]), Token);
+        var second = await s.Env.Deliveries.CreateAsync(new CreateDeliveryRequest(order.Id, [new(item, 2)]), Token);
+
+        await s.Env.Deliveries.CancelAsync(first.Id, new("Khách đổi lịch"), Token);
+        Assert.False(await FollowUpsAsync(s).AnyAsync(Token));
+
+        await s.Env.Deliveries.CancelAsync(second.Id, new("Khách đi vắng dài ngày"), Token);
+        var followUp = await FollowUpsAsync(s).SingleAsync(Token);
+        Assert.Equal(second.Id, followUp.EntityId);
+        using (var values = System.Text.Json.JsonDocument.Parse(followUp.NewValues!))
+        {
+            Assert.Equal(order.OrderNumber, values.RootElement.GetProperty("orderNumber").GetString());
+            Assert.Equal(order.TotalAmount, values.RootElement.GetProperty("paidAvailable").GetDecimal());
+        }
+        Assert.True(await s.Env.Data.Context.NotificationOutbox.AsNoTracking().AnyAsync(o => o.AuditLogId == followUp.Id, Token));
+    }
+
+    private static IQueryable<AgriSage.Domain.Features.Audit.Entities.AuditLog> FollowUpsAsync(Setup s) =>
+        s.Env.Data.Context.AuditLogs.AsNoTracking().Where(a => a.Action == "DELIVERY_FOLLOW_UP_REQUIRED"
+            && s.Env.Data.Context.Deliveries.Any(d => d.Id == a.EntityId && d.StoreId == a.StoreId));
+
     [RealDbFact]
     public async Task A_farmer_follows_only_their_own_orders_deliveries_in_packaging_units()
     {
@@ -508,6 +568,7 @@ public class DeliveryDatabaseTests
                 [new OrderItemRequest(s.Product.StoreProductId, s.Product.BoxId, 2)], farmer.ProfileId, DeliveryAddress: Address), Token);
         await s.Env.Data.NewLotAsync(s.Product.StoreProductId, $"B-{OnlineOrderTestData.Tag()}", 60, Today.AddDays(60));
         order = await s.Env.Confirmation.ConfirmAsync(order.Id, Token);
+        await TestOrderPayments.PayInFullAsync(s.Env.Data.Context, order.Id, Token);
         var delivery = await DispatchedAsync(s, order.Id, order.Items.Single().Id, 2);
         s.Env.Data.ActAs(s.Driver.UserId, "DELIVERY_STAFF");
         var attempt = await s.Env.Attempts.StartAsync(delivery.Id, new(), Token);

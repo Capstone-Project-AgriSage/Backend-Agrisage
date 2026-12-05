@@ -210,6 +210,15 @@ the cart (it is only reserved at confirmation, F1.4).
 - A Farmer only sees and cancels their own orders (someone else's id → 404, not 403, to avoid leaking ids).
 - Cancel only while `PENDING_CONFIRMATION`, otherwise 422; it runs L1's `OrderCanceller` (a PENDING payOS link is
   cancelled, a PAID payment gets a PENDING refund request).
+- **Unpaid online orders expire (P3, 2026-12-05).** A `FARMER_WEB` / `FARMER_MOBILE` order with `FULL_PAYMENT` that stays
+  `PENDING_CONFIRMATION` for 24 hours after it was placed and after its last payment attempt, with no PAID,
+  PARTIALLY_REFUNDED or REFUNDED payment, is cancelled by the background task `ExpireUnpaidOrders` (hourly;
+  `BackgroundJobs:ExpireUnpaidOrders`, default on) through `OrderCanceller`. A payment still PENDING is closed by the
+  canceller, which asks payOS first: a link payOS reports PAID stops the cancellation until the payment is synced. The order
+  keeps `cancelledBy` = the Farmer who placed it (there is no system user) and the reason
+  `Tự động hủy: đơn chưa được thanh toán sau 24 giờ.`; the audit row `ORDER_CANCELLED` has no actor and
+  `{ automatic: true, unpaidHours: 24, orderNumber }`, and tells the Farmer ("Đơn hàng đã tự hủy") and the store team.
+  CREDIT orders, counter orders and exchange replacements are never expired.
 - `GET /api/me/orders/{id}/payments` (with refunds) is L1's route (FLOW_1 §5).
 
 ---
@@ -297,6 +306,12 @@ expiresAt, status }`. `qrCode` is the VietQR payload string (the client renders 
 4. Already PAID (duplicate delivery) → `200`, nothing changes.
 5. `data.amount` ≠ payment amount → `200`, payment stays PENDING, error log for staff follow-up. An
    overpayment is not accepted as paid. A status query answering `UNDERPAID` with money received is treated the same.
+   **Once the link has expired (P2, 2026-12-05)** — `expiresAt` kept in `provider_metadata` when the link was made — the
+   payment is closed as FAILED instead (audit `PAYMENT_FAILED` with `{ reason: AMOUNT_MISMATCH, expectedAmount,
+   paidAmount, linkStatus }`, which tells the Farmer and sales staff): the reconciler stops asking payOS and the Farmer can
+   start a new payment. The money is never applied; the store handles it by hand from the step 9 alert. A webhook that
+   arrives before expiry leaves the payment PENDING; the status query (sync, or the reconciler when
+   `BackgroundJobs:ReconcilePayments` is on — needed with real payOS) closes it after expiry.
 6. Paid (`success` and `data.code == "00"`) → `MarkPaid(PAYOS_WEBHOOK, providerTransactionId = data.reference)`,
    raw `data` stored in `provider_metadata`, then L1's `PaymentAllocator` (ORDER allocation to `payments.order_id`
    + `ICreditReservationAdjuster`, or `IDebtRepaymentPosting` with no explicit allocations = oldest due first).
@@ -389,6 +404,19 @@ planned base quantity not yet delivered.
 
 Status flow: `DRAFT → ASSIGNED → OUT_FOR_DELIVERY`, then derived after attempts (§35.5). Cancel only when
 no attempt is IN_PROGRESS; it releases the undelivered remainder.
+
+- **Paid before it leaves (D1, 2026-12-05).** `POST /{id}/dispatch` of a `FULL_PAYMENT` order is refused (422) while the
+  money paid and not yet used on the order (`IOrderPrepaymentLedger.GetAvailableAsync`: payOS, cash or transfer recorded
+  at the counter, exchange credit) is less than the value of everything still to hand over (per line
+  `round2(remaining base quantity × unit price ÷ conversion)`, as the fulfillment posting values it). The message is in
+  Vietnamese and names the amount missing, e.g. `Đơn DH-… chưa thanh toán đủ: còn thiếu 55.000 đ …`. Without this the
+  driver would be stuck at the customer: a full-payment handover with unpaid value is refused. CREDIT orders are not
+  checked (the unpaid part becomes debt).
+- **Follow-up after a cancel (D6, 2026-12-05).** When a cancelled note leaves its order (CONFIRMED … PARTIALLY_FULFILLED)
+  with goods still to hand over and no other open note (not DELIVERED / CANCELLED), the audit action
+  `DELIVERY_FOLLOW_UP_REQUIRED` `{ deliveryNumber, orderNumber, orderId, paidAvailable }` notifies the store owners and
+  sales staff (notification type `DELIVERY_FOLLOW_UP`, never the Farmer): create a new note, or cancel the rest of the
+  order and refund what was paid.
 
 `DeliveryListRequest` (query): `status`, `orderId`, `assignedToUserId`, `fromDate`, `toDate`
 (on `scheduledAt` or `createdAt`), `search` (delivery or order number, recipient), `page`, `pageSize`.
@@ -713,8 +741,8 @@ Rules:
 | F2.1 | one default address, Farmer isolation (404 on others' ids), 10-address limit; staff-created Farmer: user + profile in one transaction, duplicate phone 409, the account cannot sign in (no known password), no secret in logs or responses |
 | F2.2 | one ACTIVE cart, price recalculated, Farmer isolation |
 | F2.3 | checkout snapshots and converts the cart in one transaction; Farmer cancel only while PENDING_CONFIRMATION; isolation |
-| F2.4 | webhook idempotent (same payload twice = one PAID, also concurrently), bad signature 400, registration test and unknown code 200, amount mismatch and overpayment stay PENDING, fractional amount 422, expired link synced to FAILED; adapter tested with a fake gateway, real payOS only opt-in |
-| F2.5 | planned quantity limit, lot change keeps history and moves the reservation, delivery-staff scope |
+| F2.4 | webhook idempotent (same payload twice = one PAID, also concurrently), bad signature 400, registration test and unknown code 200, amount mismatch and overpayment stay PENDING while the link is open and become FAILED after it expired (P2), an unpaid online order is cancelled after 24 hours but never one paid or paid at payOS (P3), fractional amount 422, expired link synced to FAILED; adapter tested with a fake gateway, real payOS only opt-in |
+| F2.5 | planned quantity limit, lot change keeps history and moves the reservation, delivery-staff scope; an unpaid or part-paid FULL_PAYMENT order is not dispatched (D1); cancelling the last open note tells the store (D6) |
 | F2.6 | design example 20 → 18 + 2, proof required, one attempt in progress, failed attempt posts nothing, two trips complete the order |
 | F2.7 | Farmer sees only own deliveries without lots/costs; report counts per staff and failure reasons |
 | F2.8 | only the attempt's driver records points (other staff 403, other driver 404), only while IN_PROGRESS (422 after completion); a resent batch adds no row, out-of-window points are ignored; `live` lists only running attempts in scope; the Farmer sees only their own order's running trip and nothing after it ends; DB checks and the unique (attempt, recorded_at) index |
