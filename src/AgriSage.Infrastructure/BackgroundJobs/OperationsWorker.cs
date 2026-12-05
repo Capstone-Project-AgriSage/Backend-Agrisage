@@ -2,6 +2,7 @@ using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Auth.Services;
 using AgriSage.Application.Features.Inventory;
 using AgriSage.Application.Features.Notifications;
+using AgriSage.Application.Features.Orders;
 using AgriSage.Application.Features.Payments;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -63,6 +64,19 @@ public sealed class OperationsWorker(IServiceScopeFactory scopes, IOptions<Backg
                 await services.GetRequiredService<AuthMaintenanceService>().ExpireAsync(o.BatchSize, token); break;
             case BackgroundTask.SeasonalSuggestions:
                 await services.GetRequiredService<SeasonalSuggestionReminder>().RemindAsync(token); break;
+            case BackgroundTask.ExpireUnpaidOrders:
+                var orders = await services.GetRequiredService<UnpaidOrderExpiryService>().DueAsync(o.BatchSize, token);
+                foreach (var id in orders)
+                {
+                    try
+                    {
+                        await using var order = scopes.CreateAsyncScope();
+                        await order.ServiceProvider.GetRequiredService<UnpaidOrderExpiryService>().ExpireAsync(id, token);
+                    }
+                    catch (Exception) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception e) { logger.LogWarning("Unpaid order {OrderId} could not be cancelled ({ErrorType}); it will retry.", id, e.GetType().Name); }
+                }
+                break;
             case BackgroundTask.ReconcilePayments:
                 var payments = await services.GetRequiredService<PaymentReconciliationService>().PendingAsync(o.BatchSize, token);
                 foreach (var id in payments)
@@ -85,7 +99,8 @@ public sealed class OperationsWorker(IServiceScopeFactory scopes, IOptions<Backg
         BackgroundTask.ExpireLots => o.ExpireLots, BackgroundTask.DebtReminders => o.DebtReminders,
         BackgroundTask.InventoryAlerts => o.InventoryAlerts, BackgroundTask.ReconcilePayments => o.ReconcilePayments,
         BackgroundTask.ExpireAuthentication => o.ExpireAuthentication, BackgroundTask.DebtSms => o.DebtSms,
-        BackgroundTask.SeasonalSuggestions => o.SeasonalSuggestions, _ => true
+        BackgroundTask.SeasonalSuggestions => o.SeasonalSuggestions,
+        BackgroundTask.ExpireUnpaidOrders => o.ExpireUnpaidOrders, _ => true
     };
     private static int Interval(BackgroundTask task, BackgroundJobOptions o) => task switch
     {

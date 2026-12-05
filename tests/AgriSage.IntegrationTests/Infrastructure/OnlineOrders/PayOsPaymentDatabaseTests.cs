@@ -68,12 +68,27 @@ public class PayOsPaymentDatabaseTests
             }
         }
 
+        // P3: the expiry job seen from `ahead` in the future (order and payment times are real "now").
+        public UnpaidOrderExpiryService Expiry(TimeSpan ahead)
+        {
+            var later = new LaterClock(ahead);
+            return new UnpaidOrderExpiryService(Data.Context, Locks,
+                new OrderCanceller(Data.Context, Locks, new StubOrderSettlementGuard(),
+                    new OrderPaymentCancellation(Data.Context, Locks, Gateway, later, new AuditTrail(Data.Context, Data.User, later))),
+                later, new AuditTrail(Data.Context, Data.User, later));
+        }
+
         public async Task<PaymentResponseSnapshot> PaymentAsync(Guid id)
         {
             var p = await Data.Context.Payments.AsNoTracking().Include(x => x.Allocations).SingleAsync(x => x.Id == id, Token);
             return new PaymentResponseSnapshot(p.Status, p.ConfirmationSource, p.ProviderTransactionId, p.CheckoutUrl, p.ProviderOrderCode!.Value,
                 p.Allocations.Count(a => !a.IsDeleted && a.AllocationType == PaymentAllocationType.Order), p.ProviderMetadata);
         }
+    }
+
+    private sealed class LaterClock(TimeSpan ahead) : IDateTimeProvider
+    {
+        public DateTimeOffset UtcNow => DateTimeOffset.UtcNow.Add(ahead);
     }
 
     private sealed record PaymentResponseSnapshot(PaymentStatus Status, PaymentConfirmationSource? Source, string? TransactionId,
@@ -235,6 +250,110 @@ public class PayOsPaymentDatabaseTests
         Assert.Equal(PayOsWebhookOutcome.NotPaid,
             (await env.PayOs.HandleWebhookAsync(FakePaymentGateway.Webhook(link.ProviderOrderCode, 50_000m, paid: false), Token)).Outcome);
         Assert.Equal(PaymentStatus.Failed, (await env.PaymentAsync(link.PaymentId)).Status);
+    }
+
+    // P2: once the link has expired, money of another amount closes the payment as FAILED (reason AMOUNT_MISMATCH) instead
+    // of leaving it PENDING for ever; the reconciler stops asking, the store still gets the review once, the Farmer can pay again.
+    [RealDbFact]
+    public async Task A_mismatched_amount_after_the_link_expired_fails_the_payment_and_stops_the_reconciler()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var (env, order, _) = await PrepareAsync(session);
+        env.Gateway.LinkLifetime = TimeSpan.FromMinutes(-1);
+        var link = await env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id, Amount = 50_000m }, Token);
+
+        Assert.Equal(PayOsWebhookOutcome.AmountMismatch,
+            (await env.PayOs.HandleWebhookAsync(FakePaymentGateway.Webhook(link.ProviderOrderCode, 40_000m), Token)).Outcome);
+        Assert.Equal(PaymentStatus.Failed, (await env.PaymentAsync(link.PaymentId)).Status);
+        Assert.Equal(0, (await env.PaymentAsync(link.PaymentId)).OrderAllocations);
+        var failed = await env.Data.Context.AuditLogs.AsNoTracking()
+            .SingleAsync(a => a.EntityId == link.PaymentId && a.Action == "PAYMENT_FAILED", Token);
+        using (var values = System.Text.Json.JsonDocument.Parse(failed.NewValues!))
+        {
+            Assert.Equal("AMOUNT_MISMATCH", values.RootElement.GetProperty("reason").GetString());
+            Assert.Equal(40_000m, values.RootElement.GetProperty("paidAmount").GetDecimal());
+        }
+        var review = Assert.Single(await ReviewsAsync(env, link.PaymentId));
+        using (var values = System.Text.Json.JsonDocument.Parse(review.NewValues!))
+        {
+            Assert.Equal("FAILED", values.RootElement.GetProperty("status").GetString());
+        }
+
+        var reconciler = new PaymentReconciliationService(env.Data.Context, env.PayOs, new RowLockService(env.Data.Context), new DateTimeProvider());
+        Assert.DoesNotContain(link.PaymentId, await reconciler.PendingAsync(100, Token));
+
+        env.Gateway.LinkLifetime = TimeSpan.FromMinutes(30);
+        var again = await env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id }, Token);
+        Assert.Equal(110_000m, again.Amount);
+    }
+
+    [RealDbFact]
+    public async Task An_underpaid_link_found_by_the_status_query_after_expiry_fails_the_payment()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var (env, order, _) = await PrepareAsync(session);
+        var open = await env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id, Amount = 50_000m }, Token);
+        env.Gateway.SetStatus(open.ProviderOrderCode, PaymentLinkStatus.Underpaid, 20_000);
+        // While the link is open the payment waits (the Farmer may still transfer the rest).
+        Assert.Equal("PENDING", (await env.PayOs.SyncAsync(open.PaymentId, Token)).Status);
+
+        await env.PayOs.CancelMineAsync(open.PaymentId, Token);
+        env.Gateway.LinkLifetime = TimeSpan.FromMinutes(-1);
+        var expired = await env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id, Amount = 50_000m }, Token);
+        env.Gateway.SetStatus(expired.ProviderOrderCode, PaymentLinkStatus.Underpaid, 20_000);
+        Assert.Equal("FAILED", (await env.PayOs.SyncAsync(expired.PaymentId, Token)).Status);
+        Assert.Single(await ReviewsAsync(env, expired.PaymentId));
+    }
+
+    // P3: an online FULL_PAYMENT order nobody paid for 24 hours is cancelled by the system; its stale link is closed at payOS
+    // and the Farmer and store are told (ORDER_CANCELLED, automatic).
+    [RealDbFact]
+    public async Task An_online_order_left_unpaid_for_24_hours_is_cancelled_by_the_system()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var (env, order, _) = await PrepareAsync(session);
+        var link = await env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id }, Token);
+        env.Data.User.UserId = null; env.Data.User.Role = null; // the background worker has no user
+
+        Assert.DoesNotContain(order.Id, await env.Expiry(TimeSpan.FromHours(23)).DueAsync(100, Token));
+        Assert.False(await env.Expiry(TimeSpan.FromHours(23)).ExpireAsync(order.Id, Token));
+
+        var expiry = env.Expiry(TimeSpan.FromHours(25));
+        Assert.Contains(order.Id, await expiry.DueAsync(100, Token));
+        Assert.True(await expiry.ExpireAsync(order.Id, Token));
+        Assert.False(await expiry.ExpireAsync(order.Id, Token)); // once
+
+        var cancelled = await env.Data.Context.Orders.AsNoTracking().SingleAsync(o => o.Id == order.Id, Token);
+        Assert.Equal(AgriSage.Domain.Features.Orders.Enums.OrderStatus.Cancelled, cancelled.Status);
+        Assert.Equal(UnpaidOrderExpiryService.Reason, cancelled.CancelReason);
+        Assert.Equal(PaymentStatus.Cancelled, (await env.PaymentAsync(link.PaymentId)).Status);
+        Assert.Contains(link.ProviderOrderCode, env.Gateway.Cancelled);
+        var log = await env.Data.Context.AuditLogs.AsNoTracking()
+            .SingleAsync(a => a.Action == "ORDER_CANCELLED" && a.EntityId == order.Id, Token);
+        Assert.Null(log.ActorUserId);
+        using (var values = System.Text.Json.JsonDocument.Parse(log.NewValues!))
+        {
+            Assert.True(values.RootElement.GetProperty("automatic").GetBoolean());
+        }
+        Assert.True(await env.Data.Context.NotificationOutbox.AsNoTracking().AnyAsync(o => o.AuditLogId == log.Id, Token));
+    }
+
+    [RealDbFact]
+    public async Task A_paid_order_or_a_link_payos_reports_paid_is_never_cancelled_by_the_system()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var (env, order, _) = await PrepareAsync(session);
+        var link = await env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id }, Token);
+        env.Gateway.SetStatus(link.ProviderOrderCode, PaymentLinkStatus.Paid, (long)link.Amount);
+        env.Data.User.UserId = null; env.Data.User.Role = null;
+
+        // The webhook was missed: payOS has the money, the order is not cancelled.
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Expiry(TimeSpan.FromHours(25)).ExpireAsync(order.Id, Token));
+        Assert.Equal(AgriSage.Domain.Features.Orders.Enums.OrderStatus.PendingConfirmation,
+            (await env.Data.Context.Orders.AsNoTracking().SingleAsync(o => o.Id == order.Id, Token)).Status);
+
+        await env.PayOs.HandleWebhookAsync(FakePaymentGateway.Webhook(link.ProviderOrderCode, link.Amount), Token);
+        Assert.DoesNotContain(order.Id, await env.Expiry(TimeSpan.FromHours(25)).DueAsync(100, Token));
     }
 
     [RealDbFact]
