@@ -18,6 +18,9 @@ public sealed class FakePaymentGateway : IPaymentGateway
 
     public List<long> Cancelled { get; } = [];
 
+    // How long a new link stays open; a negative value makes links that have already expired (P2 tests).
+    public TimeSpan LinkLifetime { get; set; } = TimeSpan.FromMinutes(30);
+
     public Task<PaymentLinkResult> CreatePaymentLinkAsync(CreatePaymentLinkRequest request, CancellationToken cancellationToken)
     {
         if (Unavailable)
@@ -30,7 +33,7 @@ public sealed class FakePaymentGateway : IPaymentGateway
 
         return Task.FromResult(new PaymentLinkResult(
             $"link-{request.OrderCode}", $"https://pay.example/{request.OrderCode}", $"qr-{request.OrderCode}",
-            DateTimeOffset.UtcNow.AddMinutes(30)));
+            DateTimeOffset.UtcNow.Add(LinkLifetime)));
     }
 
     public Task<PaymentWebhookVerificationResult> VerifyWebhookAsync(string rawPayload, CancellationToken cancellationToken)

@@ -74,7 +74,7 @@ public class DeliveryLocationDatabaseTests
             new OrderConfirmer(Context, Locks, new StubOrderSettlementGuard(), Data.User, _clock, Audit), OrderQueries, _clock,
             _errors, Audit);
 
-        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit);
+        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit, new OrderPrepaymentLedger(Context));
 
         public DeliveryAttemptService Attempts => new(Context, Access, Queries, new DeliveryProofUrls(new FakeStorage()),
             new FulfillmentPostingService(Context, Locks, new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
@@ -106,6 +106,7 @@ public class DeliveryLocationDatabaseTests
                 [new OrderItemRequest(product.StoreProductId, product.BoxId, 2)], farmer?.ProfileId, DeliveryAddress: address),
             Token);
         order = await env.Confirmation.ConfirmAsync(order.Id, Token);
+        await TestOrderPayments.PayInFullAsync(data.Context, order.Id, Token);
         var delivery = await env.Deliveries.CreateAsync(new CreateDeliveryRequest(order.Id, [new(order.Items.Single().Id, 2)]), Token);
         await env.Deliveries.AssignAsync(delivery.Id, new(driver.UserId), Token);
         delivery = await env.Deliveries.DispatchAsync(delivery.Id, Token);

@@ -77,6 +77,25 @@ public sealed class DeliveryIncident : SoftDeletableEntity
             throw new DomainException("Delivery incident is already resolved.");
         }
 
+        // Which resolutions fit which incident (FLOW_2 §8): damaged goods are never simply retried; goods are written off
+        // or replaced only when they were damaged (or for OTHER); "no action" and "other" say why in a note.
+        if (resolutionType == DeliveryIncidentResolutionType.RetryDelivery && IncidentType == DeliveryIncidentType.Damaged)
+        {
+            throw new DomainException("Damaged goods are replaced or written off, not simply delivered again.");
+        }
+
+        if (resolutionType is DeliveryIncidentResolutionType.WriteOff or DeliveryIncidentResolutionType.ReplaceGoods
+            && IncidentType is not (DeliveryIncidentType.Damaged or DeliveryIncidentType.Other))
+        {
+            throw new DomainException($"{resolutionType} only resolves a DAMAGED or OTHER incident.");
+        }
+
+        if (resolutionType is DeliveryIncidentResolutionType.NoAction or DeliveryIncidentResolutionType.Other
+            && string.IsNullOrWhiteSpace(resolutionNote))
+        {
+            throw new DomainException("Say in the resolution note why nothing else is done.");
+        }
+
         Status = DeliveryIncidentStatus.Resolved;
         ResolutionType = resolutionType;
         ResolvedBy = resolvedBy;

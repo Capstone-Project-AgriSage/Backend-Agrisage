@@ -143,3 +143,14 @@ public sealed class ResolveIncidentRequestValidator : AbstractValidator<ResolveI
         RuleFor(r => r.RelatedStockMovementId).NotEqual(Guid.Empty);
     }
 }
+
+public sealed class WriteOffIncidentRequestValidator : AbstractValidator<WriteOffIncidentRequest>
+{
+    public WriteOffIncidentRequestValidator()
+    {
+        RuleFor(r => r.AllocationId).NotEqual(Guid.Empty);
+        RuleFor(r => r.BaseQuantity).GreaterThan(0).When(r => r.BaseQuantity is not null);
+        RuleFor(r => r.ReplacementLotId).NotEqual(Guid.Empty);
+        RuleFor(r => r.Note).MaximumLength(1000);
+    }
+}

@@ -3,6 +3,7 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Orders;
+using AgriSage.Domain.Common;
 using AgriSage.Domain.Features.Deliveries.Entities;
 using AgriSage.Domain.Features.Deliveries.Enums;
 using AgriSage.Domain.Features.Identity.Enums;
@@ -26,7 +27,8 @@ public sealed class DeliveryService(
     IRowLockService locks,
     IDateTimeProvider clock,
     IDatabaseErrorClassifier databaseErrors,
-    AuditTrail audit) : IDeliveryService
+    AuditTrail audit,
+    AgriSage.Application.Features.Payments.IOrderPrepaymentLedger prepayments) : IDeliveryService
 {
     private static readonly OrderStatus[] DeliverableOrderStatuses =
         [OrderStatus.Confirmed, OrderStatus.Preparing, OrderStatus.ReadyForFulfillment, OrderStatus.PartiallyFulfilled];
@@ -356,12 +358,25 @@ public sealed class DeliveryService(
         return await queries.GetAsync(id, cancellationToken);
     }
 
+    // Refused while an incident of the delivery is open, while an item is short of allocated lots (after a write-off), and
+    // while a FULL_PAYMENT order is not fully paid (D1, FLOW_2 §7).
     public async Task<DeliveryResponse> DispatchAsync(Guid id, CancellationToken cancellationToken)
     {
         var actor = await access.OperatorAsync(cancellationToken);
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         var delivery = await LockAndLoadAsync(actor, id, cancellationToken);
+        // An open incident is a decision the store still owes (FLOW_2 §8): no trip leaves until it is resolved.
+        var open = await context.DeliveryIncidents.AsNoTracking()
+            .CountAsync(i => i.DeliveryId == id && i.Status == DeliveryIncidentStatus.Open, cancellationToken);
+        if (open > 0)
+        {
+            throw new BusinessRuleException(
+                $"Delivery '{delivery.DeliveryNumber}' has {open} open incident(s): resolve them before dispatching it again.");
+        }
+
+        await EnsurePaidBeforeDispatchAsync(delivery, cancellationToken);
+
         var before = delivery.Status;
         delivery.Dispatch(clock.UtcNow);
         audit.Record("DELIVERY_DISPATCHED", "DELIVERY", delivery.Id, delivery.StoreId,
@@ -385,11 +400,63 @@ public sealed class DeliveryService(
         delivery.Cancel(actor.UserId, clock.UtcNow, reason);
         audit.Record("DELIVERY_CANCELLED", "DELIVERY", delivery.Id, delivery.StoreId,
             new { status = EnumText.Format(before) }, new { status = EnumText.Format(delivery.Status) }, reason);
+        await RecordFollowUpIfNeededAsync(delivery, reason, cancellationToken);
         await SaveAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         return await queries.GetAsync(id, cancellationToken);
     }
+
+    // D1 (FLOW_2 §7, 2026-12-05): a FULL_PAYMENT order has no debt, so its goods leave only when the money is in. The
+    // paid money still available on the order (payOS, cash or transfer recorded by the store, exchange credit) must cover
+    // the value of everything not yet handed over, valued like the fulfillment posting does. Otherwise the handover would
+    // fail later with an unpaid full-payment fulfillment.
+    private async Task EnsurePaidBeforeDispatchAsync(Delivery delivery, CancellationToken cancellationToken)
+    {
+        var order = await context.Orders.AsNoTracking().Include(o => o.Items)
+            .FirstAsync(o => o.Id == delivery.OrderId, cancellationToken);
+        if (order.SettlementType != SettlementType.FullPayment)
+        {
+            return;
+        }
+
+        var toHandOver = order.Items.Where(i => !i.IsDeleted && i.RemainingBaseQuantity > 0)
+            .Sum(i => CostRounding.RoundMoney(i.RemainingBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot));
+        var available = await prepayments.GetAvailableAsync(order.Id, cancellationToken);
+        var missing = toHandOver - available;
+        if (missing > 0)
+        {
+            throw new BusinessRuleException(
+                $"Đơn {order.OrderNumber} chưa thanh toán đủ: còn thiếu {Money(missing)} (giá trị hàng chưa giao {Money(toHandOver)}, "
+                + $"đã trả còn dùng được {Money(available)}). Hãy thu đủ tiền (payOS, tiền mặt hoặc chuyển khoản) trước khi xuất giao.");
+        }
+    }
+
+    // D6 (FLOW_2 §7, 2026-12-05): after a delivery note is cancelled the order keeps its stock reservation and the money
+    // already paid. When no other open note carries the rest, nobody would see it: the store owners and sales staff are
+    // told (DELIVERY_FOLLOW_UP_REQUIRED, never the Farmer) to create a new note or cancel the rest of the order.
+    private async Task RecordFollowUpIfNeededAsync(Delivery delivery, string reason, CancellationToken cancellationToken)
+    {
+        var order = await context.Orders.AsNoTracking().Include(o => o.Items)
+            .FirstAsync(o => o.Id == delivery.OrderId, cancellationToken);
+        if (!DeliverableOrderStatuses.Contains(order.Status) || !order.Items.Any(i => !i.IsDeleted && i.RemainingBaseQuantity > 0))
+        {
+            return;
+        }
+
+        var otherOpen = await context.Deliveries.AsNoTracking().AnyAsync(d => d.OrderId == order.Id && d.Id != delivery.Id
+            && d.Status != DeliveryStatus.Delivered && d.Status != DeliveryStatus.Cancelled, cancellationToken);
+        if (otherOpen)
+        {
+            return;
+        }
+
+        var paidAvailable = await prepayments.GetAvailableAsync(order.Id, cancellationToken);
+        audit.Record("DELIVERY_FOLLOW_UP_REQUIRED", "DELIVERY", delivery.Id, delivery.StoreId, null,
+            new { delivery.DeliveryNumber, order.OrderNumber, orderId = order.Id, paidAvailable }, reason);
+    }
+
+    private static string Money(decimal amount) => AgriSage.Application.Features.Notifications.BusinessNotificationPolicy.Money(amount);
 
     private async Task<Delivery> LockAndLoadAsync(DeliveryAccess.Actor actor, Guid id, CancellationToken cancellationToken)
     {

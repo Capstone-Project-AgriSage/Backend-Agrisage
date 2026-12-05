@@ -210,6 +210,15 @@ the cart (it is only reserved at confirmation, F1.4).
 - A Farmer only sees and cancels their own orders (someone else's id → 404, not 403, to avoid leaking ids).
 - Cancel only while `PENDING_CONFIRMATION`, otherwise 422; it runs L1's `OrderCanceller` (a PENDING payOS link is
   cancelled, a PAID payment gets a PENDING refund request).
+- **Unpaid online orders expire (P3, 2026-12-05).** A `FARMER_WEB` / `FARMER_MOBILE` order with `FULL_PAYMENT` that stays
+  `PENDING_CONFIRMATION` for 24 hours after it was placed and after its last payment attempt, with no PAID,
+  PARTIALLY_REFUNDED or REFUNDED payment, is cancelled by the background task `ExpireUnpaidOrders` (hourly;
+  `BackgroundJobs:ExpireUnpaidOrders`, default on) through `OrderCanceller`. A payment still PENDING is closed by the
+  canceller, which asks payOS first: a link payOS reports PAID stops the cancellation until the payment is synced. The order
+  keeps `cancelledBy` = the Farmer who placed it (there is no system user) and the reason
+  `Tự động hủy: đơn chưa được thanh toán sau 24 giờ.`; the audit row `ORDER_CANCELLED` has no actor and
+  `{ automatic: true, unpaidHours: 24, orderNumber }`, and tells the Farmer ("Đơn hàng đã tự hủy") and the store team.
+  CREDIT orders, counter orders and exchange replacements are never expired.
 - `GET /api/me/orders/{id}/payments` (with refunds) is L1's route (FLOW_1 §5).
 
 ---
@@ -296,7 +305,13 @@ expiresAt, status }`. `qrCode` is the VietQR payload string (the client renders 
    Unknown code (including the registration test order) → `200` + information log.
 4. Already PAID (duplicate delivery) → `200`, nothing changes.
 5. `data.amount` ≠ payment amount → `200`, payment stays PENDING, error log for staff follow-up. An
-   overpayment is not accepted as paid.
+   overpayment is not accepted as paid. A status query answering `UNDERPAID` with money received is treated the same.
+   **Once the link has expired (P2, 2026-12-05)** — `expiresAt` kept in `provider_metadata` when the link was made — the
+   payment is closed as FAILED instead (audit `PAYMENT_FAILED` with `{ reason: AMOUNT_MISMATCH, expectedAmount,
+   paidAmount, linkStatus }`, which tells the Farmer and sales staff): the reconciler stops asking payOS and the Farmer can
+   start a new payment. The money is never applied; the store handles it by hand from the step 9 alert. A webhook that
+   arrives before expiry leaves the payment PENDING; the status query (sync, or the reconciler when
+   `BackgroundJobs:ReconcilePayments` is on — needed with real payOS) closes it after expiry.
 6. Paid (`success` and `data.code == "00"`) → `MarkPaid(PAYOS_WEBHOOK, providerTransactionId = data.reference)`,
    raw `data` stored in `provider_metadata`, then L1's `PaymentAllocator` (ORDER allocation to `payments.order_id`
    + `ICreditReservationAdjuster`, or `IDebtRepaymentPosting` with no explicit allocations = oldest due first).
@@ -305,6 +320,12 @@ expiresAt, status }`. `qrCode` is the VietQR payload string (the client renders 
    manual handling; nothing is allocated automatically.
 8. Unexpected exception → `500` so payOS retries; business rejections after a valid signature never answer
    4xx, so payOS does not retry them forever.
+9. **Money to check by hand (2026-12-04).** Steps 5 and 7, and money paid that the allocation refuses (nothing of the
+   settlement is kept), also write the audit action `PAYMENT_NEEDS_REVIEW` on the payment with `{ kind: AMOUNT_MISMATCH |
+   PAID_AFTER_CLOSE | NOT_APPLIED, paymentNumber, expectedAmount, paidAmount, providerOrderCode, reference, status,
+   orderId }`, once per payment and kind (webhook retries and the reconciler add no second one). It notifies the store
+   owners and sales staff (notification type `PAYMENT_NEEDS_REVIEW`), never the Farmer. The same applies when the
+   status query (sync, reconciler) finds the money.
 
 ### 6.4 Simulated payments (test environment only)
 
@@ -384,6 +405,19 @@ planned base quantity not yet delivered.
 Status flow: `DRAFT → ASSIGNED → OUT_FOR_DELIVERY`, then derived after attempts (§35.5). Cancel only when
 no attempt is IN_PROGRESS; it releases the undelivered remainder.
 
+- **Paid before it leaves (D1, 2026-12-05).** `POST /{id}/dispatch` of a `FULL_PAYMENT` order is refused (422) while the
+  money paid and not yet used on the order (`IOrderPrepaymentLedger.GetAvailableAsync`: payOS, cash or transfer recorded
+  at the counter, exchange credit) is less than the value of everything still to hand over (per line
+  `round2(remaining base quantity × unit price ÷ conversion)`, as the fulfillment posting values it). The message is in
+  Vietnamese and names the amount missing, e.g. `Đơn DH-… chưa thanh toán đủ: còn thiếu 55.000 đ …`. Without this the
+  driver would be stuck at the customer: a full-payment handover with unpaid value is refused. CREDIT orders are not
+  checked (the unpaid part becomes debt).
+- **Follow-up after a cancel (D6, 2026-12-05).** When a cancelled note leaves its order (CONFIRMED … PARTIALLY_FULFILLED)
+  with goods still to hand over and no other open note (not DELIVERED / CANCELLED), the audit action
+  `DELIVERY_FOLLOW_UP_REQUIRED` `{ deliveryNumber, orderNumber, orderId, paidAvailable }` notifies the store owners and
+  sales staff (notification type `DELIVERY_FOLLOW_UP`, never the Farmer): create a new note, or cancel the rest of the
+  order and refund what was paid.
+
 `DeliveryListRequest` (query): `status`, `orderId`, `assignedToUserId`, `fromDate`, `toDate`
 (on `scheduledAt` or `createdAt`), `search` (delivery or order number, recipient), `page`, `pageSize`.
 
@@ -431,6 +465,7 @@ recipientName, province, scheduledAt, dispatchedAt, completedAt, itemCount, crea
 | POST | `/api/deliveries/{id}/incidents` | Assigned DELIVERY_STAFF, Operate | `ReportIncidentRequest` | `201 DeliveryIncidentResponse` |
 | GET | `/api/deliveries/{id}/incidents` | Read* | — | `200 DeliveryIncidentResponse[]` |
 | POST | `/api/deliveries/{id}/incidents/{incidentId}/resolve` | Operate | `ResolveIncidentRequest` | `200 DeliveryIncidentResponse` |
+| POST | `/api/deliveries/{id}/incidents/{incidentId}/write-off` | Operate + `STOCK_ADJUSTMENTS.CREATE` | `WriteOffIncidentRequest` | `200 DeliveryIncidentResponse` |
 
 Photos are uploaded first with `POST /api/files/delivery-proofs` (exists); the returned `url` goes in the
 bodies below. The server accepts only URLs of the `delivery-proofs` bucket.
@@ -506,9 +541,55 @@ bodies below. The server accepts only URLs of the `delivery-proofs` bucket.
 affectedBaseQuantity, description, status (OPEN | RESOLVED), resolutionType, resolutionNote,
 evidenceImageUrl, relatedStockMovementId, reportedBy, reportedAt, resolvedBy, resolvedAt`.
 
-- `relatedStockMovementId` must be an ADJUSTMENT movement created through L4's `POST /api/inventory/adjustments`
-  (decision D5); F2.6 never posts that stock itself.
+- `relatedStockMovementId` must be a posted ADJUSTMENT movement of the store (L4's `POST /api/inventory/adjustments`, or
+  the write-off below) that no other incident uses.
 - A customer refusing goods **before** handover is an incident (`CUSTOMER_REFUSED`), not a sales return.
+
+**Strict failure and incident handling (2026-12-04).** Every rule answers 422.
+
+- *Reporting.* `affectedBaseQuantity` ≤ what of that lot allocation is still undelivered (handed-over goods are a return).
+- *An open incident is a decision the store owes.* `POST /{id}/dispatch` is refused while any incident of the delivery is
+  OPEN. Goods reported damaged by an OPEN incident cannot be handed over: on that allocation, delivered ≤ undelivered −
+  affected quantity.
+- *Incidents opened by the system* when an attempt leaves goods undelivered (FAILED or PARTIAL_SUCCESS), reported by the
+  driver, `deliveryAttemptId` set, description in Vietnamese, audit `automatic = true`:
+  - at once for `failureReasonCode` DAMAGED, CUSTOMER_REFUSED or ADDRESS_ISSUE (type = the reason), unless an OPEN incident
+    of that type exists;
+  - at every 3rd unsuccessful attempt of the delivery (`DeliveryAttemptService.MaxUnsuccessfulAttempts`), unless an incident
+    is already OPEN: the store calls the customer, then resolves it RETRY_DELIVERY or cancels.
+  - CUSTOMER_ABSENT, UNREACHABLE, WEATHER, VEHICLE_ISSUE, OTHER are otherwise retried without a decision.
+- *Resolution rules.*
+
+  | Resolution | Allowed when |
+  |---|---|
+  | RETRY_DELIVERY | not for DAMAGED; the delivery still has goods to deliver and is neither DELIVERED nor CANCELLED |
+  | REPLACE_GOODS, WRITE_OFF | DAMAGED or OTHER incident; with `relatedStockMovementId` = a posted ADJUSTMENT_OUT taking at least the affected quantity out of the incident's lot (or use write-off) |
+  | CANCEL_REMAINDER | the delivery was cancelled first (`POST /{id}/cancel`) |
+  | RETURN_TO_STORE | the delivery is not OUT_FOR_DELIVERY |
+  | NO_ACTION, OTHER | `resolutionNote` required; OTHER may link any posted adjustment |
+
+  Any other resolution with a `relatedStockMovementId` is refused.
+- *Dispatch* is also refused while an item has fewer base units allocated than it still has to deliver (after a write-off):
+  change the lots (`PUT /{id}/items/{itemId}/lots`) or cancel.
+
+`WriteOffIncidentRequest` — damaged goods leave stock in one step:
+
+```json
+{ "allocationId": "uuid | null", "baseQuantity": "integer > 0 | null", "replacementLotId": "uuid | null", "note": "string ≤1000 | null" }
+```
+
+- Only an OPEN DAMAGED or OTHER incident; not while the delivery is OUT_FOR_DELIVERY (finish the attempt first, so the goods
+  are back). The lot allocation and quantity come from the incident; the body names them only when the incident did not
+  (a different value → 422).
+- One transaction (locks: order → delivery → lots): an ADJUSTMENT_OUT with reason `DAMAGED` (L4's `StockAdjustmentPosting`
+  step, audit `INVENTORY_ADJUSTED`) is linked to the incident, which is resolved:
+  - `replacementLotId` (same product, sellable, another lot): that lot is reserved and allocated on the delivery for the
+    damaged quantity; the damaged quantity leaves the old allocation and the order's reservation → `REPLACE_GOODS`;
+  - else, when the damaged lot itself has that much free sellable stock: sound goods of the same lot go instead, the
+    delivery and reservation stay as they are → `REPLACE_GOODS`;
+  - else the damaged quantity leaves the delivery and the order's reservation → `WRITE_OFF`, and the delivery is short
+    until its lots are changed or it is cancelled. Refused when the order would keep no reserved goods at all: choose a
+    replacement lot, or cancel the delivery and the rest of the order first.
 
 **Cash refund handed over at delivery (2026-12-02, EXCHANGES.md "exchange at home").** `DeliveryResponse` appends
 `cashRefund: { refundId, refundNumber, amount, status } | null`, set when the delivery's order is the replacement of an
@@ -660,8 +741,8 @@ Rules:
 | F2.1 | one default address, Farmer isolation (404 on others' ids), 10-address limit; staff-created Farmer: user + profile in one transaction, duplicate phone 409, the account cannot sign in (no known password), no secret in logs or responses |
 | F2.2 | one ACTIVE cart, price recalculated, Farmer isolation |
 | F2.3 | checkout snapshots and converts the cart in one transaction; Farmer cancel only while PENDING_CONFIRMATION; isolation |
-| F2.4 | webhook idempotent (same payload twice = one PAID, also concurrently), bad signature 400, registration test and unknown code 200, amount mismatch and overpayment stay PENDING, fractional amount 422, expired link synced to FAILED; adapter tested with a fake gateway, real payOS only opt-in |
-| F2.5 | planned quantity limit, lot change keeps history and moves the reservation, delivery-staff scope |
+| F2.4 | webhook idempotent (same payload twice = one PAID, also concurrently), bad signature 400, registration test and unknown code 200, amount mismatch and overpayment stay PENDING while the link is open and become FAILED after it expired (P2), an unpaid online order is cancelled after 24 hours but never one paid or paid at payOS (P3), fractional amount 422, expired link synced to FAILED; adapter tested with a fake gateway, real payOS only opt-in |
+| F2.5 | planned quantity limit, lot change keeps history and moves the reservation, delivery-staff scope; an unpaid or part-paid FULL_PAYMENT order is not dispatched (D1); cancelling the last open note tells the store (D6) |
 | F2.6 | design example 20 → 18 + 2, proof required, one attempt in progress, failed attempt posts nothing, two trips complete the order |
 | F2.7 | Farmer sees only own deliveries without lots/costs; report counts per staff and failure reasons |
 | F2.8 | only the attempt's driver records points (other staff 403, other driver 404), only while IN_PROGRESS (422 after completion); a resent batch adds no row, out-of-window points are ignored; `live` lists only running attempts in scope; the Farmer sees only their own order's running trip and nothing after it ends; DB checks and the unique (attempt, recorded_at) index |
@@ -674,7 +755,7 @@ Rules:
 |---|---|
 | D1 | Farmer addresses come from F2.1; until F2.1 is merged, checkout and counter orders accept only an inline `deliveryAddress`; `addressId` is added to the same request once F2.1 exists (no route change) |
 | D2 | A delivery is assigned with the staff **user id** (`assignedToUserId`); the server resolves the ACTIVE store member |
-| D5 | F2.6 records every incident resolution; when a resolution must move stock, the movement is made through L4's stock adjustment and linked with `relatedStockMovementId` |
+| D5 | F2.6 records every incident resolution; when a resolution must move stock, the movement is made through L4's stock adjustment and linked with `relatedStockMovementId`. Since 2026-12-04 the write-off route makes that ADJUSTMENT_OUT itself, through L4's `StockAdjustmentPosting` step in the same transaction (§8) |
 | D8 | DELIVERY_STAFF use `/api/deliveries`, scoped to deliveries assigned to them |
 | D9 | Delivery notes `DL-yyyyMMdd-NNNN` |
 | B-D1 | Staff create store-managed Farmer accounts with `POST /api/customers` (phone required, no usable password); Farmers can still self-register; unregistered buyers stay WALK_IN |

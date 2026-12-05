@@ -19,6 +19,7 @@ public static class BusinessNotificationPolicy
         or "ORDER_ITEM_REMAINING_CANCELLED"
         or "RETURN_PICKUP_ASSIGNED" or "RETURN_PICKUP_SCHEDULED" or "RETURN_PICKUP_CANCELLED"
         or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "EXCHANGE_PAYMENT_REQUIRED"
+        or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED" or "DELIVERY_FOLLOW_UP_REQUIRED"
         or "PURCHASE_PLAN_SUBMITTED" or "PURCHASE_PLAN_APPROVED" or "PURCHASE_PLAN_REJECTED" or "PURCHASE_PLAN_CLOSED_SHORT" or "GOODS_RECEIPT_SUBMITTED" or "GOODS_RECEIPT_CONFIRMED" or "GOODS_RECEIPT_REJECTED";
 
     // With `facts`, debt, payment and credit-limit notifications name the amount, due date, order and Farmer (the type and
@@ -79,6 +80,9 @@ public static class BusinessNotificationPolicy
         "COUNTER_SALE_COMPLETED" => ("ORDER_STATUS_CHANGED", "Đơn bán tại quầy đã hoàn tất", "Đơn bán tại quầy đã được thanh toán và bàn giao hàng."),
         "ORDER_ITEM_REMAINING_CANCELLED" => ("ORDER_STATUS_CHANGED", "Đã hủy phần hàng còn lại", "Phần hàng còn lại của đơn hàng đã được hủy. Vui lòng xem chi tiết đơn hàng."),
         "ORDER_CONFIRMED" => ("ORDER_STATUS_CHANGED", "Đơn hàng đã được xác nhận", "Đơn hàng đã được xác nhận. Vui lòng xem chi tiết đơn hàng."),
+        // P3: an online FULL_PAYMENT order left unpaid is cancelled by the system (audit values carry automatic = true).
+        "ORDER_CANCELLED" when Flag(newValues, "automatic") => ("ORDER_STATUS_CHANGED", "Đơn hàng đã tự hủy",
+            $"Đơn hàng{Text(newValues, "orderNumber", " ")} đã tự hủy vì chưa được thanh toán sau 24 giờ. Bạn có thể đặt lại khi cần."),
         "ORDER_CANCELLED" => ("ORDER_STATUS_CHANGED", "Đơn hàng đã được hủy", "Đơn hàng đã được hủy. Vui lòng xem chi tiết đơn hàng."),
         "ORDER_PREPARING_STARTED" => ("ORDER_STATUS_CHANGED", "Đơn hàng đang được chuẩn bị", "Cửa hàng đang chuẩn bị hàng cho bạn."),
         "ORDER_MARKED_READY" => ("ORDER_STATUS_CHANGED", "Đơn hàng đã sẵn sàng", "Đơn hàng của bạn đã sẵn sàng để nhận hoặc giao."),
@@ -129,6 +133,13 @@ public static class BusinessNotificationPolicy
         "REFUND_COMPLETED" => ("REFUND_RESULT", "Hoàn tiền thành công", "Khoản hoàn tiền đã được xác nhận hoàn tất. Vui lòng kiểm tra chi tiết đơn hàng."),
         "REFUND_FAILED" => ("REFUND_RESULT", "Hoàn tiền không thành công", "Khoản hoàn tiền chưa thực hiện thành công. Vui lòng xem chi tiết hoặc liên hệ cửa hàng."),
         "REFUND_CANCELLED" => ("REFUND_RESULT", "Yêu cầu hoàn tiền đã được hủy", "Yêu cầu hoàn tiền đã được hủy. Vui lòng kiểm tra chi tiết đơn hàng."),
+        // P1: money payOS reports that was not taken as a normal payment; for the store team only.
+        "PAYMENT_NEEDS_REVIEW" => ("PAYMENT_NEEDS_REVIEW", "Thanh toán payOS cần kiểm tra", ReviewText(newValues)),
+        // FLOW_2 §8: an open incident stops the next trip until the store decides.
+        "DELIVERY_INCIDENT_REPORTED" => ("DELIVERY_INCIDENT", "Sự cố giao hàng cần xử lý",
+            "Có sự cố giao hàng đang chờ cửa hàng xử lý. Phiếu giao chỉ được giao tiếp sau khi sự cố được xử lý."),
+        // D6: a cancelled delivery note leaves the order holding stock (and maybe the Farmer's money); for the store team only.
+        "DELIVERY_FOLLOW_UP_REQUIRED" => ("DELIVERY_FOLLOW_UP", "Đơn cần xử lý sau khi hủy phiếu giao", FollowUpText(newValues)),
         "PURCHASE_PLAN_SUBMITTED" => ("PURCHASE_REVIEW", "Kế hoạch nhập chờ duyệt", "Mở chứng từ để xem chi tiết."),
         "PURCHASE_PLAN_APPROVED" => ("PURCHASE_REVIEW", "Kế hoạch nhập đã được duyệt", "Mở chứng từ để xem chi tiết."),
         "PURCHASE_PLAN_REJECTED" => ("PURCHASE_REVIEW", "Kế hoạch nhập bị từ chối", "Mở chứng từ để xem chi tiết."),
@@ -138,6 +149,65 @@ public static class BusinessNotificationPolicy
         "GOODS_RECEIPT_REJECTED" => ("PURCHASE_REVIEW", "Phiếu nhập bị từ chối", "Mở chứng từ để xem chi tiết."),
         _ => throw new InvalidOperationException("Unsupported business notification.")
     };
+
+    private static string ReviewText(string? values)
+    {
+        string? kind = null, number = null, status = null;
+        decimal? paid = null, expected = null;
+        if (values is not null)
+        {
+            using var document = JsonDocument.Parse(values);
+            var root = document.RootElement;
+            if (root.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String) kind = k.GetString();
+            if (root.TryGetProperty("paymentNumber", out var n) && n.ValueKind == JsonValueKind.String) number = n.GetString();
+            if (root.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String) status = st.GetString();
+            if (root.TryGetProperty("paidAmount", out var p) && p.TryGetDecimal(out var pv)) paid = pv;
+            if (root.TryGetProperty("expectedAmount", out var e) && e.TryGetDecimal(out var ev)) expected = ev;
+        }
+
+        var payment = number is null ? "một thanh toán" : $"thanh toán {number}";
+        var received = paid is { } amount ? Money(amount) : "tiền";
+        return kind switch
+        {
+            "PAID_AFTER_CLOSE" => $"payOS báo đã nhận {received} cho {payment} đã đóng. Kiểm tra tài khoản rồi hoàn tiền cho khách hoặc ghi nhận thủ công.",
+            "AMOUNT_MISMATCH" => $"payOS báo nhận {received}, khác số {(expected is { } x ? Money(x) : "cần trả")} của {payment}. "
+                + (status == "FAILED" ? "Link đã hết hạn nên thanh toán đã đóng" : "Thanh toán vẫn đang chờ") + ": kiểm tra tài khoản và xử lý thủ công.",
+            "NOT_APPLIED" => $"Đã nhận {received} qua payOS cho {payment} nhưng không ghi được vào đơn. Kiểm tra và xử lý thủ công.",
+            _ => "payOS báo một khoản tiền chưa được ghi nhận như thanh toán bình thường. Vui lòng kiểm tra.",
+        };
+    }
+
+    private static string FollowUpText(string? values)
+    {
+        var delivery = Text(values, "deliveryNumber", " ");
+        var order = Text(values, "orderNumber", " ");
+        var paid = Number(values, "paidAvailable") is { } amount && amount > 0 ? $", khách đã trả {Money(amount)}" : "";
+        return $"Phiếu giao{delivery} đã hủy nhưng đơn{order} vẫn đang giữ hàng{paid}. "
+            + "Hãy tạo phiếu giao mới, hoặc hủy phần còn lại của đơn (và hoàn tiền nếu khách đã trả).";
+    }
+
+    private static bool Flag(string? values, string name)
+    {
+        if (values is null) return false;
+        using var document = JsonDocument.Parse(values);
+        return document.RootElement.TryGetProperty(name, out var flag) && flag.ValueKind == JsonValueKind.True;
+    }
+
+    // " DH-0012" (with the prefix) when the value is there, else "".
+    private static string Text(string? values, string name, string prefix)
+    {
+        if (values is null) return "";
+        using var document = JsonDocument.Parse(values);
+        return document.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(value.GetString()) ? prefix + value.GetString() : "";
+    }
+
+    private static decimal? Number(string? values, string name)
+    {
+        if (values is null) return null;
+        using var document = JsonDocument.Parse(values);
+        return document.RootElement.TryGetProperty(name, out var value) && value.TryGetDecimal(out var number) ? number : null;
+    }
 
     private static bool IsExchange(string? values)
     {
