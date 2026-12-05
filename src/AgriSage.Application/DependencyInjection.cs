@@ -108,6 +108,7 @@ public static class DependencyInjection
         services.AddScoped<IInventoryPlanningReportService, InventoryPlanningReportService>();
         services.AddScoped<StockAdjustmentPosting>();
         services.AddScoped<IStockAdjustmentService, StockAdjustmentService>();
+        services.AddScoped<IStockDisposalService, StockDisposalService>();
         services.AddScoped<StocktakeQueries>();
         services.AddScoped<IStocktakeService, StocktakeService>();
 

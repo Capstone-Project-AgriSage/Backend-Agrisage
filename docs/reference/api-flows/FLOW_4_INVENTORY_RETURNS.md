@@ -799,3 +799,33 @@ bag/loose counts still require the existing packaging confirmation. Content such
 names; missing levels or content are not invented.
 
 Demand-based configuration (2026-12-05): `autoSafetyStock` is an optional persisted boolean (false for existing records). When enabled, effective safety = ceil(average daily net sales × leadTimeDays), recalculated for each planning run. Manual safety is retained when switching modes. Sparse history uses fallback minimum, not an invented sales rate. Preview accepts `autoSafetyStock` and returns `effectiveSafetyStockBase`; preview and saved planning use the same domain calculation.
+
+### Disposal confirmation (2026-12-06, user-requested extension)
+
+The inventory alerts page includes disposal requests (Phiếu xuất hủy). Sending a request
+does not change physical stock or reserve inventory. Only an Owner/Admin confirmation
+that the goods have physically been disposed posts the decrease. Requests use existing
+`stock_movements` / items: ADJUSTMENT_OUT, DRAFT → POSTED (or CANCELLED), with a
+`DISPOSAL_` reason-code prefix. No schema change. Pending item after-balances are null;
+cost and after-balances are finalized from locked current lot balances on confirmation.
+
+| Method | Route | Role / permission | Result |
+|---|---|---|---|
+| POST | `/api/inventory/disposals` | Operate / STOCK_ADJUSTMENTS.CREATE | 201 StockDisposalView + Location |
+| GET | `/api/inventory/disposals` | Operate / INVENTORY.READ | PagedResult<StockDisposalView> |
+| GET | `/api/inventory/disposals/{id}` | Operate / INVENTORY.READ | StockDisposalView |
+| POST | `/api/inventory/disposals/{id}/confirm` | Manage / STOCK_ADJUSTMENTS.CREATE | StockDisposalView |
+| POST | `/api/inventory/disposals/{id}/cancel` | Operate / STOCK_ADJUSTMENTS.CREATE | StockDisposalView |
+
+Create accepts `{inventoryLotId, quantityBase, reasonCode, note?, operationKey}`.
+Reason is EXPIRED, DAMAGED, LOST or OTHER; note is optional (max 1000). The server
+owns quantity/value snapshots, document number, status, timestamps and identity.
+List accepts search, status, page and pageSize. View status is PENDING_CONFIRMATION,
+COMPLETED or CANCELLED, with lot/product/unit, quantityBase, current stock/reserved,
+value, reason/note, creator and confirmer details. Pending value is an estimate;
+confirmed value is the actual WAC issue value. A lot may have only one pending
+disposal; pending requests can be cancelled by their creator or a manager.
+Create is idempotent by actor/operationKey, and confirmation/cancellation by locked
+document state. Confirmation rechecks current unreserved stock and is atomic with
+the physical decrease, finalized movement item, audit and POSTED transition. Stale
+or conflicting quantities leave the request pending and do not change stock.

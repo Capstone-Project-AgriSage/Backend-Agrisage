@@ -106,10 +106,38 @@ public sealed class StockMovement : SoftDeletableEntity
         {
             throw new DomainException($"Stock movement '{MovementNumber}' has no items to post.");
         }
+        if (_items.Any(i => !i.IsDeleted && i.QuantityOnHandAfter is null))
+            throw new DomainException("Pending disposal snapshots must be finalized before posting.");
 
         Status = StockMovementStatus.Posted;
         PostedBy = postedBy;
         PostedAt = postedAt;
+    }
+
+    public void AddPendingDisposal(Guid lotId, long quantity, decimal unitCost, decimal estimatedValue)
+    {
+        EnsureStatus(StockMovementStatus.Draft);
+        EnsureDisposal();
+        Guard.Positive(quantity);
+        if (_items.Count != 0) throw new DomainException("A disposal request contains exactly one lot.");
+        _items.Add(new StockMovementItem(Id, lotId,
+            new(-quantity, unitCost, estimatedValue, 0, 0), null, null, pending: true));
+    }
+
+    public void ConfirmDisposal(Guid postedBy, DateTimeOffset postedAt, LotBalanceChange actualChange)
+    {
+        EnsureStatus(StockMovementStatus.Draft);
+        EnsureDisposal();
+        if (_items.Count != 1) throw new DomainException("A disposal request contains exactly one lot.");
+        _items[0].FinalizeDisposal(actualChange);
+        Post(postedBy, postedAt);
+    }
+
+    private void EnsureDisposal()
+    {
+        if (MovementType != StockMovementType.AdjustmentOut || ReasonCode is not
+            ("DISPOSAL_EXPIRED" or "DISPOSAL_DAMAGED" or "DISPOSAL_LOST" or "DISPOSAL_OTHER"))
+            throw new DomainException("This movement is not a disposal request.");
     }
 
     public void Cancel()

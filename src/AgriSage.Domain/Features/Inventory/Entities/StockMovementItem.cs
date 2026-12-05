@@ -10,15 +10,15 @@ public sealed class StockMovementItem : SoftDeletableChildEntity
     }
 
     internal StockMovementItem(Guid stockMovementId, Guid inventoryLotId, LotBalanceChange change, string? note,
-        Guid? goodsReceiptItemId)
+        Guid? goodsReceiptItemId, bool pending = false)
     {
         StockMovementId = stockMovementId;
         InventoryLotId = inventoryLotId;
         QuantityDeltaBase = change.QuantityDelta;
         UnitCostSnapshot = Guard.UnitCost(change.UnitCost);
         TotalCostSnapshot = Guard.NotNegative(change.TotalCost);
-        QuantityOnHandAfter = change.QuantityOnHandAfter;
-        TotalCostValueAfter = change.TotalCostValueAfter;
+        QuantityOnHandAfter = pending ? null : change.QuantityOnHandAfter;
+        TotalCostValueAfter = pending ? null : change.TotalCostValueAfter;
         Note = note;
         GoodsReceiptItemId = goodsReceiptItemId;
     }
@@ -40,4 +40,15 @@ public sealed class StockMovementItem : SoftDeletableChildEntity
     public decimal? TotalCostValueAfter { get; private set; }
 
     public string? Note { get; private set; }
+
+    // Only the draft aggregate may replace a provisional snapshot when physical stock is issued.
+    internal void FinalizeDisposal(LotBalanceChange change)
+    {
+        if (change.QuantityDelta != QuantityDeltaBase || QuantityOnHandAfter is not null)
+            throw new AgriSage.Domain.Common.Exceptions.DomainException("The disposal quantity or posting state changed.");
+        UnitCostSnapshot = Guard.UnitCost(change.UnitCost);
+        TotalCostSnapshot = Guard.NotNegative(change.TotalCost);
+        QuantityOnHandAfter = change.QuantityOnHandAfter;
+        TotalCostValueAfter = change.TotalCostValueAfter;
+    }
 }
