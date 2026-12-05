@@ -5,6 +5,7 @@ using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Products.Dtos.Requests;
 using AgriSage.Application.Features.Products.Dtos.Responses;
 using AgriSage.Application.Features.Products.Interfaces;
+using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Products.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -27,7 +28,7 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
         long? MinStockLevelBase,
         bool IsSellable,
         bool IsActive,
-        ReplenishmentSettings Replenishment);
+        ReplenishmentSettings Replenishment, string BaseUnit, StockDisplayPackaging? DisplayPackaging);
 
     public async Task<StoreProductResponse> CreateAsync(CreateStoreProductRequest request, CancellationToken cancellationToken)
     {
@@ -204,9 +205,15 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
         sp.StoreSku, sp.MinStockLevelBase, sp.IsSellable, sp.IsActive,
         new ReplenishmentSettings(sp.ReplenishmentEnabled, sp.TargetStockLevelBase, sp.LeadTimeDays,
             sp.SafetyStockBase, sp.TargetCoverageDays, sp.ReplenishmentMethod,
-            sp.PreferredSupplierId, sp.FallbackMinStockLevelBase, sp.MaxStockLevelBase, false)));
+            sp.PreferredSupplierId, sp.FallbackMinStockLevelBase, sp.MaxStockLevelBase, false),
+        sp.Product.Packagings.Where(p => p.IsBaseUnit).Select(p => p.Unit.Code).FirstOrDefault() ?? "",
+        sp.Product.Packagings.Where(p => !p.IsBaseUnit && p.Status == PackagingStatus.Active
+                && (p.IsSaleUnit || p.IsPurchaseUnit) && !InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit.Code))
+            .OrderByDescending(p => p.IsSaleUnit).ThenBy(p => p.ConversionToBase).ThenBy(p => p.Id)
+            .Select(p => new StockDisplayPackaging(p.Unit.Code, p.ConversionToBase)).FirstOrDefault()));
 
     private static StoreProductResponse ToResponse(Row r) => new(
         r.Id, r.ProductId, r.Sku, r.Name, r.ImageUrl, ProductService.StatusText(r.ProductStatus),
-        r.StoreSku, r.MinStockLevelBase, r.IsSellable, r.IsActive, r.Replenishment);
+        r.StoreSku, r.MinStockLevelBase, r.IsSellable, r.IsActive, r.Replenishment,
+        r.BaseUnit, InventoryDisplayUnits.Packaging(r.BaseUnit, r.DisplayPackaging));
 }

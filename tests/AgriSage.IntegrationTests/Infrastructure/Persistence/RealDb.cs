@@ -60,8 +60,15 @@ internal static class RealDb
             .AddEnvironmentVariables()
             .Build();
 
-        return configuration.GetSection(DatabaseOptions.SectionName).Get<DatabaseOptions>()!.BuildConnectionString()
+        var value = configuration.GetSection(DatabaseOptions.SectionName).Get<DatabaseOptions>()!.BuildConnectionString()
             ?? throw new InvalidOperationException("No Database:Host configured.");
+        if (Environment.GetEnvironmentVariable("AGRISAGE_DB_TEST_SCHEMA") is { Length: > 0 } schema)
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^agri_pack_[a-f0-9]{12}$"))
+                throw new InvalidOperationException("The isolated packaging test schema name is invalid.");
+            value = new NpgsqlConnectionStringBuilder(value) { SearchPath = schema }.ConnectionString;
+        }
+        return value;
     }
 
     public static async Task<PostgresException> ExpectViolationAsync(Func<Task> action)

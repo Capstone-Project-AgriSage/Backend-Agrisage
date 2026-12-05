@@ -17,6 +17,9 @@ notification deduplication. InitialCreate remains the historical 67-table baseli
 
 # 0. GLOBAL DATABASE CONVENTIONS
 
+User-requested lot packaging extension (2026-12-04): [lot packaging inventory](LOT_PACKAGING_INVENTORY.md).
+Nullable physical package counts preserve unknown legacy packaging; total stock and WAC remain lot-level.
+
 User-requested sales invoice extension (2026-11-23): [invoice schema and contract](api-flows/INVOICES.md#schema-salesinvoices-migration). Adds immutable `sales_invoices` and `invoice_emails`; the historical baseline is unchanged.
 
 ## 0.1 Primary keys

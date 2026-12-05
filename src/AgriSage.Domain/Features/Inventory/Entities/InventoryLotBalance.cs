@@ -1,5 +1,6 @@
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Common.Exceptions;
+using AgriSage.Domain.Features.Inventory.Enums;
 
 namespace AgriSage.Domain.Features.Inventory.Entities;
 
@@ -26,15 +27,65 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
 
     public long Version { get; private set; }
 
+    public Guid? StockPackagingId { get; private set; }
+    public long? StockPackagingConversion { get; private set; }
+    public long? WholePackageCount { get; private set; }
+    public long? LooseBaseQuantity { get; private set; }
+    public long WholeReservedBaseQuantity { get; private set; }
+    public bool PackagingConfirmed => WholePackageCount.HasValue && LooseBaseQuantity.HasValue;
+    public long AvailableWholeBaseQuantity => PackagingConfirmed
+        ? checked(WholePackageCount!.Value * StockPackagingConversion!.Value - WholeReservedBaseQuantity) : 0;
+    public long AvailableLooseBaseQuantity => PackagingConfirmed
+        ? LooseBaseQuantity!.Value - (QuantityReserved - WholeReservedBaseQuantity) : 0;
+
+    internal void ConfirmPackaging(Guid packagingId, long conversion, long whole, long loose)
+    {
+        if (packagingId == Guid.Empty || conversion <= 1 || whole < 0 || loose < 0 || QuantityReserved != 0
+            || (decimal)whole * conversion + loose != QuantityOnHand)
+            throw new DomainException("Đối chiếu bao nguyên và hàng lẻ phải khớp tổng tồn và không còn giữ chỗ.");
+        StockPackagingId = packagingId; StockPackagingConversion = conversion;
+        WholePackageCount = whole; LooseBaseQuantity = loose;
+    }
+
+    internal void OpenPackages(long count)
+    {
+        Guard.Positive(count);
+        if (!PackagingConfirmed || count > AvailableWholeBaseQuantity / StockPackagingConversion!.Value)
+            throw new DomainException("Không đủ bao nguyên chưa giữ chỗ để mở. Hãy xác nhận đóng gói trước.");
+        var baseQuantity = checked(count * StockPackagingConversion.Value);
+        WholePackageCount -= count;
+        LooseBaseQuantity = checked(LooseBaseQuantity!.Value + baseQuantity);
+    }
+
+    private void InvalidatePackaging() { WholePackageCount = null; LooseBaseQuantity = null; }
+
+    private void EnsurePackagingQuantity(long quantity, InventoryPackagingKind kind, bool reserved)
+    {
+        if (kind is InventoryPackagingKind.Base or InventoryPackagingKind.Unverified)
+        {
+            if (PackagingConfirmed) throw new DomainException("Phải chỉ rõ xuất bao nguyên hoặc hàng lẻ của lô đã đối chiếu.");
+            return;
+        }
+        if (!PackagingConfirmed) throw new DomainException("Lô chưa xác nhận đóng gói; cần đối chiếu trước khi bán.");
+        var available = kind == InventoryPackagingKind.Whole
+            ? reserved ? WholeReservedBaseQuantity : AvailableWholeBaseQuantity
+            : reserved ? QuantityReserved - WholeReservedBaseQuantity : AvailableLooseBaseQuantity;
+        if (quantity > available || (kind == InventoryPackagingKind.Whole && quantity % StockPackagingConversion!.Value != 0))
+            throw new DomainException(kind == InventoryPackagingKind.Whole
+                ? "Không đủ bao nguyên khả dụng hoặc số lượng không khớp quy cách bao."
+                : "Không đủ hàng lẻ khả dụng. Nhân viên cần xác nhận mở bao trước khi bán.");
+    }
+
     public long AvailableQuantity => QuantityOnHand - QuantityReserved;
 
     // Current Weighted Average Cost per base unit; null when nothing is on hand.
     public decimal? AverageUnitCost =>
         QuantityOnHand > 0 ? CostRounding.RoundUnitCost(TotalCostValue / QuantityOnHand) : null;
 
-    internal void Reserve(long quantity)
+    internal void Reserve(long quantity, InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {
         Guard.Positive(quantity);
+        EnsurePackagingQuantity(quantity, kind, reserved: false);
 
         if (quantity > AvailableQuantity)
         {
@@ -42,18 +93,21 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         }
 
         QuantityReserved += quantity;
+        if (kind == InventoryPackagingKind.Whole) WholeReservedBaseQuantity += quantity;
     }
 
-    internal void ReleaseReservation(long quantity)
+    internal void ReleaseReservation(long quantity, InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {
         Guard.Positive(quantity);
 
-        if (quantity > QuantityReserved)
+        if (quantity > QuantityReserved || (kind == InventoryPackagingKind.Whole && quantity > WholeReservedBaseQuantity)
+            || (kind != InventoryPackagingKind.Whole && quantity > QuantityReserved - WholeReservedBaseQuantity))
         {
             throw new DomainException($"Cannot release {quantity}; only {QuantityReserved} reserved.");
         }
 
         QuantityReserved -= quantity;
+        if (kind == InventoryPackagingKind.Whole) WholeReservedBaseQuantity -= quantity;
     }
 
     internal LotBalanceChange Increase(long quantity, decimal unitCost)
@@ -65,19 +119,54 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
 
         QuantityOnHand = checked(QuantityOnHand + quantity);
         TotalCostValue += totalCost;
+        InvalidatePackaging();
 
         return Snapshot(quantity, unitCost, totalCost);
     }
 
+    // A newly confirmed receipt explicitly declares unopened management packages.
+    // Preserve known physical counts; an unknown existing remainder stays unknown.
+    internal LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion)
+    {
+        if (packagingId == Guid.Empty || conversion <= 1 || quantity <= 0 || quantity % conversion != 0)
+            throw new DomainException("Số lượng nhập bao nguyên phải khớp quy cách quản lý.");
+        var known = (QuantityOnHand == 0 && QuantityReserved == 0)
+            || (PackagingConfirmed && StockPackagingId == packagingId && StockPackagingConversion == conversion);
+        var whole = known ? WholePackageCount ?? 0 : 0;
+        var loose = known ? LooseBaseQuantity ?? 0 : 0;
+        var change = Increase(quantity, unitCost);
+        if (known)
+        {
+            StockPackagingId = packagingId; StockPackagingConversion = conversion;
+            WholePackageCount = checked(whole + quantity / conversion); LooseBaseQuantity = loose;
+        }
+        return change;
+    }
+
     // SALE (fromReserved) and ADJUSTMENT_OUT (unreserved stock) at current Weighted Average Cost.
-    internal LotBalanceChange DecreaseAtAverageCost(long quantity, bool fromReserved)
+    internal LotBalanceChange DecreaseAtAverageCost(long quantity, bool fromReserved,
+        InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {
         Guard.Positive(quantity);
         EnsureCanDecrease(quantity, fromReserved);
-
+        if (fromReserved)
+        {
+            EnsurePackagingQuantity(quantity, kind, reserved: true);
+        }
         var unitCost = AverageUnitCost!.Value;
+        var change = Decrease(quantity, unitCost, quantity * unitCost, fromReserved);
+        if (fromReserved)
+        {
+            if (kind == InventoryPackagingKind.Whole)
+            {
+                WholePackageCount -= quantity / StockPackagingConversion!.Value;
+                WholeReservedBaseQuantity -= quantity;
+            }
+            else if (kind == InventoryPackagingKind.Loose) LooseBaseQuantity -= quantity;
+        }
+        else InvalidatePackaging();
 
-        return Decrease(quantity, unitCost, quantity * unitCost, fromReserved);
+        return change;
     }
 
     // Reverses an earlier inflow at that inflow's own unit cost; only unreserved stock can leave.
@@ -86,8 +175,9 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         Guard.Positive(quantity);
         Guard.UnitCost(unitCost);
         EnsureCanDecrease(quantity, fromReserved: false);
-
-        return Decrease(quantity, unitCost, quantity * unitCost, fromReserved: false);
+        var change = Decrease(quantity, unitCost, quantity * unitCost, fromReserved: false);
+        InvalidatePackaging();
+        return change;
     }
 
     private void EnsureCanDecrease(long quantity, bool fromReserved)

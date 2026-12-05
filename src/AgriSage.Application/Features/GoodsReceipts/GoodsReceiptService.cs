@@ -132,11 +132,16 @@ public sealed class GoodsReceiptService(
                               select new { Id = g.Key, Quantity = g.Sum(i => -i.QuantityDeltaBase) })
             .ToDictionaryAsync(r => r.Id, r => r.Quantity, cancellationToken);
 
+        var itemProducts = receipt.Items.Select(i => i.StoreProductId).Distinct().ToArray();
+        var baseUnits = await context.StoreProducts.AsNoTracking().Where(p => itemProducts.Contains(p.Id))
+            .Select(p => new { p.Id, Unit = p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "" })
+            .ToDictionaryAsync(p => p.Id, p => p.Unit, cancellationToken);
         var items = receipt.Items.OrderBy(i => i.Id).Select(i => new GoodsReceiptItemResponse(
             i.Id, i.StoreProductId, i.StoreProduct.Product.Sku, i.StoreProduct.Product.Name, i.ProductPackagingId,
             i.ProductPackaging.Unit.Name, i.ProductPackaging.PackagingName, i.ReceivedQuantity, i.ConversionToBaseSnapshot,
             i.BaseQuantity, i.PurchaseUnitCost, i.BaseUnitCost, i.LineTotalAmount, i.SupplierLotNumber, i.ManufacturingDate,
-            i.ExpiryDate, i.InventoryLotId, i.Note, returned.GetValueOrDefault(i.Id))).ToList();
+            i.ExpiryDate, i.InventoryLotId, i.Note, returned.GetValueOrDefault(i.Id), baseUnits.GetValueOrDefault(i.StoreProductId) ?? "",
+            i.ProductPackaging.Unit.Code)).ToList();
 
         List<PlannedReceiptItem> plannedItems = [];
         if (receipt.PurchasePlanId is { } planId && receipt.Status is (GoodsReceiptStatus.Draft or GoodsReceiptStatus.Rejected))

@@ -39,7 +39,7 @@ public sealed class CounterSaleService(
         var proposals = await FefoProposals.ProposeAsync(
             context,
             BusinessCalendar.Today(clock.UtcNow),
-            items.Select(i => new FefoDemand(i.Id, i.StoreProductId, i.BaseQuantity)).ToList(),
+            items.Select(i => new FefoDemand(i.Id, i.StoreProductId, i.BaseQuantity, i.ProductPackagingId, i.ConversionToBaseSnapshot)).ToList(),
             cancellationToken);
 
         return new CounterSalePreviewResponse(

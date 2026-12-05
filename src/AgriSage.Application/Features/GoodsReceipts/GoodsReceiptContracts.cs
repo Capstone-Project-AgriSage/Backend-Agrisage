@@ -79,7 +79,7 @@ public sealed record GoodsReceiptItemResponse(
     DateOnly? ExpiryDate,
     Guid? InventoryLotId,
     string? Note,
-    long ReturnedBaseQuantity = 0);
+    long ReturnedBaseQuantity = 0, string BaseUnit = "", string UnitCode = "");
 
 public sealed record PlannedReceiptItem(Guid StoreProductId, Guid ProductId, Guid ProductPackagingId,
     string ProductName, string Sku, string PurchaseUnit, string BaseUnit, long RemainingBaseQuantity,

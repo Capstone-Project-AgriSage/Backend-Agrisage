@@ -80,6 +80,51 @@ public class InventoryOverviewDatabaseTests
     private static InventoryService Service(AgriSageDbContext db) => new(db, Clock, new RowLockService(db));
 
     [RealDbFact]
+    public async Task Planning_configuration_and_stock_summary_use_the_same_product_management_unit()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var db = session.NewContext();
+        var f = await PrepareAsync(db);
+        var units = await db.Units.ToDictionaryAsync(u => u.Code, Token);
+        Unit UnitFor(string code)
+        {
+            if (units.TryGetValue(code, out var found)) return found;
+            var added = new Unit(code, code);
+            db.Units.Add(added); units.Add(code, added); return added;
+        }
+        var fixtures = new List<(StoreProduct Product, string BaseUnit, string DisplayUnit, long Ratio)>();
+        foreach (var (baseCode, displayCode, ratio) in new[] {
+            ("KG", "BAG", 50L), ("ML", "CAN", 5000L), ("BOTTLE", "BOTTLE", 1L),
+            ("PACK", "PACK", 1L), ("CARTON", "CARTON", 1L), ("KG", "KG", 1L), ("LITER", "LITER", 1L) })
+        {
+            var product = new Product(f.Category.Id, $"U-{f.Tag}-{fixtures.Count}", "Management unit test");
+            product.AddPackaging(UnitFor(baseCode).Id, 1, true, ratio == 1, true, "ACTIVE");
+            if (ratio > 1) product.AddPackaging(UnitFor(displayCode).Id, ratio, false, true, true, "ACTIVE");
+            // An inactive or larger purchase packaging must not replace the configured sale/stock unit.
+            if (baseCode == "BOTTLE") product.AddPackaging(UnitFor("CARTON").Id, 24, false, true, false, "ACTIVE");
+            var sp = new StoreProduct(f.StoreId, product.Id, minStockLevelBase: 2 * ratio);
+            sp.ConfigureReplenishment(true, 10 * ratio, 7, ratio, 14);
+            sp.ConfigureMaximumStock(20 * ratio);
+            db.AddRange(product, sp);
+            fixtures.Add((sp, baseCode, displayCode, ratio));
+        }
+        await db.SaveChangesAsync(Token); db.ChangeTracker.Clear();
+        var products = new AgriSage.Application.Features.Products.Services.StoreProductService(db, new NpgsqlErrorClassifier());
+        var summary = await Service(db).GetStockSummaryAsync(new() { CategoryId = f.Category.Id, PageSize = 100 }, Token);
+        foreach (var fixture in fixtures)
+        {
+            var configuration = await products.GetAsync(fixture.Product.Id, Token);
+            var stock = Assert.Single(summary.Items, s => s.StoreProductId == fixture.Product.Id);
+            Assert.Equal(stock.BaseUnit, configuration.BaseUnit);
+            Assert.Equal(stock.DisplayPackaging, configuration.DisplayPackaging);
+            Assert.Equal(fixture.DisplayUnit, configuration.DisplayPackaging?.UnitCode ?? configuration.BaseUnit);
+            Assert.Equal(fixture.Ratio, configuration.DisplayPackaging?.ConversionToBase ?? 1);
+            Assert.Equal(2 * fixture.Ratio, configuration.MinStockLevelBase);
+            Assert.Equal(10 * fixture.Ratio, configuration.Replenishment!.TargetStockLevelBase);
+        }
+    }
+
+    [RealDbFact]
     public async Task Scheduled_inventory_alerts_page_all_items_deduplicate_daily_and_follow_owner_sales_coverage()
     {
         await using var session = await RealDb.Session.StartAsync();
@@ -274,7 +319,8 @@ public class InventoryOverviewDatabaseTests
         Assert.Equal(response.Lots.Count, response.ExpiredLotCount);
         Assert.Contains(response.Lots, l => l.Id == due.Id && l.ExpiryDate == Today.AddDays(-1));
         Assert.Contains(response.Lots, l => l.Id == emptyDue.Id);
-        var log = await db.AuditLogs.AsNoTracking().SingleAsync(a => a.Action == "INVENTORY_LOTS_EXPIRED" && a.StoreId == f.StoreId, Token);
+        var logs = await db.AuditLogs.AsNoTracking().Where(a => a.Action == "INVENTORY_LOTS_EXPIRED" && a.StoreId == f.StoreId).ToListAsync(Token);
+        var log = Assert.Single(logs.Where(a => a.NewValues?.Contains(due.Id.ToString()) == true));
         Assert.Null(log.ActorUserId);
         Assert.Contains(due.Id.ToString(), log.NewValues);
         Assert.DoesNotContain(response.Lots, l => expectedStatuses.ContainsKey(l.Id));

@@ -1,9 +1,12 @@
 namespace AgriSage.Application.Features.Orders;
 
 // A lot that can be sold: eligible (ACTIVE, not expired) with available base quantity.
-public sealed record FefoLot(Guid LotId, Guid StoreProductId, DateOnly? ExpiryDate, DateTimeOffset CreatedAt, long AvailableBaseQuantity);
+public sealed record FefoLot(Guid LotId, Guid StoreProductId, DateOnly? ExpiryDate, DateTimeOffset CreatedAt, long AvailableBaseQuantity,
+    Guid? TrackedPackagingId = null, long PackagingConversion = 1, long? WholeAvailableBaseQuantity = null,
+    long? LooseAvailableBaseQuantity = null, bool RequiresPackaging = false);
 
-public sealed record FefoDemand(Guid OrderItemId, Guid StoreProductId, long BaseQuantity);
+public sealed record FefoDemand(Guid OrderItemId, Guid StoreProductId, long BaseQuantity,
+    Guid? ProductPackagingId = null, long ConversionToBase = 1);
 
 public readonly record struct FefoPick(Guid LotId, long BaseQuantity);
 
@@ -25,6 +28,8 @@ public static class FefoAllocator
             .ThenBy(l => l.LotId)
             .ToList();
         var left = ordered.ToDictionary(l => l.LotId, l => l.AvailableBaseQuantity);
+        var wholeLeft = ordered.ToDictionary(l => l.LotId, l => l.WholeAvailableBaseQuantity ?? 0);
+        var looseLeft = ordered.ToDictionary(l => l.LotId, l => l.LooseAvailableBaseQuantity ?? 0);
 
         var result = new List<FefoAllocation>(demands.Count);
         foreach (var demand in demands)
@@ -39,7 +44,12 @@ public static class FefoAllocator
                     break;
                 }
 
-                var take = Math.Min(need, left[lot.LotId]);
+                var whole = lot.RequiresPackaging && demand.ProductPackagingId == lot.TrackedPackagingId
+                    && demand.ConversionToBase == lot.PackagingConversion;
+                if (lot.RequiresPackaging && !whole && demand.ConversionToBase != 1) continue;
+                var capacity = lot.RequiresPackaging ? whole ? wholeLeft[lot.LotId] : looseLeft[lot.LotId] : left[lot.LotId];
+                var take = Math.Min(need, Math.Min(left[lot.LotId], capacity));
+                if (whole) take -= take % lot.PackagingConversion;
                 if (take <= 0)
                 {
                     continue;
@@ -47,6 +57,10 @@ public static class FefoAllocator
 
                 picks.Add(new FefoPick(lot.LotId, take));
                 left[lot.LotId] -= take;
+                if (lot.RequiresPackaging)
+                {
+                    if (whole) wholeLeft[lot.LotId] -= take; else looseLeft[lot.LotId] -= take;
+                }
                 need -= take;
             }
 

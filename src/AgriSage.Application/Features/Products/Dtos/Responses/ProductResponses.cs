@@ -57,4 +57,6 @@ public sealed record StoreProductResponse(
     long? MinStockLevelBase,
     bool IsSellable,
     bool IsActive,
-    AgriSage.Application.Features.Products.Dtos.Requests.ReplenishmentSettings? Replenishment = null);
+    AgriSage.Application.Features.Products.Dtos.Requests.ReplenishmentSettings? Replenishment = null,
+    string BaseUnit = "",
+    AgriSage.Application.Features.Inventory.StockDisplayPackaging? DisplayPackaging = null);

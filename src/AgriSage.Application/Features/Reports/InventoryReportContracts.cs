@@ -1,4 +1,5 @@
 using FluentValidation;
+using AgriSage.Application.Features.Inventory;
 
 namespace AgriSage.Application.Features.Reports;
 
@@ -35,7 +36,7 @@ public sealed record StockCardLine(DateTimeOffset PostedAt, Guid MovementId, str
 public sealed record StockCardResponse(Guid StoreProductId, string Sku, string ProductName, string BaseUnit,
     DateOnly FromDate, DateOnly ToDate, long OpeningBaseQuantity, IReadOnlyList<StockCardLine> Lines,
     long ClosingBaseQuantity, long? PeriodIn = null, long? PeriodOut = null, int Page = 1, int? PageSize = null,
-    long? TotalCount = null)
+    long? TotalCount = null, StockDisplayPackaging? DisplayPackaging = null)
 {
     public long TotalInBaseQuantity => PeriodIn ?? Lines.Sum(l => l.InBaseQuantity);
     public long TotalOutBaseQuantity => PeriodOut ?? Lines.Sum(l => l.OutBaseQuantity);
@@ -47,14 +48,15 @@ public sealed record InventoryMovementAmount(long Quantity, decimal Value);
 public sealed record InventoryMovementReportRow(Guid StoreProductId, string Sku, string ProductName, string BaseUnit,
     long OpeningQuantity, decimal OpeningValue, InventoryMovementAmount StockIn, InventoryMovementAmount ReturnIn,
     InventoryMovementAmount AdjustmentIn, InventoryMovementAmount Sale, InventoryMovementAmount AdjustmentOut,
-    InventoryMovementAmount Reversal, long ClosingQuantity, decimal ClosingValue);
+    InventoryMovementAmount Reversal, long ClosingQuantity, decimal ClosingValue, StockDisplayPackaging? DisplayPackaging = null);
 public sealed record InventoryMovementReportTotals(decimal OpeningValue, decimal StockIn, decimal ReturnIn,
     decimal AdjustmentIn, decimal Sale, decimal AdjustmentOut, decimal Reversal, decimal ClosingValue);
 public sealed record InventoryMovementReportResponse(DateOnly FromDate, DateOnly ToDate,
     IReadOnlyList<InventoryMovementReportRow> Rows, InventoryMovementReportTotals Totals);
 
 public sealed record InventoryValuationReportRow(Guid StoreProductId, string Sku, string ProductName, string Category,
-    long OnHandBaseQuantity, decimal? AverageUnitCost, decimal StockValue, decimal ExpiredValue);
+    long OnHandBaseQuantity, decimal? AverageUnitCost, decimal StockValue, decimal ExpiredValue,
+    string BaseUnit = "", StockDisplayPackaging? DisplayPackaging = null, StockPackagingSummary? Packaging = null);
 public sealed record InventoryValuationCategory(Guid CategoryId, string Name, decimal StockValue);
 public sealed record InventoryValuationTotals(decimal StockValue, decimal ExpiredValue);
 public sealed record InventoryValuationReportResponse(IReadOnlyList<InventoryValuationReportRow> Rows,

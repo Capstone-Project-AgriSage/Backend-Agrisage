@@ -16,6 +16,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         public string Sku { get; init; } = null!;
         public string Name { get; init; } = null!;
         public string Unit { get; init; } = null!;
+        public StockDisplayPackaging? DisplayPackaging { get; init; }
         public Guid CategoryId { get; init; }
         public string Category { get; init; } = null!;
         public long? Maximum { get; init; }
@@ -57,6 +58,10 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
             Sku = p.StoreSku ?? p.Product.Sku,
             Name = p.Product.Name,
             Unit = p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "",
+            DisplayPackaging = p.Product.Packagings.Where(u => !u.IsBaseUnit && u.Status == "ACTIVE"
+                    && (u.IsSaleUnit || u.IsPurchaseUnit) && !InventoryDisplayUnits.MeasuredUnits.Contains(u.Unit.Code))
+                .OrderByDescending(u => u.IsSaleUnit).ThenBy(u => u.ConversionToBase).ThenBy(u => u.Id)
+                .Select(u => new StockDisplayPackaging(u.Unit.Code, u.ConversionToBase)).FirstOrDefault(),
             CategoryId = p.Product.CategoryId,
             Category = p.Product.Category.Name,
             Maximum = p.MaxStockLevelBase
@@ -149,7 +154,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         }).ToList();
         return new(product.Id, product.Sku, product.Name, product.Unit, from, to, opening, lines,
             totalIn.HasValue ? opening + totalIn.Value - totalOut!.Value : balance,
-            totalIn, totalOut, request.Page, request.PageSize, total);
+            totalIn, totalOut, request.Page, request.PageSize, total, InventoryDisplayUnits.Packaging(product.Unit, product.DisplayPackaging));
     }
 
     private static (string Type, Guid Id)? ReferenceKey(LedgerEntry e) =>
@@ -183,7 +188,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
                 opening.Sum(v => v.Quantity), CostRounding.RoundMoney(opening.Sum(v => v.Value)),
                 Bucket(StockMovementType.StockIn), Bucket(StockMovementType.ReturnIn), Bucket(StockMovementType.AdjustmentIn),
                 Bucket(StockMovementType.Sale), Bucket(StockMovementType.AdjustmentOut), Bucket(StockMovementType.Reversal),
-                values.Sum(v => v.Quantity), CostRounding.RoundMoney(values.Sum(v => v.Value)));
+                values.Sum(v => v.Quantity), CostRounding.RoundMoney(values.Sum(v => v.Value)), InventoryDisplayUnits.Packaging(p.Unit, p.DisplayPackaging));
         }).ToList();
         return new(from, to, rows, new(rows.Sum(r => r.OpeningValue), rows.Sum(r => r.StockIn.Value),
             rows.Sum(r => r.ReturnIn.Value), rows.Sum(r => r.AdjustmentIn.Value), rows.Sum(r => r.Sale.Value),
@@ -192,6 +197,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
 
     public async Task<InventoryValuationReportResponse> GetValuationAsync(InventoryValuationReportRequest request, CancellationToken cancellationToken)
     {
+        await using var read = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var today = BusinessCalendar.Today(clock.UtcNow);
         var totals = context.InventoryLots.AsNoTracking().GroupBy(l => l.StoreProductId)
@@ -213,12 +219,15 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
                               Value = (decimal?)t.Value ?? 0,
                               Expired = (decimal?)t.Expired ?? 0
                           }).ToListAsync(cancellationToken);
+        var metadata = await InventoryQuantityReadModel.LoadAsync(context, data.Select(d => d.Product.Id).ToArray(), today, cancellationToken);
         var rows = data.Select(d => new InventoryValuationReportRow(d.Product.Id, d.Product.Sku, d.Product.Name,
             d.Product.Category, d.Quantity, d.Quantity == 0 ? null : CostRounding.RoundUnitCost(d.Value / d.Quantity),
-            CostRounding.RoundMoney(d.Value), CostRounding.RoundMoney(d.Expired))).ToList();
+            CostRounding.RoundMoney(d.Value), CostRounding.RoundMoney(d.Expired), d.Product.Unit,
+            InventoryDisplayUnits.Packaging(d.Product.Unit, d.Product.DisplayPackaging), metadata.GetValueOrDefault(d.Product.Id)?.Packaging)).ToList();
         var categories = data.Select((d, i) => new { d.Product.CategoryId, d.Product.Category, Value = rows[i].StockValue })
             .GroupBy(d => new { d.CategoryId, d.Category }).OrderBy(g => g.Key.Category)
             .Select(g => new InventoryValuationCategory(g.Key.CategoryId, g.Key.Category, g.Sum(d => d.Value))).ToList();
+        await read.CommitAsync(cancellationToken);
         return new(rows, categories, new(rows.Sum(r => r.StockValue), rows.Sum(r => r.ExpiredValue)));
     }
 }

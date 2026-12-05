@@ -127,7 +127,7 @@ public sealed class OrderPickupService(
         foreach (var line in open)
         {
             var quantity = line.RemainingQuantity;
-            lots[line.InventoryLotId].ReleaseReservation(quantity);
+            lots[line.InventoryLotId].ReleaseReservation(quantity, line.PackagingKind);
             reservation.Release(line.Id, quantity, actorId, now, reason);
         }
     }

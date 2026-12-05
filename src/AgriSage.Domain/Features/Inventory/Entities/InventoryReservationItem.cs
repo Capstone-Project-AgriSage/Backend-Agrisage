@@ -1,5 +1,6 @@
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Common.Exceptions;
+using AgriSage.Domain.Features.Inventory.Enums;
 
 namespace AgriSage.Domain.Features.Inventory.Entities;
 
@@ -15,12 +16,13 @@ public sealed class InventoryReservationItem : SoftDeletableChildEntity
         Guid inventoryReservationId,
         Guid orderItemId,
         Guid inventoryLotId,
-        long baseQuantityReserved)
+        long baseQuantityReserved, InventoryPackagingKind packagingKind = InventoryPackagingKind.Base)
     {
         InventoryReservationId = inventoryReservationId;
         OrderItemId = orderItemId;
         InventoryLotId = inventoryLotId;
         BaseQuantityReserved = Guard.Positive(baseQuantityReserved);
+        PackagingKind = packagingKind;
     }
 
     public Guid InventoryReservationId { get; private set; }
@@ -34,6 +36,7 @@ public sealed class InventoryReservationItem : SoftDeletableChildEntity
     public long BaseQuantityConsumed { get; private set; }
 
     public long BaseQuantityReleased { get; private set; }
+    public InventoryPackagingKind PackagingKind { get; private set; }
 
     public long RemainingQuantity => BaseQuantityReserved - BaseQuantityConsumed - BaseQuantityReleased;
 

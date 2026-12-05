@@ -61,7 +61,7 @@ public sealed class OrderCanceller(
 
         foreach (var line in open)
         {
-            lots[line.InventoryLotId].ReleaseReservation(line.RemainingQuantity);
+            lots[line.InventoryLotId].ReleaseReservation(line.RemainingQuantity, line.PackagingKind);
         }
 
         reservation.Cancel(actorId, at, reason);

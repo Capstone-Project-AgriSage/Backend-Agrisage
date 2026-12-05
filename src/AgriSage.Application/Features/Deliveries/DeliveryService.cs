@@ -304,16 +304,22 @@ public sealed class DeliveryService(
         }
 
         var reason = $"Lots changed on delivery {delivery.DeliveryNumber}.";
+        var packagingModes = await AgriSage.Application.Features.Inventory.LotPackagingPolicy.LoadAsync(context,
+            [orderItem.StoreProductId], cancellationToken);
         var newLines = new Dictionary<Guid, InventoryReservationItem>();
         foreach (var (lotId, quantity) in newByLot)
         {
+            var kind = AgriSage.Application.Features.Inventory.LotPackagingPolicy.Kind(lots[lotId], orderItem.ProductPackagingId,
+                orderItem.ConversionToBaseSnapshot, packagingModes);
+            if (kind == InventoryPackagingKind.Whole && quantity % orderItem.ConversionToBaseSnapshot != 0)
+                throw new BusinessRuleException("Mỗi lô xuất bao nguyên phải đủ số bao nguyên theo quy cách.");
             var extra = quantity - oldByLot.GetValueOrDefault(lotId);
             if (extra > 0)
             {
-                lots[lotId].Reserve(extra, today);
+                lots[lotId].Reserve(extra, today, kind);
             }
 
-            newLines[lotId] = reservation.ReserveMore(orderItem.Id, lotId, quantity);
+            newLines[lotId] = reservation.ReserveMore(orderItem.Id, lotId, quantity, kind);
         }
 
         foreach (var allocation in oldAllocations)
@@ -331,7 +337,8 @@ public sealed class DeliveryService(
             var less = quantity - newByLot.GetValueOrDefault(lotId);
             if (less > 0)
             {
-                lots[lotId].ReleaseReservation(less);
+                var oldKind = reservation.Items.First(i => i.OrderItemId == orderItem.Id && i.InventoryLotId == lotId).PackagingKind;
+                lots[lotId].ReleaseReservation(less, oldKind);
             }
         }
 

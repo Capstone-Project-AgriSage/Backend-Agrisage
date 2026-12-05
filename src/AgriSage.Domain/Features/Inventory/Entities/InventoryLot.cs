@@ -62,22 +62,34 @@ public sealed class InventoryLot : SoftDeletableEntity
         Status == InventoryLotStatus.Active && (ExpiryDate is null || ExpiryDate >= today);
 
     // Reservation changes quantity_reserved only; no Stock Movement.
-    public void Reserve(long quantity, DateOnly today)
+    public void Reserve(long quantity, DateOnly today, InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {
         EnsureEligibleForSale(today);
-        Balance.Reserve(quantity);
+        Balance.Reserve(quantity, kind);
     }
 
-    public void ReleaseReservation(long quantity) => Balance.ReleaseReservation(quantity);
+    public void ReleaseReservation(long quantity, InventoryPackagingKind kind = InventoryPackagingKind.Base) => Balance.ReleaseReservation(quantity, kind);
+
+    public void ConfirmPackaging(Guid packagingId, long conversion, long whole, long loose) =>
+        Balance.ConfirmPackaging(packagingId, conversion, whole, loose);
+
+    public void OpenPackages(long count, DateOnly today)
+    {
+        EnsureEligibleForSale(today);
+        Balance.OpenPackages(count);
+    }
 
     // STOCK_IN, RETURN_IN, ADJUSTMENT_IN and reversal of an outflow.
     public LotBalanceChange ReceiveStock(long quantity, decimal unitCost) => Balance.Increase(quantity, unitCost);
 
+    public LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion) =>
+        Balance.ReceiveWholePackages(quantity, unitCost, packagingId, conversion);
+
     // SALE: issues previously reserved quantity at the current Weighted Average Cost.
-    public LotBalanceChange IssueReserved(long quantity, DateOnly today)
+    public LotBalanceChange IssueReserved(long quantity, DateOnly today, InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {
         EnsureEligibleForSale(today);
-        return Balance.DecreaseAtAverageCost(quantity, fromReserved: true);
+        return Balance.DecreaseAtAverageCost(quantity, fromReserved: true, kind);
     }
 
     // ADJUSTMENT_OUT: issues unreserved quantity at the current Weighted Average Cost.

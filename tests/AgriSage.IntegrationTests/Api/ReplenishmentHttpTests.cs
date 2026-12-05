@@ -32,8 +32,12 @@ public class ReplenishmentHttpTests : IClassFixture<StaffHttpTests.StaffApiFacto
     [InlineData("/api/reports/inventory-movement/export")]
     public async Task Planning_reads_are_private_and_sales_can_read_replenishment_by_default(string route)
     {
+        // Authorization must not depend on the developer's database or inventory state.
+        await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureServices(s => {
+            s.RemoveAll<IReplenishmentService>(); s.AddSingleton<IReplenishmentService>(new PlanningStub());
+        }));
         foreach (var role in new string?[] { null, "FARMER", "DELIVERY_STAFF", "SALES_STAFF" }) {
-            using var client = Client(factory, role);
+            using var client = Client(app, role);
             var expected = role switch
             {
                 null => HttpStatusCode.Unauthorized,
