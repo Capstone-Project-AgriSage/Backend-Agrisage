@@ -19,6 +19,7 @@ using AgriSage.Infrastructure.Persistence.Interceptors;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 using System.Data.Common;
 using Microsoft.Extensions.DependencyInjection;
@@ -116,6 +117,10 @@ internal sealed class CreditTestDatabase : IAsyncDisposable
         using var scope = Scope(); var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
         if (migrationTarget is null) await db.Database.MigrateAsync(token);
         else await db.GetService<IMigrator>().MigrateAsync(migrationTarget, token);
+        // The seed below uses today's entities. On an older schema (migrationTarget) they may map columns a later
+        // migration adds (e.g. inventory_lot_balances.loose_base_quantity): add those columns for the seed only, then drop
+        // them, so the migrations the test runs afterwards create them as designed.
+        var temporaryColumns = migrationTarget is null ? [] : await AddMissingColumnsAsync(db, token);
         var ownerRole = new Role(RoleCode.StoreOwner, "Owner"); var farmerRole = new Role(RoleCode.Farmer, "Farmer");
         var owner = new User(ownerRole.Id, "Owner", "hash", "owner@example.test", null);
         var farmerUser = new User(farmerRole.Id, "Farmer Test", "hash", "farmer@example.test", "0912345678");
@@ -136,14 +141,56 @@ internal sealed class CreditTestDatabase : IAsyncDisposable
         // Since dynamic permissions (27594a9) the services ask IPermissionEvaluator, which needs the owner to be an active member
         // of the store and the Store Owner role defaults to exist in the database. Both are required: either one alone is refused.
         db.StoreMembers.Add(new StoreMember(store.Id, owner.Id));
-        foreach (var permission in PermissionCatalog.Entries.Where(p => p.DefaultRoles.Contains("STORE_OWNER")))
+        // A test may stop at an older migration (migrationTarget), whose permissions table lacks the codes added later
+        // (e.g. INVENTORY.OPEN_PACKAGES): grant only the permissions that schema already has.
+        var seeded = (await db.Permissions.AsNoTracking().Select(p => p.Id).ToListAsync(token)).ToHashSet();
+        foreach (var permission in PermissionCatalog.Entries.Where(p => p.DefaultRoles.Contains("STORE_OWNER") && seeded.Contains(p.Id)))
             db.RolePermissions.Add(new RolePermission(ownerRole.Id, permission.Id, true));
         await db.SaveChangesAsync(token);
         var prices = scope.ServiceProvider.GetRequiredService<IPriceListService>();
         var list = await prices.CreateAsync(new("PRICE", "Price", Clock.UtcNow.AddDays(-1), IsWalkInDefault: true), token);
         await prices.UpsertItemsAsync(list.Id, new([new(StoreProductId, PackagingId, 1_000_000)]), token);
         await prices.ActivateAsync(list.Id, token);
+        foreach (var (table, column) in temporaryColumns)
+            await db.Database.ExecuteSqlRawAsync($"ALTER TABLE \"{table}\" DROP COLUMN \"{column}\"", token);
     }
+
+    // Columns of today's model missing from the tables this (older) schema already has, added as nullable.
+    // Table and column names come from the EF model, never from user input.
+    private async Task<List<(string Table, string Column)>> AddMissingColumnsAsync(AgriSageDbContext db, CancellationToken token)
+    {
+        var existing = new HashSet<(string, string)>();
+        var connection = db.Database.GetDbConnection();
+        await db.Database.OpenConnectionAsync(token);
+        try
+        {
+            await using var query = connection.CreateCommand();
+            query.CommandText = "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = @schema";
+            var schema = query.CreateParameter();
+            schema.ParameterName = "schema";
+            schema.Value = _schema;
+            query.Parameters.Add(schema);
+            await using var reader = await query.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) existing.Add((reader.GetString(0), reader.GetString(1)));
+        }
+        finally { await db.Database.CloseConnectionAsync(); }
+
+        var tables = existing.Select(c => c.Item1).ToHashSet();
+        var added = new List<(string Table, string Column)>();
+        foreach (var entity in db.Model.GetEntityTypes())
+        {
+            if (entity.GetTableName() is not { } table || !tables.Contains(table)) continue;
+            var store = StoreObjectIdentifier.Table(table, entity.GetSchema());
+            foreach (var property in entity.GetProperties())
+            {
+                if (property.GetColumnName(store) is not { } column || existing.Contains((table, column)) || added.Contains((table, column))) continue;
+                await db.Database.ExecuteSqlRawAsync($"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {property.GetColumnType()} NULL", token);
+                added.Add((table, column));
+            }
+        }
+        return added;
+    }
+
     public async Task<OrderResponse> OrderAsync(long quantity, CancellationToken token)
     {
         using var s = Scope();
