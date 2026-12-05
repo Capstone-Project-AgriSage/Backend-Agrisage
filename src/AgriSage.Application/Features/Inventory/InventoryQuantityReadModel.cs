@@ -10,6 +10,29 @@ public sealed record InventoryQuantityMetadata(string BaseUnit, StockDisplayPack
 // Display-only projections; all quantities remain in the original base units.
 public static class InventoryQuantityReadModel
 {
+    // Catalog/configuration screens need packaging metadata without reading physical stock or a business date.
+    public static async Task<IReadOnlyDictionary<Guid, StockDisplayPackaging?>> LoadDisplayAsync(
+        IAgriSageDbContext context, IReadOnlyCollection<Guid> ids, CancellationToken token)
+    {
+        var products = await context.StoreProducts.AsNoTracking().Where(p => ids.Contains(p.Id))
+            .Select(p => new {
+                p.Id,
+                Unit = p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "",
+                BaseName = p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.PackagingName).FirstOrDefault(),
+                Levels = p.Product.Packagings.Where(u => u.Status == "ACTIVE" && (u.IsBaseUnit || u.IsSaleUnit || u.IsPurchaseUnit))
+                    .Select(u => new { u.Unit.Code, u.ConversionToBase, u.PackagingName, u.IsBaseUnit, u.IsSaleUnit }).ToList()
+            }).ToListAsync(token);
+        return products.ToDictionary(p => p.Id, p => {
+            var measured = InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit);
+            var chosen = measured
+                ? p.Levels.Where(l => !l.IsBaseUnit && !InventoryDisplayUnits.MeasuredUnits.Contains(l.Code))
+                    .OrderByDescending(l => l.IsSaleUnit).ThenBy(l => l.ConversionToBase).FirstOrDefault()
+                : p.Levels.OrderByDescending(l => l.ConversionToBase).FirstOrDefault();
+            return chosen is null ? null : new StockDisplayPackaging(chosen.Code, chosen.ConversionToBase,
+                p.Levels.OrderBy(l => l.ConversionToBase).Select(l => new StockPackagingLevel(l.Code, l.ConversionToBase, l.PackagingName)).ToArray(), p.BaseName);
+        });
+    }
+
     public static async Task<IReadOnlyDictionary<Guid, InventoryQuantityMetadata>> LoadAsync(
         IAgriSageDbContext context, IReadOnlyCollection<Guid> ids, DateOnly today, CancellationToken token)
     {
@@ -17,6 +40,10 @@ public static class InventoryQuantityReadModel
             .Select(p => new {
                 p.Id,
                 Unit = p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "",
+                BaseName = p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.PackagingName).FirstOrDefault(),
+                Levels = p.Product.Packagings.Where(u => u.Status == "ACTIVE" && (u.IsBaseUnit || u.IsSaleUnit || u.IsPurchaseUnit))
+                    .OrderBy(u => u.ConversionToBase).ThenBy(u => u.Id)
+                    .Select(u => new StockPackagingLevel(u.Unit.Code, u.ConversionToBase, u.PackagingName)).ToList(),
                 Pack = p.Product.Packagings.Where(u => !u.IsBaseUnit && u.Status == "ACTIVE"
                         && (u.IsSaleUnit || u.IsPurchaseUnit) && !InventoryDisplayUnits.MeasuredUnits.Contains(u.Unit.Code))
                     .OrderByDescending(u => u.IsSaleUnit).ThenBy(u => u.ConversionToBase).ThenBy(u => u.Id)
@@ -30,7 +57,11 @@ public static class InventoryQuantityReadModel
                 l.Balance.LooseBaseQuantity, l.Balance.WholeReservedBaseQuantity }).ToListAsync(token);
         var groups = lots.ToLookup(l => l.StoreProductId);
         return products.ToDictionary(p => p.Id, p => {
-            var display = InventoryDisplayUnits.Packaging(p.Unit, p.Pack is null ? null : new(p.Pack.Unit, p.Pack.ConversionToBase));
+            var measured = InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit);
+            var largest = p.Levels.OrderByDescending(level => level.ConversionToBase).FirstOrDefault();
+            var display = measured
+                ? p.Pack is null ? null : new StockDisplayPackaging(p.Pack.Unit, p.Pack.ConversionToBase, p.Levels, p.BaseName)
+                : largest is null ? null : new StockDisplayPackaging(largest.UnitCode, largest.ConversionToBase, p.Levels, p.BaseName);
             if (!tracked.Contains(p.Id)) return new InventoryQuantityMetadata(p.Unit, display, null);
             var ours = groups[p.Id].ToArray();
             var known = ours.Where(l => l.StockPackagingId == p.Pack!.Id && l.StockPackagingConversion == p.Pack.ConversionToBase
@@ -50,5 +81,14 @@ public static class InventoryQuantityReadModel
                 confirmed ? known.Sum(l => l.WholePackageCount!.Value - l.WholeReservedBaseQuantity / conversion) : null,
                 confirmed ? known.Sum(l => l.LooseBaseQuantity!.Value - (l.QuantityReserved - l.WholeReservedBaseQuantity)) : null));
         });
+    }
+
+    public static async Task<IReadOnlyDictionary<Guid, InventoryQuantityMetadata>> LoadForLotsAsync(
+        IAgriSageDbContext context, IReadOnlyCollection<Guid> lotIds, DateOnly today, CancellationToken token)
+    {
+        var lots = await context.InventoryLots.AsNoTracking().Where(l => lotIds.Contains(l.Id))
+            .Select(l => new { l.Id, l.StoreProductId }).ToListAsync(token);
+        var metadata = await LoadAsync(context, lots.Select(l => l.StoreProductId).Distinct().ToArray(), today, token);
+        return lots.Where(l => metadata.ContainsKey(l.StoreProductId)).ToDictionary(l => l.Id, l => metadata[l.StoreProductId]);
     }
 }

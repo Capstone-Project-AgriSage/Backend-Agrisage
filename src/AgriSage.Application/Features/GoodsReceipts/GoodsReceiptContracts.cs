@@ -79,7 +79,8 @@ public sealed record GoodsReceiptItemResponse(
     DateOnly? ExpiryDate,
     Guid? InventoryLotId,
     string? Note,
-    long ReturnedBaseQuantity = 0, string BaseUnit = "", string UnitCode = "");
+    long ReturnedBaseQuantity = 0, string BaseUnit = "", string UnitCode = "",
+    AgriSage.Application.Features.Inventory.StockDisplayPackaging? DisplayPackaging = null);
 
 public sealed record PlannedReceiptItem(Guid StoreProductId, Guid ProductId, Guid ProductPackagingId,
     string ProductName, string Sku, string PurchaseUnit, string BaseUnit, long RemainingBaseQuantity,

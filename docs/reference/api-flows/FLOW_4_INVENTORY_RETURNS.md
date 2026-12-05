@@ -19,6 +19,13 @@ unit and converts input back to exact whole base-unit quantities before PUT. All
 quantities retain their existing meaning; unit metadata does not change historical stock or packaging conversions.
 An unconfigured target is not invented when sales history is insufficient.
 
+POST `/api/inventory/replenishment/{storeProductId}/preview` provides a read-only DEMAND_BASED
+preview for unsaved leadTimeDays (0–365), safetyStockBase (>=0), targetCoverageDays (1–90),
+and fallbackMinStockLevelBase (nullable >=0). It requires STORE_PRODUCTS.UPDATE, uses the same
+90 completed days, stock, pending receipts, seasonal targets and purchase rounding as planning,
+and returns {item, orderThresholdBaseQuantity, generatedAt, fromDate, toDate}. Disabled planning
+can be simulated without enabling it. No configuration, stock or documents are saved.
+
 New GET `/api/inventory/replenishment/{suggestions|stockout|forecast|seasonal}` accepts search,
 categoryId, storeProductId, priority, reason, dataStatus, historyDays (14–365, default 90),
 horizonDays (1–90, default 30), page/pageSize and sortBy (priority|name|stockout|quantity), descending.
@@ -181,7 +188,7 @@ receipts count as received. Reversals and supplier returns for replacement reope
 | 1 | Download the template, fill it, preview, import | `GET /api/goods-receipts/import-template`, `POST /import/preview`, `POST /import` | DRAFT receipt with validated lines |
 | 2 | Confirm receipt or route exceptions to the Store Owner | `POST /api/goods-receipts/{id}/submit`, `POST /api/goods-receipts/{id}/confirm` | CONFIRMED and posted, or PENDING_APPROVAL before posting |
 | 3 | Stock overview and alerts | `GET /api/inventory/stock-summary`, `GET /api/inventory/alerts` | low stock, expiring and expired lots |
-| 4 | Mark expired lots | `POST /api/inventory/lots/expire-due` | lots EXPIRED (never sold anyway) |
+| 4 | Automatically expire lots | OperationsWorker (`BackgroundJobs.ExpireLots=true`, every 600 seconds) | ACTIVE lots past their recorded expiry become EXPIRED; no owner action |
 | 5 | Write off expired / damaged goods | `POST /api/inventory/adjustments` | ADJUSTMENT_OUT at average cost |
 | 6 | Stocktake: create, count, a sale happens meanwhile, refresh stale lines, complete | `/api/stocktakes…` | ADJUSTMENT_IN / OUT for the differences |
 | 7 | Stock card of one product and the period report | `GET /api/inventory/stock-card`, `GET /api/reports/inventory-movement` | opening + every movement = closing |
@@ -656,7 +663,7 @@ their expiry.
 | D5 | Delivery incidents that move stock are posted through `POST /api/inventory/adjustments` and linked by L2 |
 | F-D4 | Every refund endpoint belongs to L4 |
 | F-D5 | Reports are Manage-only and owned by the flow whose data they read |
-| F-D6 | Lots are marked EXPIRED by `POST /api/inventory/lots/expire-due`; sale/reservation checks still use the expiry date |
+| F-D6 | OperationsWorker automatically marks ACTIVE lots EXPIRED when expiry < today (Vietnam business date), at startup and every 600 seconds. The UI has no manual expiry action. Sale/reservation checks use the expiry date immediately; the existing `POST /api/inventory/lots/expire-due` remains available for compatibility. |
 | F-D7 | Excel import uses ClosedXML 0.105.1 (MIT, approved 2026-10-03), only inside `Infrastructure/Spreadsheets`; F4.3 was done by the lead |
 
 
@@ -778,3 +785,17 @@ Staff and Delivery Staff.
 
 Out of scope: live location of pickup trips, pickup fees, pickups for exchanges (added separately on 2026-12-02:
 EXCHANGES.md, "exchange at home").
+# Packaging display metadata (2026-12-05)
+
+Inventory quantity responses may include `displayPackaging.levels` (active configured
+packagings: unit code, conversion to the original base unit, packaging name) and
+`displayPackaging.basePackagingName`. This additive read metadata is shared by stock,
+alerts, lots, movement details, replenishment, stocktakes and inventory reports.
+It does not change base quantities, purchase units, costs, reservations or eligibility.
+For count-based products, carton/box breakdowns are labelled as equivalents: they do
+not assert an observed number of sealed cartons. For measured products, physical
+bag/loose counts still require the existing packaging confirmation. Content such as
+20 g/pack or 100 ml/bottle is shown only when explicitly present in catalog packaging
+names; missing levels or content are not invented.
+
+Demand-based configuration (2026-12-05): `autoSafetyStock` is an optional persisted boolean (false for existing records). When enabled, effective safety = ceil(average daily net sales × leadTimeDays), recalculated for each planning run. Manual safety is retained when switching modes. Sparse history uses fallback minimum, not an invented sales rate. Preview accepts `autoSafetyStock` and returns `effectiveSafetyStockBase`; preview and saved planning use the same domain calculation.

@@ -32,6 +32,9 @@ public sealed class StoreProduct : SoftDeletableEntity
     public long? TargetStockLevelBase { get; private set; }
     public int LeadTimeDays { get; private set; } = 7;
     public long SafetyStockBase { get; private set; }
+    public bool AutoSafetyStock { get; private set; }
+
+    public void ConfigureAutoSafetyStock(bool enabled) => AutoSafetyStock = enabled;
     public int TargetCoverageDays { get; private set; } = 14;
     public string ReplenishmentMethod { get; private set; } = "MIN_MAX";
     // Legacy columns retained for existing data. Planning does not use these values.

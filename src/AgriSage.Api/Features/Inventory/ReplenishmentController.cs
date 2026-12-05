@@ -8,6 +8,9 @@ namespace AgriSage.Api.Features.Inventory;
 [ApiController, Route("api/inventory/replenishment"), Authorize(Roles = ApiRoles.Manage)]
 public sealed class ReplenishmentController(IReplenishmentService service) : ControllerBase
 {
+    [HttpPost("{storeProductId:guid}/preview")]
+    public Task<ReplenishmentPreview> Preview(Guid storeProductId, [FromBody] ReplenishmentPreviewRequest request,
+        CancellationToken token) => service.PreviewAsync(storeProductId, request, token);
     [HttpGet("suggestions")]
     public Task<ReplenishmentPage> Suggestions([FromQuery] ReplenishmentRequest request, CancellationToken token) => service.GetAsync("suggestions", request, token);
     [HttpGet("stockout")]

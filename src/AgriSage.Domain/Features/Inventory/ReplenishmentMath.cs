@@ -8,6 +8,9 @@ public static class ReplenishmentMath
 
     public static long CeilingQuantity(decimal value) => checked((long)decimal.Ceiling(Math.Max(0m, value)));
 
+    public static long EffectiveSafetyStock(bool automatic, long manual, decimal? demand, int leadDays) =>
+        automatic ? demand is { } rate ? CeilingQuantity(rate * leadDays) : 0 : manual;
+
     public static long? Target(long? fixedTarget, long? minimum, decimal? demand, int leadDays,
         int coverageDays, long safety, long? seasonalTarget)
     {

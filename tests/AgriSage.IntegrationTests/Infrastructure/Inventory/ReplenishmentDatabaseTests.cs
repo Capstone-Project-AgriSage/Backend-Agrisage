@@ -67,6 +67,31 @@ public class ReplenishmentDatabaseTests
         Assert.Equal("SUFFICIENT", row.DataStatus);
         Assert.Equal(30, row.Forecast.Count);
         Assert.Contains("LOW_STOCK", row.ReasonCodes);
+        var preview = await service.PreviewAsync(product.Id, new(7, 10, 14), Token);
+        var daily = 150m / 35;
+        Assert.Equal(daily * 7 + 10, preview.OrderThresholdBaseQuantity);
+        Assert.Equal((long)decimal.Ceiling(daily * 21 + 10), preview.Item.TargetBaseQuantity);
+        Assert.Equal(84, preview.Item.SuggestedBaseQuantity);
+        Assert.Equal(beforeSettings.Replenishment, (await products.GetAsync(product.Id, Token)).Replenishment);
+        Assert.Equal(20, lot.Balance.QuantityOnHand);
+        Assert.False(db.ChangeTracker.HasChanges());
+        var autoPreview = await service.PreviewAsync(product.Id, new(7, 10, 14, AutoSafetyStock: true), Token);
+        Assert.Equal((long)decimal.Ceiling(daily * 7), autoPreview.EffectiveSafetyStockBase);
+        var automatic = await products.UpdateAsync(product.Id, new(null, 30,
+            new(true, 80, 7, 10, 14, "DEMAND_BASED", AutoSafetyStock: true)), Token);
+        Assert.True(automatic.Replenishment!.AutoSafetyStock);
+        var automaticForecast = Assert.Single((await service.GetAsync("forecast", new() { StoreProductId = product.Id }, Token)).Items);
+        Assert.Equal(autoPreview.Item.TargetBaseQuantity, automaticForecast.TargetBaseQuantity);
+        Assert.Equal(autoPreview.Item.SuggestedBaseQuantity, automaticForecast.SuggestedBaseQuantity);
+        Assert.Equal(10, automatic.Replenishment.SafetyStockBase);
+        await products.UpdateAsync(product.Id, new(beforeSettings.StoreSku, beforeSettings.MinStockLevelBase,
+            beforeSettings.Replenishment! with { AutoSafetyStock = false }), Token);
+        product.ConfigureReplenishment(false, 80, 4, 10, 10);
+        await db.SaveChangesAsync(Token);
+        Assert.Equal(84, (await service.PreviewAsync(product.Id, new(7, 10, 14), Token)).Item.SuggestedBaseQuantity);
+        Assert.False((await products.GetAsync(product.Id, Token)).Replenishment!.Enabled);
+        product.ConfigureReplenishment(true, 80, 4, 10, 10);
+        await db.SaveChangesAsync(Token);
         await products.UpdateAsync(product.Id, new(null, 20, new(true, 80, 4, 10, 10, "MIN_MAX")), Token);
         Assert.Empty((await service.GetAsync("suggestions", new() { Search = "PLAN-A" }, Token)).Items);
         await products.UpdateAsync(product.Id, new(null, 30, new(true, 80, 4, 10, 10, "MIN_MAX")), Token);
@@ -87,6 +112,11 @@ public class ReplenishmentDatabaseTests
         Assert.Null(unavailable.SuggestedBaseQuantity);
         Assert.Null(unavailable.ExpectedDemandBaseQuantity);
         Assert.Contains("NEEDS_CONFIGURATION", unavailable.ReasonCodes);
+        var unknownPreview = await service.PreviewAsync(emptyStoreProduct.Id, new(7, 0, 14), Token);
+        Assert.Null(unknownPreview.Item.SuggestedBaseQuantity);
+        var fallbackPreview = await service.PreviewAsync(emptyStoreProduct.Id, new(7, 0, 14, 100), Token);
+        Assert.Null(fallbackPreview.Item.AverageDailySales);
+        Assert.Equal(100, fallbackPreview.Item.SuggestedBaseQuantity);
         var fallbackSettings = await products.UpdateAsync(emptyStoreProduct.Id, new(null, null,
             new(Method: "DEMAND_BASED", FallbackMinStockLevelBase: 100)), Token);
         Assert.Equal(100, fallbackSettings.Replenishment!.FallbackMinStockLevelBase);
@@ -125,6 +155,7 @@ public class ReplenishmentDatabaseTests
         Assert.Equal(2, seasonal.Seasons.Count);
         Assert.Equal("HIGH", seasonal.Priority);
         Assert.Contains("SEASONAL", seasonal.ReasonCodes);
+        Assert.Equal(200, (await service.PreviewAsync(product.Id, new(7, 10, 14), Token)).Item.TargetBaseQuantity);
         Assert.Equal(row.Forecast.ToArray(), seasonal.Forecast.ToArray());
         Assert.Equal(row.EstimatedStockoutDate, seasonal.EstimatedStockoutDate);
         await db.Database.ExecuteSqlInterpolatedAsync(

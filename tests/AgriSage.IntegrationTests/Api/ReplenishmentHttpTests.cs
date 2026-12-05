@@ -102,6 +102,8 @@ public class ReplenishmentHttpTests : IClassFixture<StaffHttpTests.StaffApiFacto
     }
     private sealed class PlanningStub : IReplenishmentService
     {
+        public Task<ReplenishmentPreview> PreviewAsync(Guid storeProductId, ReplenishmentPreviewRequest request, CancellationToken token)
+            => Task.FromResult<ReplenishmentPreview>(null!);
         public string? View { get; private set; }
         public ReplenishmentRequest? Request { get; private set; }
         public Task<ReplenishmentPage> GetAsync(string view, ReplenishmentRequest request, CancellationToken token)
@@ -110,6 +112,38 @@ public class ReplenishmentHttpTests : IClassFixture<StaffHttpTests.StaffApiFacto
             return Task.FromResult(new ReplenishmentPage([], request.Page, request.PageSize, 21,
                 new(21, 5, 5, 1, 1, 2), DateTimeOffset.UtcNow, new(2026, 10, 1), new(2026, 10, 31), request.HorizonDays));
         }
+    }
+
+    [Theory]
+    [InlineData(null, HttpStatusCode.Unauthorized)]
+    [InlineData("FARMER", HttpStatusCode.Forbidden)]
+    [InlineData("DELIVERY_STAFF", HttpStatusCode.Forbidden)]
+    [InlineData("SALES_STAFF", HttpStatusCode.Forbidden)]
+    [InlineData("STORE_OWNER", HttpStatusCode.NoContent)]
+    public async Task Unsaved_preview_requires_configuration_permission(string? role, HttpStatusCode expected)
+    {
+        await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureServices(s => {
+            s.RemoveAll<IReplenishmentService>(); s.AddSingleton<IReplenishmentService>(new PlanningStub());
+        }));
+        using var client = Client(app, role);
+        using var response = await client.PostAsJsonAsync($"/api/inventory/replenishment/{Guid.NewGuid()}/preview",
+            new ReplenishmentPreviewRequest(7, 0, 14), Token);
+        Assert.Equal(expected, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(-1, 0, 14, null)]
+    [InlineData(366, 0, 14, null)]
+    [InlineData(7, -1, 14, null)]
+    [InlineData(7, 0, 0, null)]
+    [InlineData(7, 0, 91, null)]
+    [InlineData(7, 0, 14, -1L)]
+    public async Task Invalid_preview_is_rejected_before_database_access(int lead, long safety, int coverage, long? fallback)
+    {
+        using var client = Client(factory, "STORE_OWNER");
+        using var response = await client.PostAsJsonAsync($"/api/inventory/replenishment/{Guid.NewGuid()}/preview",
+            new ReplenishmentPreviewRequest(lead, safety, coverage, fallback), Token);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]

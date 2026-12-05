@@ -19,7 +19,9 @@ public sealed record InventoryAlertsRequest : PaginationRequest
     public int WithinDays { get; init; } = 30;
 }
 
-public sealed record StockDisplayPackaging(string UnitCode, long ConversionToBase);
+public sealed record StockPackagingLevel(string UnitCode, long ConversionToBase, string? PackagingName);
+public sealed record StockDisplayPackaging(string UnitCode, long ConversionToBase,
+    IReadOnlyList<StockPackagingLevel>? Levels = null, string? BasePackagingName = null, bool IsHistoricalSnapshot = false);
 public sealed record StockPackagingSummary(bool Confirmed, long? WholePackageCount, long? AvailableWholePackageCount,
     long? LooseBaseQuantity, long? AvailableLooseBaseQuantity, long UnverifiedBaseQuantity,
     long? ReservedWholePackageCount = null, long? ReservedLooseBaseQuantity = null,

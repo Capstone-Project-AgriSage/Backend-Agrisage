@@ -62,8 +62,10 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
 
         var today = BusinessCalendar.Today(clock.UtcNow);
         var modes = await LotPackagingPolicy.LoadAsync(context, rows.Select(r => r.StoreProductId).Distinct().ToArray(), cancellationToken);
+        var metadata = await InventoryQuantityReadModel.LoadAsync(context, rows.Select(r => r.StoreProductId).Distinct().ToArray(), today, cancellationToken);
         await read.CommitAsync(cancellationToken);
-        return new PagedResult<InventoryLotResponse>(rows.Select(r => ToResponse(r, today, modes.GetValueOrDefault(r.StoreProductId))).ToList(), request.Page, request.PageSize, total);
+        return new PagedResult<InventoryLotResponse>(rows.Select(r => ToResponse(r, today, modes.GetValueOrDefault(r.StoreProductId))
+            with { DisplayPackaging = metadata.GetValueOrDefault(r.StoreProductId)?.DisplayPackaging }).ToList(), request.Page, request.PageSize, total);
     }
 
     public async Task<InventoryLotResponse> GetLotAsync(Guid id, CancellationToken cancellationToken)
@@ -75,8 +77,10 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
             ?? throw new NotFoundException("Inventory lot", id);
 
         var modes = await LotPackagingPolicy.LoadAsync(context, [row.StoreProductId], cancellationToken);
+        var metadata = await InventoryQuantityReadModel.LoadAsync(context, [row.StoreProductId], BusinessCalendar.Today(clock.UtcNow), cancellationToken);
         await read.CommitAsync(cancellationToken);
-        return ToResponse(row, BusinessCalendar.Today(clock.UtcNow), modes.GetValueOrDefault(row.StoreProductId));
+        return ToResponse(row, BusinessCalendar.Today(clock.UtcNow), modes.GetValueOrDefault(row.StoreProductId))
+            with { DisplayPackaging = metadata.GetValueOrDefault(row.StoreProductId)?.DisplayPackaging };
     }
 
     public async Task<InventoryLotResponse> ChangeLotStatusAsync(Guid id, ChangeLotStatusRequest request, CancellationToken cancellationToken)
@@ -197,6 +201,9 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
                 item.TotalCostValueAfter, item.Note,
                 lot.StoreProduct.Product.Packagings.Where(p => p.IsBaseUnit).Select(p => p.Unit.Code).FirstOrDefault()))
             .ToListAsync(cancellationToken);
+        var quantityMetadata = await InventoryQuantityReadModel.LoadForLotsAsync(context,
+            items.Select(item => item.InventoryLotId).Distinct().ToArray(), BusinessCalendar.Today(clock.UtcNow), cancellationToken);
+        items = items.Select(item => item with { DisplayPackaging = quantityMetadata.GetValueOrDefault(item.InventoryLotId)?.DisplayPackaging }).ToList();
         var key = StockMovementReferences.Key(movement.GoodsReceiptId, movement.OrderId, movement.DeliveryId,
             movement.StocktakeId, movement.SalesReturnId, movement.ReversalOfMovementId);
         var numbers = await StockMovementReferences.LoadAsync(context, [key], cancellationToken);

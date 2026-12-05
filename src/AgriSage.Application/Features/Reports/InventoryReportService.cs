@@ -142,6 +142,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         var operatorIds = entries.Select(entry => entry.OperatorId).Distinct().ToArray();
         var operators = await context.Users.AsNoTracking().Where(user => operatorIds.Contains(user.Id))
             .Select(user => new { user.Id, user.FullName }).ToDictionaryAsync(user => user.Id, user => user.FullName, cancellationToken);
+        var quantityMetadata = await InventoryQuantityReadModel.LoadAsync(context, [product.Id], BusinessCalendar.Today(clock.UtcNow), cancellationToken);
         await snapshot.CommitAsync(cancellationToken);
         var lines = entries.Select(l =>
         {
@@ -154,7 +155,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         }).ToList();
         return new(product.Id, product.Sku, product.Name, product.Unit, from, to, opening, lines,
             totalIn.HasValue ? opening + totalIn.Value - totalOut!.Value : balance,
-            totalIn, totalOut, request.Page, request.PageSize, total, InventoryDisplayUnits.Packaging(product.Unit, product.DisplayPackaging));
+            totalIn, totalOut, request.Page, request.PageSize, total, quantityMetadata.GetValueOrDefault(product.Id)?.DisplayPackaging);
     }
 
     private static (string Type, Guid Id)? ReferenceKey(LedgerEntry e) =>
@@ -175,7 +176,9 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
                             select new { g.Key.ProductId, g.Key.Opening, g.Key.Type, Quantity = g.Sum(l => l.Quantity), Value = g.Sum(l => l.Cost) })
             .ToListAsync(cancellationToken);
         var byProduct = totals.ToLookup(t => t.ProductId);
-        var rows = (await products.OrderBy(p => p.Sku).ThenBy(p => p.Id).ToListAsync(cancellationToken)).Select(p =>
+        var productRows = await products.OrderBy(p => p.Sku).ThenBy(p => p.Id).ToListAsync(cancellationToken);
+        var metadata = await InventoryQuantityReadModel.LoadAsync(context, productRows.Select(p => p.Id).ToArray(), BusinessCalendar.Today(clock.UtcNow), cancellationToken);
+        var rows = productRows.Select(p =>
         {
             var values = byProduct[p.Id].ToList();
             var opening = values.Where(v => v.Opening).ToList();
@@ -188,7 +191,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
                 opening.Sum(v => v.Quantity), CostRounding.RoundMoney(opening.Sum(v => v.Value)),
                 Bucket(StockMovementType.StockIn), Bucket(StockMovementType.ReturnIn), Bucket(StockMovementType.AdjustmentIn),
                 Bucket(StockMovementType.Sale), Bucket(StockMovementType.AdjustmentOut), Bucket(StockMovementType.Reversal),
-                values.Sum(v => v.Quantity), CostRounding.RoundMoney(values.Sum(v => v.Value)), InventoryDisplayUnits.Packaging(p.Unit, p.DisplayPackaging));
+                values.Sum(v => v.Quantity), CostRounding.RoundMoney(values.Sum(v => v.Value)), metadata.GetValueOrDefault(p.Id)?.DisplayPackaging);
         }).ToList();
         return new(from, to, rows, new(rows.Sum(r => r.OpeningValue), rows.Sum(r => r.StockIn.Value),
             rows.Sum(r => r.ReturnIn.Value), rows.Sum(r => r.AdjustmentIn.Value), rows.Sum(r => r.Sale.Value),
@@ -223,7 +226,7 @@ public sealed class InventoryReportService(IAgriSageDbContext context, IDateTime
         var rows = data.Select(d => new InventoryValuationReportRow(d.Product.Id, d.Product.Sku, d.Product.Name,
             d.Product.Category, d.Quantity, d.Quantity == 0 ? null : CostRounding.RoundUnitCost(d.Value / d.Quantity),
             CostRounding.RoundMoney(d.Value), CostRounding.RoundMoney(d.Expired), d.Product.Unit,
-            InventoryDisplayUnits.Packaging(d.Product.Unit, d.Product.DisplayPackaging), metadata.GetValueOrDefault(d.Product.Id)?.Packaging)).ToList();
+            metadata.GetValueOrDefault(d.Product.Id)?.DisplayPackaging, metadata.GetValueOrDefault(d.Product.Id)?.Packaging)).ToList();
         var categories = data.Select((d, i) => new { d.Product.CategoryId, d.Product.Category, Value = rows[i].StockValue })
             .GroupBy(d => new { d.CategoryId, d.Category }).OrderBy(g => g.Key.Category)
             .Select(g => new InventoryValuationCategory(g.Key.CategoryId, g.Key.Category, g.Sum(d => d.Value))).ToList();

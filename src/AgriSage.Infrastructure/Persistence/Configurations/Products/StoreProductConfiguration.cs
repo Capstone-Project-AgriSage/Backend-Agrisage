@@ -21,6 +21,7 @@ internal sealed class StoreProductConfiguration : EntityConfiguration<StoreProdu
         builder.Property(p => p.LeadTimeDays).HasDbDefault(7);
         builder.Property(p => p.TargetCoverageDays).HasDbDefault(14);
         builder.Property(p => p.SafetyStockBase).HasDbDefault(0L);
+        builder.Property(p => p.AutoSafetyStock).HasDbDefault(false);
         builder.Property(p => p.ReplenishmentMethod).HasMaxLength(12).HasDbDefault("MIN_MAX");
         builder.HasReference<StoreProduct, Supplier>(p => p.PreferredSupplierId);
         builder.ToTable(t => t.HasCheckConstraint("ck_store_product_fallback_min_stock",

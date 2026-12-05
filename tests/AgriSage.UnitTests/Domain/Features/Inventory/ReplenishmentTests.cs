@@ -8,6 +8,36 @@ namespace AgriSage.UnitTests.Domain.Features.Inventory;
 
 public class ReplenishmentTests
 {
+    [Fact]
+    public void Automatic_safety_matches_the_sales_velocity_example_and_purchase_rounding()
+    {
+        var rate = ReplenishmentMath.DailyDemand(180, 90, 30);
+        var safety = ReplenishmentMath.EffectiveSafetyStock(true, 99, rate, 7);
+        Assert.Equal(14, safety);
+        Assert.Equal(28m, rate * 7 + safety);
+        var target = ReplenishmentMath.Target(null, null, rate, 7, 14, safety, null);
+        Assert.Equal(56, target);
+        Assert.Equal(80, ReplenishmentMath.PurchaseQuantity(target, 10, 40));
+        Assert.Equal(28, ReplenishmentMath.EffectiveSafetyStock(true, 99, 4, 7));
+        Assert.Equal(3, ReplenishmentMath.EffectiveSafetyStock(true, 99, 0.3m, 7));
+        Assert.Equal(0, ReplenishmentMath.EffectiveSafetyStock(true, 99, null, 7));
+        Assert.Equal(0, ReplenishmentMath.EffectiveSafetyStock(true, 99, 2, 0));
+        Assert.Equal(99, ReplenishmentMath.EffectiveSafetyStock(false, 99, 2, 7));
+    }
+
+    [Fact]
+    public void Automatic_mode_keeps_the_manual_safety_setting_for_switching_back()
+    {
+        var product = new StoreProduct(Guid.NewGuid(), Guid.NewGuid());
+        product.ConfigureReplenishment(true, null, 7, 9, 14);
+        Assert.False(product.AutoSafetyStock);
+        product.ConfigureAutoSafetyStock(true);
+        Assert.True(product.AutoSafetyStock);
+        Assert.Equal(9, product.SafetyStockBase);
+        product.ConfigureAutoSafetyStock(false);
+        Assert.Equal(9, product.SafetyStockBase);
+    }
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(10, 12)]

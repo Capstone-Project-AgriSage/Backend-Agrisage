@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Stocktakes;
 
-public sealed class StocktakeQueries(IAgriSageDbContext context)
+public sealed class StocktakeQueries(IAgriSageDbContext context, IDateTimeProvider? clock = null)
 {
     public async Task<PagedResult<StocktakeHistoryEntry>> HistoryAsync(Guid id, PaginationRequest request, CancellationToken token)
     {
@@ -106,13 +106,17 @@ public sealed class StocktakeQueries(IAgriSageDbContext context)
                               lot.LotNumber,
                               lot.ExpiryDate,
                               BaseUnit = lot.StoreProduct.Product.Packagings.Where(p => p.IsBaseUnit && p.DeletedAt == null)
-                                  .Select(p => p.Unit.Name).FirstOrDefault()
+                                  .Select(p => p.Unit.Code).FirstOrDefault()
                           }).ToListAsync(token);
+        var metadata = await AgriSage.Application.Features.Inventory.InventoryQuantityReadModel.LoadForLotsAsync(
+            context, rows.Select(r => r.Item.InventoryLotId).Distinct().ToArray(),
+            BusinessCalendar.Today(clock?.UtcNow ?? DateTimeOffset.UtcNow), token);
         var items = rows.Select(r => new StocktakeItemResponse(r.Item.Id, r.Item.InventoryLotId, r.Sku, r.ProductName,
             r.LotNumber, r.ExpiryDate, hidden ? 0 : r.Item.SystemQuantitySnapshot, r.Item.SnapshotAt, r.Item.CountedQuantity,
             hidden ? null : r.Item.DifferenceQuantity, hidden ? null : r.Item.UnitCostSnapshot,
             hidden ? null : r.Item.DifferenceCostValue, hidden ? null : r.Item.ReasonCode,
-            r.Item.Note, r.Item.CountedBy, r.Item.CountedAt, stale.Contains(r.Item.Id), r.BaseUnit)).ToList();
+            r.Item.Note, r.Item.CountedBy, r.Item.CountedAt, stale.Contains(r.Item.Id), r.BaseUnit,
+            metadata.GetValueOrDefault(r.Item.InventoryLotId)?.DisplayPackaging)).ToList();
         var movements = await context.StockMovements.AsNoTracking().Where(m => m.StocktakeId == id)
             .OrderBy(m => m.MovementNumber).Select(m => new { m.Id, m.MovementNumber, m.MovementType }).ToListAsync(token);
         var assignedName = header.AssignedTo is { } assigned

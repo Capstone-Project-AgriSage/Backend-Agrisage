@@ -37,7 +37,7 @@ public sealed class PurchasePlanListRequestValidator : AbstractValidator<Purchas
 }
 public sealed record PurchasePlanLineView(Guid StoreProductId, Guid ProductPackagingId, long PurchaseQuantity,
     long ConversionToBase, long OrderedBaseQuantity, long ReceivedBaseQuantity, string ProductName, string Sku,
-    string PurchaseUnit, string BaseUnit, decimal? EstimatedUnitCost)
+    string PurchaseUnit, string BaseUnit, decimal? EstimatedUnitCost, StockDisplayPackaging? DisplayPackaging = null)
 {
     public long RemainingBaseQuantity => Math.Max(0, OrderedBaseQuantity - ReceivedBaseQuantity);
     public decimal? EstimatedAmount => PurchaseQuantity * EstimatedUnitCost;
@@ -139,7 +139,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
             .ToDictionaryAsync(p => p.Id, token);
         var packagingIds = plan.Lines.Select(line => line.ProductPackagingId).ToArray();
         var units = await context.ProductPackagings.IgnoreQueryFilters().AsNoTracking().Where(p => packagingIds.Contains(p.Id))
-            .Select(p => new { p.Id, p.Unit.Name }).ToDictionaryAsync(p => p.Id, p => p.Name, token);
+            .Select(p => new { p.Id, p.Unit.Name, p.Unit.Code }).ToDictionaryAsync(p => p.Id, token);
         var creator = await context.Users.IgnoreQueryFilters().AsNoTracking().Where(u => u.Id == plan.CreatedBy)
             .Select(u => u.FullName).FirstOrDefaultAsync(token);
         var replacements = from move in context.StockMovements.AsNoTracking()
@@ -158,12 +158,15 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
             .ToListAsync(token);
         var history = await ApprovalEvent.ReadAsync(context, store, id, "PURCHASE_PLAN", token,
             "PURCHASE_PLAN_SUBMITTED", "PURCHASE_PLAN_APPROVED", "PURCHASE_PLAN_REJECTED", "PURCHASE_PLAN_CLOSED_SHORT");
+        var packagingMetadata = await InventoryQuantityReadModel.LoadAsync(context, products, BusinessCalendar.Today(clock.UtcNow), token);
         await snapshot.CommitAsync(token);
         return new(plan.Id, plan.SupplierId, supplierName, plan.Status, plan.ExpectedOn, plan.OrderedAt,
             plan.Lines.OrderBy(line => line.Id).Select(line => new PurchasePlanLineView(
                 line.StoreProductId, line.ProductPackagingId, line.PurchaseQuantity, line.ConversionToBase,
                 line.OrderedBaseQuantity, line.ReceivedBaseQuantity, labels[line.StoreProductId].Name,
-                labels[line.StoreProductId].Sku, units[line.ProductPackagingId], labels[line.StoreProductId].BaseUnit, line.EstimatedUnitCost)).ToList(),
+                labels[line.StoreProductId].Sku, units[line.ProductPackagingId].Name, labels[line.StoreProductId].BaseUnit, line.EstimatedUnitCost,
+                InventoryPackagingSnapshots.ForTransaction(packagingMetadata.GetValueOrDefault(line.StoreProductId)?.DisplayPackaging,
+                    units[line.ProductPackagingId].Code, line.ConversionToBase))).ToList(),
             receipts.Select(r => new PurchasePlanReceipt(r.Id, r.ReceiptNumber, EnumText.Format(r.Status), r.ReceivedAt, r.Lines, r.ConfirmedAt)).ToList(),
             plan.PlanNumber, plan.Note, plan.CreatedAt, creator, plan.CommittedAt, plan.CreatedBy, history);
     }

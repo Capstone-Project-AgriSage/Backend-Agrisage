@@ -54,7 +54,7 @@ public sealed record InventoryLotResponse(
     long QuantityAvailable,
     decimal? AverageUnitCost,
     decimal TotalCostValue,
-    long SellableQuantity = 0, LotPackagingResponse? Packaging = null);
+    long SellableQuantity = 0, LotPackagingResponse? Packaging = null, StockDisplayPackaging? DisplayPackaging = null);
 
 public sealed record StockMovementListItem(
     Guid Id,
@@ -86,7 +86,7 @@ public sealed record StockMovementItemResponse(
     decimal TotalCostSnapshot,
     long? QuantityOnHandAfter,
     decimal? TotalCostValueAfter,
-    string? Note, string? BaseUnit = null)
+    string? Note, string? BaseUnit = null, StockDisplayPackaging? DisplayPackaging = null)
 {
     public long? QuantityOnHandBefore => QuantityOnHandAfter - QuantityDeltaBase;
 }

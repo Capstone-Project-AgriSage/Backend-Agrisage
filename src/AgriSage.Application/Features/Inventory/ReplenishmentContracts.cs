@@ -44,6 +44,21 @@ public sealed record ReplenishmentPage(IReadOnlyList<ReplenishmentItem> Items, i
 public interface IReplenishmentService
 {
     Task<ReplenishmentPage> GetAsync(string view, ReplenishmentRequest request, CancellationToken token);
+    Task<ReplenishmentPreview> PreviewAsync(Guid storeProductId, ReplenishmentPreviewRequest request, CancellationToken token);
+}
+public sealed record ReplenishmentPreviewRequest(int LeadTimeDays, long SafetyStockBase,
+    int TargetCoverageDays, long? FallbackMinStockLevelBase = null, bool AutoSafetyStock = false);
+public sealed record ReplenishmentPreview(ReplenishmentItem Item, decimal? OrderThresholdBaseQuantity,
+    DateTimeOffset GeneratedAt, DateOnly FromDate, DateOnly ToDate, long EffectiveSafetyStockBase = 0);
+public sealed class ReplenishmentPreviewRequestValidator : AbstractValidator<ReplenishmentPreviewRequest>
+{
+    public ReplenishmentPreviewRequestValidator()
+    {
+        RuleFor(r => r.LeadTimeDays).InclusiveBetween(0, 365);
+        RuleFor(r => r.SafetyStockBase).GreaterThanOrEqualTo(0);
+        RuleFor(r => r.TargetCoverageDays).InclusiveBetween(1, 90);
+        RuleFor(r => r.FallbackMinStockLevelBase).GreaterThanOrEqualTo(0);
+    }
 }
 public sealed class ReplenishmentRequestValidator : AbstractValidator<ReplenishmentRequest>
 {

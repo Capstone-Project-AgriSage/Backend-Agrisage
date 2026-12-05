@@ -1,5 +1,6 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Common.Exceptions;
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Features.Inventory;
 using Microsoft.EntityFrameworkCore;
@@ -8,7 +9,23 @@ namespace AgriSage.Application.Features.Inventory;
 
 public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDbContext context) : IReplenishmentService
 {
-    public async Task<ReplenishmentPage> GetAsync(string view, ReplenishmentRequest request, CancellationToken token)
+    public Task<ReplenishmentPage> GetAsync(string view, ReplenishmentRequest request, CancellationToken token)
+        => CalculateAsync(view, request, null, token);
+
+    public async Task<ReplenishmentPreview> PreviewAsync(Guid storeProductId, ReplenishmentPreviewRequest request, CancellationToken token)
+    {
+        var page = await CalculateAsync("forecast", new ReplenishmentRequest { StoreProductId = storeProductId,
+            HistoryDays = 90, HorizonDays = 1 }, request, token);
+        var item = page.Items.SingleOrDefault() ?? throw new NotFoundException("StoreProduct", storeProductId);
+        var rate = ReplenishmentMath.DailyDemand(item.SoldBaseQuantity, item.ObservedDays, item.SaleDays);
+        var safety = ReplenishmentMath.EffectiveSafetyStock(request.AutoSafetyStock, request.SafetyStockBase, rate, request.LeadTimeDays);
+        var threshold = rate.HasValue ? rate.Value * request.LeadTimeDays + safety
+            : (decimal?)request.FallbackMinStockLevelBase;
+        return new(item, threshold, page.GeneratedAt, page.FromDate, page.ToDate, safety);
+    }
+
+    private async Task<ReplenishmentPage> CalculateAsync(string view, ReplenishmentRequest request,
+        ReplenishmentPreviewRequest? preview, CancellationToken token)
     {
         // Receipt confirmation transfers quantity from the open plan to on-hand stock atomically.
         // Read both from one database snapshot, even when a receipt commits between the queries.
@@ -40,8 +57,11 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
         await read.CommitAsync(token);
         var incomingByProduct = openReceipts.ToLookup(line => line.StoreProductId);
         var rows = new List<ReplenishmentItem>();
-        foreach (var p in snapshot.Products.Where(p => p.Enabled))
+        foreach (var saved in snapshot.Products.Where(p => p.Enabled || preview is not null))
         {
+            var p = preview is null ? saved : saved with { Method = "DEMAND_BASED", Lead = preview.LeadTimeDays,
+                Safety = preview.SafetyStockBase, Coverage = preview.TargetCoverageDays,
+                FallbackMinimum = preview.FallbackMinStockLevelBase, AutoSafetyStock = preview.AutoSafetyStock };
             var productLots = lots[p.Id].ToArray();
             var onHand = productLots.Sum(l => l.OnHand);
             var reserved = productLots.Sum(l => l.Reserved);
@@ -59,6 +79,7 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
             var days = observed.TryGetValue(p.Id, out var first) ? Math.Clamp(today.DayNumber - first.DayNumber, 0, request.HistoryDays) : 0;
             var saleDays = sales[p.Id].Count(s => s.SaleQuantity > 0);
             var rate = ReplenishmentMath.DailyDemand(sold, days, saleDays);
+            p = p with { Safety = ReplenishmentMath.EffectiveSafetyStock(p.Method == "DEMAND_BASED" && p.AutoSafetyStock, p.Safety, rate, p.Lead) };
             var status = rate is null ? "INSUFFICIENT_HISTORY" : rate == 0 ? "NO_DEMAND" : "SUFFICIENT";
             var applicable = seasonal[p.Id].Where(r => r.StartsOn.DayNumber - today.DayNumber <= r.PrepareDays).ToArray();
             var seasonalTarget = applicable.Select(r => r.TargetStockLevelBase).Max();

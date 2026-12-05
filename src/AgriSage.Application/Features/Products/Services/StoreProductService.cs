@@ -71,7 +71,8 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new NotFoundException("Store product", id);
 
-        return ToResponse(row);
+        var display = await InventoryQuantityReadModel.LoadDisplayAsync(context, [row.Id], cancellationToken);
+        return ToResponse(row) with { DisplayPackaging = display.GetValueOrDefault(row.Id) };
     }
 
     public async Task<PagedResult<StoreProductResponse>> ListAsync(StoreProductListRequest request, CancellationToken cancellationToken)
@@ -109,7 +110,8 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
         var rows = await Project(query.OrderBy(sp => sp.Product.Name).ThenBy(sp => sp.Id).Skip(request.Skip).Take(request.PageSize))
             .ToListAsync(cancellationToken);
 
-        return new PagedResult<StoreProductResponse>(rows.Select(ToResponse).ToList(), request.Page, request.PageSize, total);
+        var display = await InventoryQuantityReadModel.LoadDisplayAsync(context, rows.Select(r => r.Id).ToArray(), cancellationToken);
+        return new PagedResult<StoreProductResponse>(rows.Select(r => ToResponse(r) with { DisplayPackaging = display.GetValueOrDefault(r.Id) }).ToList(), request.Page, request.PageSize, total);
     }
 
     public async Task<StoreProductResponse> UpdateAsync(Guid id, UpdateStoreProductRequest request, CancellationToken cancellationToken)
@@ -122,6 +124,7 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
             storeProduct.TargetStockLevelBase, storeProduct.LeadTimeDays, storeProduct.SafetyStockBase, storeProduct.TargetCoverageDays);
         storeProduct.ConfigureReplenishment(settings.Enabled, settings.TargetStockLevelBase,
             settings.LeadTimeDays, settings.SafetyStockBase, settings.TargetCoverageDays);
+        if (settings.AutoSafetyStock is { } autoSafety) storeProduct.ConfigureAutoSafetyStock(autoSafety);
         storeProduct.ConfigureMaximumStock(settings.UpdateMaxStockLevel || settings.MaxStockLevelBase.HasValue
             ? settings.MaxStockLevelBase : storeProduct.MaxStockLevelBase);
         if (settings.Method is { } method)
@@ -176,7 +179,7 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
 
     private static object Snapshot(StoreProduct sp) => new { sp.Product.Sku, sp.Product.Name,
         sp.StoreSku, sp.MinStockLevelBase, sp.IsActive, sp.IsSellable, sp.ReplenishmentEnabled,
-        sp.TargetStockLevelBase, sp.LeadTimeDays, sp.SafetyStockBase, sp.TargetCoverageDays,
+        sp.TargetStockLevelBase, sp.LeadTimeDays, sp.SafetyStockBase, sp.AutoSafetyStock, sp.TargetCoverageDays,
         sp.ReplenishmentMethod, sp.PreferredSupplierId,
         sp.FallbackMinStockLevelBase };
 
@@ -205,7 +208,7 @@ public sealed class StoreProductService(IAgriSageDbContext context, IDatabaseErr
         sp.StoreSku, sp.MinStockLevelBase, sp.IsSellable, sp.IsActive,
         new ReplenishmentSettings(sp.ReplenishmentEnabled, sp.TargetStockLevelBase, sp.LeadTimeDays,
             sp.SafetyStockBase, sp.TargetCoverageDays, sp.ReplenishmentMethod,
-            sp.PreferredSupplierId, sp.FallbackMinStockLevelBase, sp.MaxStockLevelBase, false),
+            sp.PreferredSupplierId, sp.FallbackMinStockLevelBase, sp.MaxStockLevelBase, false, sp.AutoSafetyStock),
         sp.Product.Packagings.Where(p => p.IsBaseUnit).Select(p => p.Unit.Code).FirstOrDefault() ?? "",
         sp.Product.Packagings.Where(p => !p.IsBaseUnit && p.Status == PackagingStatus.Active
                 && (p.IsSaleUnit || p.IsPurchaseUnit) && !InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit.Code))

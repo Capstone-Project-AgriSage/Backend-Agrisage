@@ -46,6 +46,7 @@ public static class PermissionEndpointMap
         ["MeContactRequests.List"] = "MY_CONTACT_REQUESTS.READ",
         ["MeContactRequests.Get"] = "MY_CONTACT_REQUESTS.READ",
         ["Replenishment.Suggestions"] = "REPLENISHMENT.READ",
+        ["Replenishment.Preview"] = "STORE_PRODUCTS.UPDATE",
         ["Replenishment.Stockout"] = "REPLENISHMENT.READ",
         ["Replenishment.Forecast"] = "REPLENISHMENT.READ",
         ["Replenishment.Seasonal"] = "REPLENISHMENT.READ",

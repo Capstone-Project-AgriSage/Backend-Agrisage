@@ -64,7 +64,8 @@ public class InitialCreateMigrationTests
                 "20261203115919_GoodsReceiptApprovalWorkflow",
                 "20261203125205_PurchasePlanCommitment",
                 "20261204023900_PurchaseReceivingApproval",
-                "20261204162253_LotPackagingInventory"
+                "20261204162253_LotPackagingInventory",
+                "20261205150929_AutomaticSafetyStock"
             ],
             context.Database.GetMigrations());
     }

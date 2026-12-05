@@ -76,7 +76,10 @@ public sealed partial class InventoryService
         var ids = rows.Select(r => r.StoreProductId).ToArray();
         var today = BusinessCalendar.Today(clock.UtcNow);
         var metadata = await InventoryQuantityReadModel.LoadAsync(context, ids, today, token);
-        return rows.Select(r => ToSummaryItem(r) with { Packaging = metadata.GetValueOrDefault(r.StoreProductId)?.Packaging }).ToArray();
+        return rows.Select(r => ToSummaryItem(r) with {
+            Packaging = metadata.GetValueOrDefault(r.StoreProductId)?.Packaging,
+            DisplayPackaging = metadata.GetValueOrDefault(r.StoreProductId)?.DisplayPackaging
+        }).ToArray();
     }
 
     public async Task<PagedResult<InventoryAlertItem>> GetAlertsAsync(

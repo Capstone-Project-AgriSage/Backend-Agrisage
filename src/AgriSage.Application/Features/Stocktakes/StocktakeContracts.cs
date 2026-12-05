@@ -28,7 +28,8 @@ public sealed record StocktakeMovement(Guid Id, string MovementNumber, string Mo
 public sealed record StocktakeItemResponse(Guid Id, Guid InventoryLotId, string Sku, string ProductName, string? LotNumber,
     DateOnly? ExpiryDate, long SystemQuantitySnapshot, DateTimeOffset SnapshotAt, long? CountedQuantity,
     long? DifferenceQuantity, decimal? UnitCostSnapshot, decimal? DifferenceCostValue, string? ReasonCode,
-    string? Note, Guid? CountedBy, DateTimeOffset? CountedAt, bool IsStale, string? BaseUnit = null);
+    string? Note, Guid? CountedBy, DateTimeOffset? CountedAt, bool IsStale, string? BaseUnit = null,
+    AgriSage.Application.Features.Inventory.StockDisplayPackaging? DisplayPackaging = null);
 public sealed record StocktakeResponse(Guid Id, string StocktakeNumber, string Status, string? Note, Guid CreatedBy,
     DateTimeOffset CreatedAt, Guid? StartedBy, DateTimeOffset? StartedAt, Guid? CompletedBy, DateTimeOffset? CompletedAt,
     StocktakeTotals Totals, IReadOnlyList<StocktakeMovement> Movements, IReadOnlyList<StocktakeItemResponse> Items,

@@ -697,6 +697,7 @@ replenishment_enabled  boolean NOT NULL DEFAULT true
 target_stock_level_base bigint NULL
 lead_time_days         integer NOT NULL DEFAULT 7
 safety_stock_base      bigint NOT NULL DEFAULT 0
+auto_safety_stock      boolean NOT NULL DEFAULT false -- ceil(daily demand * lead days) when DEMAND_BASED
 target_coverage_days   integer NOT NULL DEFAULT 14
 replenishment_method   varchar(12) NOT NULL DEFAULT 'MIN_MAX' -- MIN_MAX or DEMAND_BASED
 minimum_order_quantity_base bigint NULL -- positive, base units
