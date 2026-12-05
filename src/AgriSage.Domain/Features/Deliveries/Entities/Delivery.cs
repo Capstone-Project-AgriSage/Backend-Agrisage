@@ -143,6 +143,17 @@ public sealed class Delivery : SoftDeletableEntity
         GetAllocation(allocationId).ReleaseRemaining(deliveryCancelled: false);
     }
 
+    // Damaged goods written off while not on the road: the quantity leaves this allocation; the item keeps its plan, so the
+    // shortfall must be covered by another lot (change lots) or cancelled before the next dispatch.
+    public DeliveryItemLotAllocation WriteOffAllocation(Guid allocationId, long quantity)
+    {
+        EnsureNotOutForDelivery();
+        var allocation = GetAllocation(allocationId);
+        allocation.ReleasePart(quantity);
+
+        return allocation;
+    }
+
     public void Assign(Guid storeMemberId)
     {
         EnsureNotOutForDelivery();
@@ -167,6 +178,17 @@ public sealed class Delivery : SoftDeletableEntity
         if (!ActiveAllocations.Any(a => a.UndeliveredQuantity > 0))
         {
             throw new DomainException($"Delivery '{DeliveryNumber}' has no allocated goods left to deliver.");
+        }
+
+        // After damaged goods were written off, an item can be short of allocated lots: change the lots or cancel first.
+        foreach (var item in ActiveItems.Where(i => i.RemainingBaseQuantity > 0))
+        {
+            var allocated = item.ActiveAllocations.Sum(a => a.UndeliveredQuantity);
+            if (allocated != item.RemainingBaseQuantity)
+            {
+                throw new DomainException(
+                    $"Delivery '{DeliveryNumber}' has {item.RemainingBaseQuantity} base units of an item to deliver but {allocated} allocated: change the lots or cancel the delivery.");
+            }
         }
 
         Status = DeliveryStatus.OutForDelivery;

@@ -297,6 +297,8 @@ public static class PermissionEndpointMap
         ["DeliveryIncidents.Report"] = "DELIVERY_INCIDENTS.REPORT",
         ["DeliveryIncidents.List"] = "DELIVERY_INCIDENTS.READ",
         ["DeliveryIncidents.Resolve"] = "DELIVERY_INCIDENTS.RESOLVE",
+        // The write-off also posts a stock adjustment: the service checks STOCK_ADJUSTMENTS.CREATE as well.
+        ["DeliveryIncidents.WriteOff"] = "DELIVERY_INCIDENTS.RESOLVE",
         ["MeDeliveries.List"] = "MY_DELIVERIES.READ",
         ["MeDeliveries.Tracking"] = "MY_DELIVERIES.READ",
         ["DeliveryLocations.Record"] = "DELIVERY_ATTEMPTS.START",

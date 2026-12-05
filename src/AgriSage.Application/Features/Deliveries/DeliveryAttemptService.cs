@@ -4,6 +4,7 @@ using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Orders;
 using AgriSage.Domain.Features.Deliveries.Entities;
+using AgriSage.Domain.Features.Deliveries.Enums;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Deliveries;
@@ -74,6 +75,22 @@ public sealed class DeliveryAttemptService(
         var delivery = await LockAndLoadAsync(actor, deliveryId, cancellationToken);
         var attempt = delivery.Attempts.FirstOrDefault(a => a.Id == attemptId && !a.IsDeleted)
             ?? throw new NotFoundException("Delivery attempt", attemptId);
+        var openIncidents = await context.DeliveryIncidents.AsNoTracking()
+            .Where(i => i.DeliveryId == deliveryId && i.Status == DeliveryIncidentStatus.Open)
+            .Select(i => new { i.IncidentType, i.DeliveryItemLotAllocationId, i.AffectedBaseQuantity })
+            .ToListAsync(cancellationToken);
+
+        // Goods reported damaged (open incident) cannot be handed over as well.
+        foreach (var (allocationId, quantity) in delivered.Where(d => d.Value > 0))
+        {
+            var damaged = openIncidents.Where(i => i.DeliveryItemLotAllocationId == allocationId).Sum(i => i.AffectedBaseQuantity ?? 0);
+            var undelivered = delivery.Items.SelectMany(i => i.LotAllocations).FirstOrDefault(a => a.Id == allocationId)?.UndeliveredQuantity ?? 0;
+            if (damaged > 0 && quantity > undelivered - damaged)
+            {
+                throw new BusinessRuleException(
+                    $"{damaged} base units of that lot are reported damaged (open incident); at most {Math.Max(0, undelivered - damaged)} can be handed over.");
+            }
+        }
 
         // The replacement of an AT_HOME exchange may carry a cash refund: handed over (with the recipient's signature)
         // when goods are delivered, in this transaction (EXCHANGES.md, exchange at home).
@@ -106,6 +123,7 @@ public sealed class DeliveryAttemptService(
                 attempt.AttemptNumber, status = EnumText.Format(attempt.Status), delivered = total, movement = movementNumber,
                 delivery = EnumText.Format(delivery.Status)
             });
+        OpenIncidentIfDecisionNeeded(delivery, attempt, openIncidents.Select(i => i.IncidentType).ToHashSet(), actor.UserId, now);
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
@@ -137,6 +155,63 @@ public sealed class DeliveryAttemptService(
 
         return await queries.AttemptsAsync(deliveryId, cancellationToken);
     }
+
+    // FLOW_2 §8: after an attempt that left goods undelivered, the store must decide (an open incident blocks the next
+    // dispatch) when the reason is not a plain retry (damaged goods, refusal, wrong address), and after every
+    // MaxUnsuccessfulAttempts-th unsuccessful attempt of the delivery (call the customer: deliver again or cancel).
+    private void OpenIncidentIfDecisionNeeded(
+        Delivery delivery, DeliveryAttempt attempt, HashSet<DeliveryIncidentType> openTypes, Guid actorId, DateTimeOffset now)
+    {
+        if (attempt.Status is not (DeliveryAttemptStatus.Failed or DeliveryAttemptStatus.PartialSuccess))
+        {
+            return;
+        }
+
+        var reason = attempt.FailureReasonCode;
+        var type = EnumText.TryParse<DeliveryIncidentType>(reason, out var parsed) ? parsed : DeliveryIncidentType.Other;
+        var unsuccessful = delivery.Attempts.Count(a => !a.IsDeleted
+            && a.Status is DeliveryAttemptStatus.Failed or DeliveryAttemptStatus.PartialSuccess);
+        var needsDecision = reason is not null && DecisionReasons.Contains(reason) && !openTypes.Contains(type);
+        var limitReached = unsuccessful % MaxUnsuccessfulAttempts == 0 && openTypes.Count == 0;
+        if (!needsDecision && !limitReached)
+        {
+            return;
+        }
+
+        var text = $"Lần giao #{attempt.AttemptNumber} không giao hết hàng: {ReasonText(reason)}.";
+        if (limitReached)
+        {
+            text += $" Đã {unsuccessful} lần giao không thành công: liên hệ khách rồi quyết định giao lại hoặc hủy phần còn lại.";
+        }
+
+        if (Texts.Clean(attempt.Note) is { } note)
+        {
+            text += $" Ghi chú của nhân viên giao: {note}";
+        }
+
+        var incident = new DeliveryIncident(delivery.Id, type, text.Length > 1000 ? text[..1000] : text, actorId, now, attempt.Id);
+        context.DeliveryIncidents.Add(incident);
+        audit.Record("DELIVERY_INCIDENT_REPORTED", "DELIVERY", delivery.Id, delivery.StoreId, null,
+            new { incident.Id, incidentType = EnumText.Format(type), automatic = true, attempt.AttemptNumber, unsuccessfulAttempts = unsuccessful });
+    }
+
+    // Unsuccessful attempts after which the store has to decide before the next trip.
+    public const int MaxUnsuccessfulAttempts = 3;
+
+    private static readonly HashSet<string> DecisionReasons = ["DAMAGED", "CUSTOMER_REFUSED", "ADDRESS_ISSUE"];
+
+    private static string ReasonText(string? code) => code switch
+    {
+        "CUSTOMER_ABSENT" => "khách vắng nhà",
+        "UNREACHABLE" => "không liên lạc được khách",
+        "CUSTOMER_REFUSED" => "khách từ chối nhận hàng",
+        "DAMAGED" => "hàng bị hư hỏng",
+        "WEATHER" => "thời tiết xấu",
+        "VEHICLE_ISSUE" => "xe gặp sự cố",
+        "ADDRESS_ISSUE" => "sai hoặc không tìm thấy địa chỉ",
+        "OTHER" => "lý do khác",
+        _ => "không ghi lý do",
+    };
 
     private async Task<Delivery> LockAndLoadAsync(DeliveryAccess.Actor actor, Guid id, CancellationToken cancellationToken)
     {

@@ -196,7 +196,7 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
         var owner = log.Action is "ORDER_PLACED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED" or "ORDER_CANCELLED"
             or "ORDER_ITEM_REMAINING_CANCELLED" or "RETURN_REQUESTED" or "REFUND_PENDING"
             or "CUSTOMER_CREDIT_LIMIT_CHANGED" or "DEBT_DISPUTE"
-            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED"
+            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "PAYMENT_NEEDS_REVIEW"
             || (subject.DebtPayment && log.Action is ("PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED"));
         var sales = log.Action is "ORDER_PLACED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED" or "ORDER_CANCELLED" or "ORDER_CONFIRMED"
             or "ORDER_ITEM_REMAINING_CANCELLED"
@@ -204,12 +204,13 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
             or "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED"
             or "RETURN_REQUESTED" or "REFUND_PENDING" or "DELIVERY_CREATED" or "DELIVERY_DISPATCHED"
             or "DELIVERY_ATTEMPT_COMPLETED" or "DELIVERY_CANCELLED" or "DEBT_DISPUTE"
-            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED";
+            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED";
         List<RoleCode> roles = [];
         if (owner) roles.Add(RoleCode.StoreOwner);
         if (sales) roles.Add(RoleCode.SalesStaff);
         var recipients = roles.Count == 0 ? [] : await NotificationRecipients.StaffAsync(context, storeId, token, [.. roles]);
-        if (subject.FarmerId is { } farmerId && log.Action is not ("ORDER_PLACED" or "ORDER_CREATED" or "DELIVERY_CREATED" or "RETURN_REQUESTED" or "REFUND_PENDING" or "DEBT_DISPUTE"))
+        if (subject.FarmerId is { } farmerId && log.Action is not ("ORDER_PLACED" or "ORDER_CREATED" or "DELIVERY_CREATED" or "RETURN_REQUESTED" or "REFUND_PENDING" or "DEBT_DISPUTE"
+                or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED"))
             recipients.AddRange(await context.FarmerProfiles.AsNoTracking().Where(f => f.Id == farmerId)
                 .Select(f => f.UserId).ToListAsync(token));
         return recipients;

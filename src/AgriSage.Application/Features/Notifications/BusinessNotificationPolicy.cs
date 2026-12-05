@@ -19,6 +19,7 @@ public static class BusinessNotificationPolicy
         or "ORDER_ITEM_REMAINING_CANCELLED"
         or "RETURN_PICKUP_ASSIGNED" or "RETURN_PICKUP_SCHEDULED" or "RETURN_PICKUP_CANCELLED"
         or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "EXCHANGE_PAYMENT_REQUIRED"
+        or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED"
         or "PURCHASE_PLAN_SUBMITTED" or "PURCHASE_PLAN_APPROVED" or "PURCHASE_PLAN_REJECTED" or "PURCHASE_PLAN_CLOSED_SHORT" or "GOODS_RECEIPT_SUBMITTED" or "GOODS_RECEIPT_CONFIRMED" or "GOODS_RECEIPT_REJECTED";
 
     // With `facts`, debt, payment and credit-limit notifications name the amount, due date, order and Farmer (the type and
@@ -129,6 +130,11 @@ public static class BusinessNotificationPolicy
         "REFUND_COMPLETED" => ("REFUND_RESULT", "Hoàn tiền thành công", "Khoản hoàn tiền đã được xác nhận hoàn tất. Vui lòng kiểm tra chi tiết đơn hàng."),
         "REFUND_FAILED" => ("REFUND_RESULT", "Hoàn tiền không thành công", "Khoản hoàn tiền chưa thực hiện thành công. Vui lòng xem chi tiết hoặc liên hệ cửa hàng."),
         "REFUND_CANCELLED" => ("REFUND_RESULT", "Yêu cầu hoàn tiền đã được hủy", "Yêu cầu hoàn tiền đã được hủy. Vui lòng kiểm tra chi tiết đơn hàng."),
+        // P1: money payOS reports that was not taken as a normal payment; for the store team only.
+        "PAYMENT_NEEDS_REVIEW" => ("PAYMENT_NEEDS_REVIEW", "Thanh toán payOS cần kiểm tra", ReviewText(newValues)),
+        // FLOW_2 §8: an open incident stops the next trip until the store decides.
+        "DELIVERY_INCIDENT_REPORTED" => ("DELIVERY_INCIDENT", "Sự cố giao hàng cần xử lý",
+            "Có sự cố giao hàng đang chờ cửa hàng xử lý. Phiếu giao chỉ được giao tiếp sau khi sự cố được xử lý."),
         "PURCHASE_PLAN_SUBMITTED" => ("PURCHASE_REVIEW", "Kế hoạch nhập chờ duyệt", "Mở chứng từ để xem chi tiết."),
         "PURCHASE_PLAN_APPROVED" => ("PURCHASE_REVIEW", "Kế hoạch nhập đã được duyệt", "Mở chứng từ để xem chi tiết."),
         "PURCHASE_PLAN_REJECTED" => ("PURCHASE_REVIEW", "Kế hoạch nhập bị từ chối", "Mở chứng từ để xem chi tiết."),
@@ -138,6 +144,31 @@ public static class BusinessNotificationPolicy
         "GOODS_RECEIPT_REJECTED" => ("PURCHASE_REVIEW", "Phiếu nhập bị từ chối", "Mở chứng từ để xem chi tiết."),
         _ => throw new InvalidOperationException("Unsupported business notification.")
     };
+
+    private static string ReviewText(string? values)
+    {
+        string? kind = null, number = null;
+        decimal? paid = null, expected = null;
+        if (values is not null)
+        {
+            using var document = JsonDocument.Parse(values);
+            var root = document.RootElement;
+            if (root.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String) kind = k.GetString();
+            if (root.TryGetProperty("paymentNumber", out var n) && n.ValueKind == JsonValueKind.String) number = n.GetString();
+            if (root.TryGetProperty("paidAmount", out var p) && p.TryGetDecimal(out var pv)) paid = pv;
+            if (root.TryGetProperty("expectedAmount", out var e) && e.TryGetDecimal(out var ev)) expected = ev;
+        }
+
+        var payment = number is null ? "một thanh toán" : $"thanh toán {number}";
+        var received = paid is { } amount ? Money(amount) : "tiền";
+        return kind switch
+        {
+            "PAID_AFTER_CLOSE" => $"payOS báo đã nhận {received} cho {payment} đã đóng. Kiểm tra tài khoản rồi hoàn tiền cho khách hoặc ghi nhận thủ công.",
+            "AMOUNT_MISMATCH" => $"payOS báo nhận {received}, khác số {(expected is { } x ? Money(x) : "cần trả")} của {payment}. Thanh toán vẫn đang chờ: kiểm tra tài khoản và xử lý thủ công.",
+            "NOT_APPLIED" => $"Đã nhận {received} qua payOS cho {payment} nhưng không ghi được vào đơn. Kiểm tra và xử lý thủ công.",
+            _ => "payOS báo một khoản tiền chưa được ghi nhận như thanh toán bình thường. Vui lòng kiểm tra.",
+        };
+    }
 
     private static bool IsExchange(string? values)
     {

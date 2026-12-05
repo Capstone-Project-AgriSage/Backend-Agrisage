@@ -188,24 +188,93 @@ public sealed class PayOsPaymentService(
             return new PayOsWebhookResult(PayOsWebhookOutcome.UnknownOrderCode, data.OrderCode);
         }
 
+        await using (var transaction = await context.BeginTransactionAsync(cancellationToken))
+        {
+            var payment = await LockAndLoadAsync(target.Id, target.OrderId, cancellationToken);
+            try
+            {
+                var outcome = data.IsPaid
+                    ? await SettleAsync(payment, PaymentLinkStatus.Paid, data.Amount, data.Reference, data.RawData, cancellationToken)
+                    : await SettleAsync(payment, PaymentLinkStatus.Failed, 0, null, null, cancellationToken);
+                await FlagIfNeededAsync(payment, outcome, data.Amount, data.Reference, cancellationToken);
+
+                await context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+
+                return new PayOsWebhookResult(outcome, data.OrderCode);
+            }
+            catch (Exception exception) when (exception is BusinessRuleException or DomainException)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+        }
+
+        // Money arrived but could not be applied: nothing of the settlement is kept, only the alert for the store.
+        await RecordNotAppliedAsync(target.Id, data.Amount, data.Reference, cancellationToken);
+        return new PayOsWebhookResult(PayOsWebhookOutcome.AllocationRefused, data.OrderCode);
+    }
+
+    public const string NeedsReviewAction = "PAYMENT_NEEDS_REVIEW";
+
+    // P1: money payOS reports that the system did not take as a normal payment (paid after the payment was closed, another
+    // amount, or not applicable to the order) is recorded once per payment and kind, and the store team is notified
+    // (BusinessNotificationPolicy). Staff check the bank account and refund or record it by hand.
+    private async Task FlagIfNeededAsync(
+        Payment payment, PayOsWebhookOutcome outcome, long paidAmount, string? reference, CancellationToken cancellationToken)
+    {
+        var kind = outcome switch
+        {
+            PayOsWebhookOutcome.PaidAfterClose => "PAID_AFTER_CLOSE",
+            PayOsWebhookOutcome.AmountMismatch => "AMOUNT_MISMATCH",
+            PayOsWebhookOutcome.AllocationRefused => "NOT_APPLIED",
+            _ => null,
+        };
+        if (kind is null)
+        {
+            return;
+        }
+
+        // new_values is jsonb, which PostgreSQL stores in its own text form ("kind": "X"), so the kind is read as JSON.
+        var earlier = await context.AuditLogs.AsNoTracking()
+            .Where(a => a.EntityId == payment.Id && a.Action == NeedsReviewAction)
+            .Select(a => a.NewValues).ToListAsync(cancellationToken);
+        if (earlier.Any(values => ReviewKindOf(values) == kind))
+        {
+            return;
+        }
+
+        audit.Record(NeedsReviewAction, "PAYMENT", payment.Id, payment.StoreId, null,
+            new
+            {
+                kind, payment.PaymentNumber, expectedAmount = payment.Amount, paidAmount, payment.ProviderOrderCode, reference,
+                status = EnumText.Format(payment.Status), payment.OrderId,
+            });
+    }
+
+    private static string? ReviewKindOf(string? values)
+    {
+        if (string.IsNullOrEmpty(values))
+        {
+            return null;
+        }
+
+        using var document = System.Text.Json.JsonDocument.Parse(values);
+        return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+            && document.RootElement.TryGetProperty("kind", out var kind)
+            && kind.ValueKind == System.Text.Json.JsonValueKind.String
+                ? kind.GetString()
+                : null;
+    }
+
+    private async Task RecordNotAppliedAsync(Guid paymentId, long paidAmount, string? reference, CancellationToken cancellationToken)
+    {
+        context.DiscardChanges();
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
-        var payment = await LockAndLoadAsync(target.Id, target.OrderId, cancellationToken);
-        try
-        {
-            var outcome = data.IsPaid
-                ? await SettleAsync(payment, PaymentLinkStatus.Paid, data.Amount, data.Reference, data.RawData, cancellationToken)
-                : await SettleAsync(payment, PaymentLinkStatus.Failed, 0, null, null, cancellationToken);
-
-            await context.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-
-            return new PayOsWebhookResult(outcome, data.OrderCode);
-        }
-        catch (Exception exception) when (exception is BusinessRuleException or DomainException)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            return new PayOsWebhookResult(PayOsWebhookOutcome.AllocationRefused, data.OrderCode);
-        }
+        await locks.LockPaymentAsync(paymentId, cancellationToken);
+        var payment = await context.Payments.AsNoTracking().IgnoreQueryFilters().FirstAsync(p => p.Id == paymentId, cancellationToken);
+        await FlagIfNeededAsync(payment, PayOsWebhookOutcome.AllocationRefused, paidAmount, reference, cancellationToken);
+        await context.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     // Applies a payOS link state to a locked, tracked payment inside the caller's transaction; never saves.
@@ -245,6 +314,12 @@ public sealed class PayOsPaymentService(
             return PayOsWebhookOutcome.NotPaid;
         }
 
+        // Part of the amount arrived: not paid, left PENDING, and the store is told (P1).
+        if (status == PaymentLinkStatus.Underpaid && paidAmount > 0)
+        {
+            return PayOsWebhookOutcome.AmountMismatch;
+        }
+
         switch (status)
         {
             case PaymentLinkStatus.Cancelled:
@@ -266,14 +341,31 @@ public sealed class PayOsPaymentService(
     {
         var orderId = await context.Payments.AsNoTracking().Where(p => p.Id == paymentId).Select(p => p.OrderId).FirstAsync(cancellationToken);
 
-        await using var transaction = await context.BeginTransactionAsync(cancellationToken);
-        var payment = await LockAndLoadAsync(paymentId, orderId, cancellationToken);
-        var metadata = JsonSerializer.Serialize(new { confirmedVia = "STATUS_QUERY", state.OrderCode, state.Amount, state.AmountPaid });
-        if (payment.ProviderOrderCode != state.OrderCode || payment.Amount != state.Amount)
-            throw new BusinessRuleException("The payment gateway response does not match the payment.");
-        await SettleAsync(payment, state.Status, state.AmountPaid, null, metadata, cancellationToken);
-        await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        Exception? refused = null;
+        await using (var transaction = await context.BeginTransactionAsync(cancellationToken))
+        {
+            var payment = await LockAndLoadAsync(paymentId, orderId, cancellationToken);
+            var metadata = JsonSerializer.Serialize(new { confirmedVia = "STATUS_QUERY", state.OrderCode, state.Amount, state.AmountPaid });
+            if (payment.ProviderOrderCode != state.OrderCode || payment.Amount != state.Amount)
+                throw new BusinessRuleException("The payment gateway response does not match the payment.");
+            try
+            {
+                var outcome = await SettleAsync(payment, state.Status, state.AmountPaid, null, metadata, cancellationToken);
+                await FlagIfNeededAsync(payment, outcome, state.AmountPaid, null, cancellationToken);
+                await context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+            catch (Exception exception) when (exception is BusinessRuleException or DomainException)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                refused = exception;
+            }
+        }
+
+        // Paid at payOS but not applicable here: the alert is kept, the caller still sees the refusal.
+        await RecordNotAppliedAsync(paymentId, state.AmountPaid, null, cancellationToken);
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(refused).Throw();
     }
 
     // Closes the PENDING payOS links of an order before a new one is made. A link payOS reports PAID is applied and the
