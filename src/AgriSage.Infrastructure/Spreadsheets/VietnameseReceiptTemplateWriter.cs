@@ -5,6 +5,8 @@ namespace AgriSage.Infrastructure.Spreadsheets;
 
 internal static class VietnameseReceiptTemplateWriter
 {
+    internal static readonly string[] Headers = ["Mã sản phẩm", "Tên sản phẩm", "Quy cách nhập", "SL đặt", "Giá đặt (đ)", "Đã nhận", "Còn lại", "Số lượng nhận", "Giá nhập thực tế (đ)", "Số lô", "NSX", "HSD", "Thành tiền thực nhận (đ)"];
+
     public static byte[] Create(IReadOnlyList<ReceiptTemplateProduct> products, ReceiptTemplateHeader? header)
     {
         using var book = new XLWorkbook();
@@ -14,58 +16,54 @@ internal static class VietnameseReceiptTemplateWriter
         foreach (var sheet in book.Worksheets) VietnameseSpreadsheetStyle.Setup(sheet);
         var planLines = header?.PlanLines;
         var planned = planLines is not null;
-        var offset = planned ? 3 : 0;
-        var lastColumn = 7 + offset;
-        var quantityColumn = 3 + offset;
-        var costColumn = 4 + offset;
-        var lotColumn = 5 + offset;
-        double[] widths = planned ? [28, 25, 16, 16, 16, 18, 26, 26, 20, 20] : [28, 25, 18, 26, 26, 20, 20];
+        const int lastColumn = 13, quantityColumn = 8, costColumn = 9, lotColumn = 10;
+        double[] widths = [28, 45, 25, 16, 24, 16, 16, 18, 26, 26, 20, 20, 28];
         for (var i = 0; i < widths.Length; i++) input.Column(i + 1).Width = widths[i];
-        for (var i = 0; i < 7; i++) guide.Column(i + 1).Width = widths[i];
-        VietnameseSpreadsheetStyle.TextLine(input, 1, lastColumn, planned ? "AGRISAGE – NHẬP HÀNG THEO KẾ HOẠCH"
-            : "AGRISAGE – MẪU NHẬP HÀNG TỪ NHÀ CUNG CẤP", true);
-        VietnameseSpreadsheetStyle.TextLine(input, 2, lastColumn, planned
-            ? $"Kế hoạch {header!.PlanNumber} · Nhà cung cấp {header.SupplierName}"
-            : header?.SupplierName is { } supplier ? $"Nhà cung cấp {supplier} · Chọn mã và quy cách tại trang Sản phẩm."
-            : "Điền từ dòng 6. Chọn đúng cặp mã sản phẩm và quy cách tại trang Sản phẩm. Xem ví dụ tại trang Hướng dẫn.");
-        VietnameseSpreadsheetStyle.TextLine(input, 3, lastColumn, planned
-            ? "Điền ô màu vàng. Bỏ trống dòng chưa nhận. Nhiều lô: dùng dòng trống bên dưới, nhập lại mã sản phẩm và quy cách cho từng lô."
-            : "Ngày: gõ 2028-06-30 (30/06/2028). Giá: gõ 80000, không gõ 80.000đ. Số lô: chép trên bao bì.");
-        var standard = ClosedXmlReceiptSpreadsheet.VietnameseHeaders;
-        string[] headers = planned ? [standard[0], standard[1], "SL kế hoạch", "Đã nhập", "Còn lại", "SL thực nhận", .. standard.Skip(3)] : standard;
-        VietnameseSpreadsheetStyle.Header(input, ClosedXmlReceiptSpreadsheet.HeaderRow, headers);
-
+        double[] guideWidths = [28, 25, 18, 26, 26, 20, 20];
+        for (var i = 0; i < guideWidths.Length; i++) guide.Column(i + 1).Width = guideWidths[i];
+        VietnameseSpreadsheetStyle.TextLine(input, 1, lastColumn, planned ? "AGRISAGE – ĐƠN ĐẶT HÀNG KIÊM NHẬN HÀNG" : "AGRISAGE – NHẬP HÀNG ĐỘT XUẤT", true);
+        VietnameseSpreadsheetStyle.TextLine(input, 2, lastColumn, planned ? $"Kế hoạch {header!.PlanNumber}. Nhà cung cấp: {header.SupplierName}."
+            : "Điền nhà cung cấp tại trang Thông tin đơn hàng. Chọn đúng mã sản phẩm và quy cách tại trang Sản phẩm.");
+        VietnameseSpreadsheetStyle.TextLine(input, 3, lastColumn, "Ô xám: thông tin đặt hàng tham khảo. Ô vàng: thông tin thực nhận. Mỗi lô một dòng; để trống các dòng chưa nhận.");
+        VietnameseSpreadsheetStyle.Header(input, ClosedXmlReceiptSpreadsheet.HeaderRow, Headers);
         var last = ClosedXmlReceiptSpreadsheet.HeaderRow + ReceiptImportRules.MaxRows;
-        input.Range(6, 1, last, lastColumn).Style.Fill.BackgroundColor = XLColor.FromHtml("#FFF9E7");
-        input.Range(6, 1, last, lastColumn).Style.Protection.Locked = false;
-        input.Rows(6, last).Height = 25;
-        foreach (var column in new[] { 1, 2, lotColumn }) input.Range(6, column, last, column).Style.NumberFormat.Format = "@";
+        input.Range(6, 1, last, lastColumn).Style.Fill.BackgroundColor = XLColor.FromHtml("#E8EEF0");
+        input.Range(6, quantityColumn, last, 12).Style.Fill.BackgroundColor = XLColor.FromHtml("#FFF9E7");
+        input.Range(6, quantityColumn, last, 12).Style.Protection.Locked = false;
+        input.Rows(6, last).Height = 34;
+        input.Column(2).Style.Alignment.WrapText = true;
+        foreach (var column in new[] { 1, 3, lotColumn }) input.Range(6, column, last, column).Style.NumberFormat.Format = "@";
+        input.Range(6, 4, last, 4).Style.NumberFormat.Format = "0.######";
+        input.Range(6, 6, last, 7).Style.NumberFormat.Format = "0.######";
         input.Range(6, quantityColumn, last, quantityColumn).Style.NumberFormat.Format = "0";
-        input.Range(6, costColumn, last, costColumn).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
-        input.Range(6, lotColumn + 1, last, lotColumn + 2).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.DateFormat;
-        input.SheetView.FreezeColumns(1);
-        if (planLines is not null)
+        foreach (var column in new[] { 5, costColumn, 13 }) input.Range(6, column, last, column).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
+        input.Range(6, 11, last, 12).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.DateFormat;
+        input.SheetView.FreezeColumns(3);
+        var prefilled = planLines?.Count ?? 0;
+        for (var row = 6; row <= last; row++)
         {
-            var quantities = input.Range(6, 3, last, 5);
-            quantities.Style.Protection.Locked = true;
-            quantities.Style.Fill.BackgroundColor = XLColor.FromHtml("#E8EEF0");
-            quantities.Style.NumberFormat.Format = "0.######";
-            for (var index = 0; index < planLines.Count; index++)
+            input.Cell(row, 13).FormulaA1 = $"IF(OR(H{row}=\"\",I{row}=\"\"),\"\",H{row}*I{row})";
+            if (row - 6 < prefilled)
             {
-                var line = planLines[index];
-                var row = index + 6;
+                var line = planLines![row - 6];
                 input.Cell(row, 1).Value = line.Sku;
-                input.Cell(row, 2).Value = line.Packaging;
-                input.Cell(row, 3).Value = (double)line.Ordered;
-                input.Cell(row, 4).Value = (double)line.Received;
-                input.Cell(row, 5).Value = (double)line.Remaining;
-                var referenceCells = input.Range(row, 1, row, 2);
-                referenceCells.Style.Protection.Locked = true;
-                referenceCells.Style.Fill.BackgroundColor = XLColor.FromHtml("#E8EEF0");
+                input.Cell(row, 2).Value = line.ProductName ?? products.FirstOrDefault(p => p.Sku == line.Sku)?.ProductName ?? "";
+                input.Cell(row, 3).Value = line.Packaging;
+                input.Cell(row, 4).Value = line.Ordered;
+                if (line.EstimatedUnitCost is { } cost) input.Cell(row, 5).Value = cost;
+                input.Cell(row, 6).Value = line.Received;
+                input.Cell(row, 7).Value = line.Remaining;
             }
-            input.Protect();
+            else
+            {
+                foreach (var column in new[] { 1, 3 })
+                {
+                    input.Cell(row, column).Style.Protection.Locked = false;
+                    input.Cell(row, column).Style.Fill.BackgroundColor = XLColor.FromHtml("#FFF9E7");
+                }
+                if (products.Count > 0) input.Cell(row, 2).FormulaA1 = $"IF(A{row}=\"\",\"\",IFERROR(VLOOKUP(A{row},'Sản phẩm'!$A$2:$H${products.Count + 1},2,FALSE),\"\"))";
+            }
         }
-
         string[] productHeaders = ["Mã sản phẩm", "Tên sản phẩm", "Quy cách nhập", "Mã vạch", "Số đơn vị cơ sở / quy cách", "Đơn vị cơ sở", "Bắt buộc số lô", "Bắt buộc hạn dùng"];
         VietnameseSpreadsheetStyle.Header(reference, 1, productHeaders);
         double[] productWidths = [28, 58, 25, 20, 24, 20, 20, 20];
@@ -88,20 +86,19 @@ internal static class VietnameseReceiptTemplateWriter
             reference.Range(2, 1, products.Count + 1, 1).AddToNamed("MaSanPhamNhapHang");
             reference.Range(2, 3, products.Count + 1, 3).AddToNamed("QuyCachNhapHang");
             input.Range(6, 1, last, 1).CreateDataValidation().List("=MaSanPhamNhapHang");
-            input.Range(6, 2, last, 2).CreateDataValidation().List("=QuyCachNhapHang");
+            input.Range(6, 3, last, 3).CreateDataValidation().List("=QuyCachNhapHang");
         }
-        Prompt(input.Range(6, 1, last, 1), "Mã sản phẩm", "Chọn mã có sẵn và đối chiếu quy cách cùng dòng tại trang Sản phẩm.");
-        Prompt(input.Range(6, 2, last, 2), "Quy cách nhập", "Chọn đúng quy cách của mã sản phẩm. Giá và số lượng tính theo quy cách này.");
+        Prompt(input.Range(6, 1, last, 1), "Mã sản phẩm", "Đối chiếu mã và quy cách cùng dòng tại trang Sản phẩm; khi tách lô, chép mã của dòng đặt hàng.");
+        Prompt(input.Range(6, 3, last, 3), "Quy cách nhập", "Số lượng và giá tính cho một quy cách. Khi tách lô, chép đúng quy cách của dòng đặt hàng.");
         Prompt(input.Range(6, quantityColumn, last, quantityColumn), "Số lượng nhận", "Nhập số nguyên từ 1. Nhận 2 thùng thì nhập 2, không nhập số chai.").WholeNumber.EqualOrGreaterThan(1);
-        var costCell = input.Cell(6, costColumn).Address.ToStringRelative();
-        Prompt(input.Range(6, costColumn, last, costColumn), "Giá nhập / quy cách", "Giá mua 1 chai/bao/thùng đã chọn. Gõ 80000 cho 80.000 đồng.")
-            .Custom($"AND(ISNUMBER({costCell}),{costCell}>=0,{costCell}=ROUND({costCell},2))");
-        Prompt(input.Range(6, lotColumn, last, lotColumn), "Số lô nhà sản xuất", "Chép LOT / Batch / Số lô trên bao bì, giữ cả số 0 đầu. Không dùng số hóa đơn.").TextLength.EqualOrLessThan(100);
-        foreach (var column in new[] { lotColumn + 1, lotColumn + 2 })
-            Prompt(input.Range(6, column, last, column), column == lotColumn + 1 ? "Hạn sử dụng" : "Ngày sản xuất", "Gõ năm-tháng-ngày, ví dụ 2028-06-30 = ngày 30 tháng 6 năm 2028.");
-
+        Prompt(input.Range(6, costColumn, last, costColumn), "Giá nhập thực tế", "Giá mua 1 quy cách, không âm, tối đa 2 số lẻ. Gõ 80000 cho 80.000 đồng.").Custom("AND(COUNT(I6)=1,I6>=0,I6=ROUND(I6,2))");
+        Prompt(input.Range(6, lotColumn, last, lotColumn), "Số lô nhà sản xuất", "Chép đúng số lô, giữ số 0 đầu. Không dùng số hóa đơn thay số lô.").TextLength.EqualOrLessThan(100);
+        foreach (var column in new[] { 11, 12 }) Prompt(input.Range(6, column, last, column), column == 11 ? "Ngày sản xuất" : "Hạn sử dụng", "Dùng ngày Excel hoặc dd/MM/yyyy, yyyy-MM-dd. Không nhận hàng hết hạn; NSX không sau ngày nhận hay HSD.");
+        input.Protect();
+        input.PageSetup.PageOrientation = XLPageOrientation.Landscape;
+        input.PageSetup.FitToPages(1, 0);
         WriteGuide(guide, products);
-        input.SetTabActive();
+        ReceiptHeaderSheet.Write(book, header);
         using var stream = new MemoryStream(); book.SaveAs(stream); return stream.ToArray();
     }
 
@@ -137,9 +134,13 @@ internal static class VietnameseReceiptTemplateWriter
             ["SỐ LÔ NHÀ SẢN XUẤT", "Chép đúng LOT / Batch / Số lô in trên bao bì. VD-LO-001 chỉ là ví dụ, phải thay bằng số lô thật. Giữ số 0 đầu. Không dùng mã sản phẩm hay số hóa đơn thay thế."],
             ["HẠN DÙNG VÀ NGÀY SẢN XUẤT", "Số lô, hạn dùng bắt buộc khi trang Sản phẩm ghi Có. Không nhận hàng hết hạn. Ngày sản xuất có thể trống, nếu nhập thì không sau hôm nay hay sau hạn dùng."],
             ["MÃ HÀNG, QUY CÁCH VÀ SỐ LƯỢNG", "Chọn đúng cặp mã sản phẩm và quy cách trên cùng dòng tại trang Sản phẩm. Nhận 2 thùng thì nhập 2. Các lô hoặc hạn dùng khác nhau ghi thành các dòng riêng."],
-            ["CÁCH TẢI FILE", "Điền tại trang Nhập hàng từ dòng 6. Mã sản phẩm, quy cách, số lượng và giá luôn bắt buộc cho dòng có hàng. Tối đa 500 dòng, 2 MB. Nhà cung cấp và hóa đơn chọn trên màn hình tải file."],
-            ["KIỂM TRA VÀ XÁC NHẬN", "Lưu .xlsx, bấm Kiểm tra file để xem lỗi theo đúng số dòng trong Excel. Một dòng lỗi thì toàn bộ lần nhập không được lưu. Tạo phiếu nháp xong phải Xác nhận nhập kho mới cộng tồn."]
+            ["CÁCH TẢI FILE", "Điền tại trang Nhập hàng từ dòng 6 và trang Thông tin đơn hàng. Mã sản phẩm, quy cách, số lượng và giá luôn bắt buộc cho dòng có hàng. Tối đa 500 dòng, 2 MB. Kế hoạch và nhà cung cấp được đọc từ trang Thông tin đơn hàng; mẫu cũ vẫn nhận thông tin từ biểu mẫu API."],
+            ["KIỂM TRA VÀ XÁC NHẬN", "Chọn hoặc kéo thả .xlsx để tự kiểm tra. Một dòng lỗi thì không tạo phiếu. Phiếu nháp chưa cộng tồn. Gửi phiếu để xác nhận theo quyền; phiếu có ngoại lệ cần chủ cửa hàng phê duyệt."]
         ];
+        sections = [.. sections,
+            ["NHẬN NHIỀU ĐỢT VÀ NHIỀU LÔ", "Dùng lại file đặt hàng, thay toàn bộ ô thực nhận bằng dữ liệu của đợt giao mới. Mỗi lô một dòng, chép mã và quy cách vào dòng trống khi tách lô. Để trống dòng chưa nhận. Không cộng các đợt trước vào số lượng đợt này."],
+            ["CHỨNG TỪ VÀ PHÊ DUYỆT", "Mỗi đợt giao dùng một mã chứng từ khác nhau. Có thể dùng chung số hóa đơn cho nhiều đợt. Không dùng lại mã chứng từ dù thay số hóa đơn. Nếu không có mã chứng từ, không dùng lại số hóa đơn. Vượt số lượng còn lại hoặc giá đặt sẽ cần chủ cửa hàng phê duyệt theo quy tắc hiện hành."],
+            ["THÔNG TIN ĐẶT HÀNG", "Ô xám là tham khảo tại lúc xuất. Số lượng đã nhận và còn lại có thể thay đổi; hệ thống luôn đối chiếu kế hoạch trong database khi kiểm tra, gửi duyệt và xác nhận. Thành tiền thực nhận được tính lại từ số lượng và giá, không lấy tổng tiền trong Excel."]];
         var row = 9;
         foreach (var section in sections)
         {

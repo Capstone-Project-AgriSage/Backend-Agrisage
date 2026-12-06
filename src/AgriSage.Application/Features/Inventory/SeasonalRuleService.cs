@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 namespace AgriSage.Application.Features.Inventory;
 
 public sealed class SeasonalRuleService(IAgriSageDbContext context, IDateTimeProvider clock,
-    ICurrentUserService user, AuditTrail audit) : ISeasonalRuleService
+    ICurrentUserService user, AuditTrail audit, IRowLockService locks) : ISeasonalRuleService
 {
     public async Task<SeasonalRulePage> ListAsync(SeasonalRuleListRequest request, CancellationToken token)
     {
@@ -41,6 +41,26 @@ public sealed class SeasonalRuleService(IAgriSageDbContext context, IDateTimePro
         var actor = user.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
         var store = await ActiveStore.GetIdAsync(context, token);
         await using var tx = await context.BeginTransactionAsync(token);
+        await locks.LockStoreAsync(store, token);
+        var linkedSeasons = await context.CropSeasons.Where(s => s.StoreId == store
+            && (s.Id == request.CropSeasonId || (id != null && s.SeasonalRuleId == id))).ToListAsync(token);
+        var selected = request.CropSeasonId is { } selectedId
+            ? linkedSeasons.SingleOrDefault(s => s.Id == selectedId)
+                ?? throw new BusinessRuleException("The season does not exist in this store.")
+            : linkedSeasons.SingleOrDefault(s => s.SeasonalRuleId == id);
+        if (selected is not null)
+        {
+            if (selected.IsClosed) throw new BusinessRuleException("A closed crop season cannot change its seasonal rule.");
+            if (selected.SeasonalRuleId is { } existing && existing != id)
+                throw new ConflictException("This crop season already has a seasonal rule.");
+            request = request with { CropType = selected.CropType, Region = selected.Region,
+                StartsOn = selected.StartsOn, EndsOn = selected.EndsOn };
+        }
+        foreach (var previous in linkedSeasons.Where(s => s.SeasonalRuleId == id && s.Id != selected?.Id))
+        {
+            if (previous.IsClosed) throw new BusinessRuleException("A closed crop season cannot change its seasonal rule.");
+            previous.LinkSeasonalRule(null);
+        }
         var products = request.Items.Select(i => i.StoreProductId).ToArray();
         if (await context.StoreProducts.CountAsync(p => p.StoreId == store && products.Contains(p.Id), token) != products.Length)
             throw new BusinessRuleException("Every seasonal product must belong to the current store.");
@@ -60,6 +80,7 @@ public sealed class SeasonalRuleService(IAgriSageDbContext context, IDateTimePro
             if (!request.IsActive) rule.Deactivate();
             context.SeasonalRules.Add(rule);
         }
+        selected?.LinkSeasonalRule(rule.Id);
         rule.SetItems(request.Items.Select(i => (i.StoreProductId, i.TargetStockLevelBase, ParsePriority(i.Priority))).ToArray(), actor, clock.UtcNow);
         audit.Record(id is null ? "SEASONAL_RULE_CREATED" : "SEASONAL_RULE_UPDATED", "SEASONAL_RULE", rule.Id,
             store, newValues: new { rule.Name, rule.StartsOn, rule.EndsOn, rule.PrepareDays, request.Items, rule.IsActive });
@@ -87,7 +108,8 @@ public sealed class SeasonalRuleService(IAgriSageDbContext context, IDateTimePro
                  orderby p.Product.Name
                  select new SeasonalRuleProduct(p.Id, p.StoreSku ?? p.Product.Sku, p.Product.Name,
                      p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "",
-                     i.TargetStockLevelBase, EnumText.Format(i.Priority))).ToList()))
+                     i.TargetStockLevelBase, EnumText.Format(i.Priority))).ToList(),
+                context.CropSeasons.Where(s => s.StoreId == store && s.SeasonalRuleId == r.Id).Select(s => (Guid?)s.Id).FirstOrDefault()))
             .ToListAsync(token);
     }
 

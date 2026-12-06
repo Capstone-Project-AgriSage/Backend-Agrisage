@@ -15,12 +15,12 @@ public sealed record SeasonalRuleListRequest : PaginationRequest
 public sealed record SeasonalRuleLine(Guid StoreProductId, long? TargetStockLevelBase = null, string? Priority = null);
 public sealed record SeasonalRuleWriteRequest(string Name, string CropType, string? Region,
     DateOnly StartsOn, DateOnly EndsOn, int PrepareDays,
-    IReadOnlyList<SeasonalRuleLine> Items, bool IsActive = true, long? Version = null);
+    IReadOnlyList<SeasonalRuleLine> Items, bool IsActive = true, long? Version = null, Guid? CropSeasonId = null);
 public sealed record SeasonalRuleProduct(Guid StoreProductId, string Sku, string ProductName, string BaseUnit,
     long? TargetStockLevelBase, string Priority);
 public sealed record SeasonalRuleResponse(Guid Id, string Name, string CropType, string? Region,
     DateOnly StartsOn, DateOnly EndsOn, int PrepareDays, bool IsActive,
-    long Version, IReadOnlyList<SeasonalRuleProduct> Items);
+    long Version, IReadOnlyList<SeasonalRuleProduct> Items, Guid? CropSeasonId = null);
 public sealed record SeasonalRuleSummary(long Total, long Active, long Upcoming, long Ended);
 public sealed record SeasonalRulePage(IReadOnlyList<SeasonalRuleResponse> Items, int Page, int PageSize,
     long TotalCount, SeasonalRuleSummary Summary)
@@ -48,6 +48,7 @@ public sealed class SeasonalRuleWriteRequestValidator : AbstractValidator<Season
 {
     public SeasonalRuleWriteRequestValidator()
     {
+        RuleFor(r => r.CropSeasonId).NotEqual(Guid.Empty).When(r => r.CropSeasonId.HasValue);
         RuleFor(r => r.Name).NotEmpty().MaximumLength(150);
         RuleFor(r => r.CropType).NotEmpty().MaximumLength(50);
         RuleFor(r => r.Region).MaximumLength(150);

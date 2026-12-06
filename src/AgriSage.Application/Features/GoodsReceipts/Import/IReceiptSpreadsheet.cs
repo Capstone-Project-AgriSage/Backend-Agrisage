@@ -11,6 +11,7 @@ public interface IReceiptSpreadsheet
 
     // Empty template: the receipt sheet with its header row, a guide and the given products for reference.
     byte[] CreateTemplate(IReadOnlyList<ReceiptTemplateProduct> products, ReceiptTemplateHeader? header = null);
+    ReceiptTemplateFields? ReadHeader(Stream content) => null;
 }
 
 // Header names of the receipt sheet (matched ignoring case, spaces and underscores; any order; extra columns ignored).
@@ -56,6 +57,12 @@ public sealed record ReceiptTemplateProduct(
     bool RequiresExpiryDate);
 
 public sealed record ReceiptTemplateHeader(string? SupplierName, string? PlanNumber = null,
-    IReadOnlyList<ReceiptTemplatePlanLine>? PlanLines = null);
+    IReadOnlyList<ReceiptTemplatePlanLine>? PlanLines = null, ReceiptTemplateFields? Fields = null,
+    string? StoreName = null, DateOnly? OrderedOn = null, DateOnly? ExpectedOn = null);
 
-public sealed record ReceiptTemplatePlanLine(string Sku, string Packaging, decimal Ordered, decimal Received, decimal Remaining);
+public sealed record ReceiptTemplateFields(DateTimeOffset? ReceivedAt = null, string? SupplierInvoiceNumber = null,
+    DateOnly? SupplierInvoiceDate = null, string? SupplierDeliveryReference = null, string? Note = null,
+    string? PlanNumber = null, string? SupplierName = null);
+
+public sealed record ReceiptTemplatePlanLine(string Sku, string Packaging, decimal Ordered, decimal Received, decimal Remaining,
+    string? ProductName = null, decimal? EstimatedUnitCost = null);

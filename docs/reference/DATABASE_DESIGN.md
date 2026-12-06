@@ -6897,7 +6897,10 @@ the season's due date. Model: 67 -> 69 tables from this section (the model has 8
 
 crop_seasons (new, one row per season of a Store; soft delete; version)
   id, store_id FK stores (RESTRICT), code varchar(30), name varchar(150), crop_type varchar(50) DEFAULT 'RICE',
-  order_window_start, harvest_start, harvest_end, grace_days, payment_due_date  (all date),
+  starts_on, ends_on date NOT NULL; region varchar(150) NULL (shared season calendar, 2026-12-06 user request),
+  order_window_start, harvest_start, harvest_end, payment_due_date date; grace_days integer,
+  CHECK starts_on <= harvest_start AND ends_on >= harvest_end AND ends_on >= starts_on;
+  Legacy calendars backfill starts_on = order_window_start, ends_on = harvest_end.
   seasonal_rule_id uuid NULL FK inventory_seasonal_rules (the warehouse season; optional link, no dependency),
   closed_at / closed_by / closed_summary jsonb  (all NULL, or all set when the season is closed),
   version bigint DEFAULT 0, created_at, updated_at, deleted_at, deleted_by.

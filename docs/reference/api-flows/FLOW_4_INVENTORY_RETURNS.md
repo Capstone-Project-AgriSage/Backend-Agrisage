@@ -344,11 +344,36 @@ differenceCostValue, reasonCode, note, countedBy, countedAt, isStale}]`.
 
 ## 5. F4.3 — Goods receipt import from Excel (`Operate`) — done
 
+Approved purchase orders can be downloaded via `GET /api/inventory/purchase-plans/{id}/order-excel`
+(`REPLENISHMENT.READ`, active store only). Allowed statuses: COMMITTED, ORDERED, PARTIALLY_RECEIVED,
+COMPLETED, CLOSED_SHORT; other statuses return 409. The workbook includes the plan number, supplier,
+creator, approval date, expected receipt date, original ordered quantities, purchase packaging and conversion,
+estimated prices/totals and note. The same workbook includes an editable receiving sheet and receipt header; suppliers fill actual quantities, costs, lots and delivery details before staff import it. Downloading does not change the plan or post inventory.
+
+Purchase order exports and unplanned receipt templates use one shared workbook writer and reader.
+Canonical sheets: `Thông tin đơn hàng`, `Nhập hàng`, `Sản phẩm`, `Hướng dẫn`. The header contains the active
+store name, plan number and supplier, order/expected dates plus editable delivery date/time, invoice number/date,
+delivery reference and note. The line headers (row 5, data from row 6) are identical in both downloads:
+`Mã sản phẩm`, `Tên sản phẩm`, `Quy cách nhập`, `SL đặt`, `Giá đặt (đ)`, `Đã nhận`, `Còn lại`,
+`Số lượng nhận`, `Giá nhập thực tế (đ)`, `Số lô`, `NSX`, `HSD`, `Thành tiền thực nhận (đ)`.
+Grey cells are reference data; yellow cells are delivery inputs. Each lot occupies a separate row. Leave
+unreceived rows blank. Calculated line totals and all order/reference quantities, prices and names are ignored
+on import; the server resolves identifiers, product rules and the current plan from the active-store database.
+Over-plan cumulative quantities and higher actual prices retain the existing approval behavior, never silently
+post stock. A later delivery uses the same workbook with new actual rows and a distinct delivery reference.
+The same supplier invoice may span deliveries. A nonblank delivery reference is unique per supplier among active
+receipts, even if its invoice number changes. Without a delivery reference, the supplier invoice identifies the receipt. Retrying the same file returns the existing receipt instead of creating another document.
+
 `GET /api/goods-receipts/import-template` accepts optional `supplierId` and `purchasePlanId` query parameters.
-The planned template requires purchase-plan read permission and an open plan. It fills the supplier and
-outstanding products, including ordered, received and remaining quantities in purchase units. Pre-filled reference
-cells are locked for editing in Excel. Staff leave unreceived rows blank and use one row per actual lot.
-The legacy and unplanned workbooks keep the same import endpoint and column aliases.
+The planned template requires purchase-plan read permission and an open plan. It includes current received and
+remaining quantities and original approved order quantities/prices. `GET .../order-excel` uses the same layout.
+Nonblank workbook header values take precedence over fallback form values. Dates accept native Excel dates,
+yyyy-MM-dd or dd/MM/yyyy; times use HH:mm in Vietnam (UTC+7), normalized to UTC before persistence.
+A nonblank workbook plan number resolves the plan and supplier in the active store; mismatched form selections
+are rejected. An unplanned workbook resolves a unique supplier name or accepts the legacy form supplier ID.
+Preview returns the effective `header`, `supplierName`, `planNumber`; import revalidates everything under the
+store write lock. Legacy `Thông tin phiếu nhập`, English `Receipt` and earlier Vietnamese column names remain
+readable. Missing/invalid headers return validation errors rather than changing receiving mode silently.
 
 Preview rows include `errors` for blocking data problems and `approvalReasons` for valid rows that may need
 Store Owner review. Preview uses a single snapshot. Import revalidates the uploaded data under the store lock.
@@ -375,21 +400,26 @@ upload → parse → preview → validate → correct → DRAFT receipt → subm
 | POST | `/api/goods-receipts/import` | multipart: `file` + `ReceiptImportRequest` fields | `201 GoodsReceiptResponse` (DRAFT, existing shape) |
 
 Multipart form: `file` (.xlsx, ≤ 2 MB, ≤ 500 data rows) and the header fields of `ReceiptImportRequest`:
-`supplierId` (required), `receivedAt?`, `supplierInvoiceNumber?` (≤ 100), `supplierInvoiceDate?` (`yyyy-MM-dd`),
+`supplierId` (optional when resolved from the workbook), `receivedAt?`, `supplierInvoiceNumber?` (≤ 100), `supplierInvoiceDate?` (`yyyy-MM-dd`),
 `note?` (≤ 1000). Header rules = manual draft (supplier of the store and ACTIVE, received time not in the future).
 Preview and import use the `upload` rate limit (30 requests/min per client).
 
 **Template** (generated per store):
-- sheet `Nhập hàng` — Vietnamese titles/instructions in rows 1–3, header row 5, data starts at row 6.
-  Headers: `Mã sản phẩm`, `Quy cách nhập`, `Số lượng nhận`, `Giá nhập / quy cách (đ)`, `Số lô nhà sản xuất`,
-  `Hạn sử dụng`, `Ngày sản xuất`. SKU/packaging/lot are text (leading zeros preserved), dates display `dd/mm/yyyy`,
-  money uses numeric cells with 2 decimals. Includes catalogue dropdowns, input prompts and quantity/cost/lot validations.
-- sheet `Sản phẩm` — every ACTIVE store product (not DISCONTINUED) with each ACTIVE **purchase** packaging:
-  `SKU` (store SKU or product SKU), `ProductName`, `Packaging` (packaging name, else unit name), `Barcode`,
-  `ConversionToBase`, `BaseUnit`, `RequiresLotNumber`, `RequiresExpiryDate` displayed in Vietnamese (`Có`/`Không`);
-  at most 5,000 lines. Dropdowns use named ranges, not inline lists limited to 255 characters.
-- sheet `Hướng dẫn` — Vietnamese date, per-packaging cost and manufacturer lot instructions, plus an isolated example
-  that is never imported. Template remains empty until staff enter actual receipt lines.
+- `Thông tin đơn hàng` is the opening sheet. Reference data is locked; delivery fields and the unplanned
+  supplier name are yellow editable cells. Header matching uses labels rather than fixed row positions.
+- `Nhập hàng` uses the canonical 13 columns above, header row 5, first data row 6. Names and order values
+  are grey reference cells; receipt quantity/cost/lot/manufacture/expiry fields are yellow. SKU and packaging
+  cells on extra rows remain editable for splitting lots. Line totals are protected formulas and ignored by the
+  server. Unplanned templates have the same columns, with SKU/packaging inputs and catalogue name lookups.
+- `Sản phẩm` lists active purchase packagings (up to 5,000) with SKU, name, packaging, barcode, conversion,
+  base unit and lot/expiry requirements. Dropdowns reference named ranges, never long inline lists.
+- `Hướng dẫn` explains delivery fields, quantities/prices per purchase packaging, lot/date rules, partial
+  deliveries, duplicate document checks and the existing DRAFT → submit → confirmation/approval workflow.
+  Isolated examples on this sheet are never imported.
+
+Legacy templates retain their original seven-column or planned ten/twelve-column layouts. The reader maps
+columns by name, including the old Vietnamese and English aliases; callers can still supply missing headers
+through the existing multipart fields. Print-only order files without actual receiving columns cannot be imported.
 
 Reader prefers `Nhập hàng`, then legacy `Receipt`, then the first sheet. Finds the first complete header within rows
 1–10. Vietnamese/English names, including unaccented Vietnamese, match ignoring case and punctuation. Legacy English
@@ -848,3 +878,19 @@ Create is idempotent by actor/operationKey, and confirmation/cancellation by loc
 document state. Confirmation rechecks current unreserved stock and is atomic with
 the physical decrease, finalized movement item, audit and POSTED transition. Stale
 or conflicting quantities leave the request pending and do not change stock.
+
+
+### Shared crop-season calendar (user request, 2026-12-06)
+
+Crop-season responses add `startsOn`, `endsOn`, `region`. Create/update accept these optional fields;
+legacy create defaults to order-window start and harvest end. The harvest must fit inside the calendar.
+Create accepts omitted/null/blank `code`: the server generates initials from the season name and harvest year
+(e.g. DX-2027), adding a numeric suffix on collision under the store lock. Existing explicit codes remain supported.
+Seasonal-rule write/response add optional `cropSeasonId`. When selected, the server takes crop, region and
+calendar dates from that store's open crop season, linking via its existing `seasonalRuleId` in the same transaction.
+Only one rule may be linked to a season; closed seasons cannot be linked or detached. Legacy unlinked rules remain editable.
+Updating a crop season synchronizes the calendar of its linked inventory rule; debt windows and due-date policy remain independent.
+
+Purchase-plan cancellation (`POST /api/inventory/purchase-plans/{id}/cancel`) requires a JSON
+`{ "reason": "..." }` body with a nonblank reason of at most 1000 characters. It records
+`PURCHASE_PLAN_CANCELLED` with the reason in the approval history; cancelled plans cannot receive more goods.

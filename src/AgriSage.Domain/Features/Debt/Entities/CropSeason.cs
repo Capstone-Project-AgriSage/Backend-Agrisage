@@ -26,7 +26,8 @@ public sealed class CropSeason : SoftDeletableEntity, IHasConcurrencyVersion
         DateOnly harvestStart,
         DateOnly harvestEnd,
         int graceDays,
-        Guid? seasonalRuleId = null)
+        Guid? seasonalRuleId = null,
+        DateOnly? startsOn = null, DateOnly? endsOn = null, string? region = null)
     {
         StoreId = storeId;
         Code = Guard.NotNullOrWhiteSpace(code).Trim();
@@ -34,6 +35,7 @@ public sealed class CropSeason : SoftDeletableEntity, IHasConcurrencyVersion
         OrderWindowStart = orderWindowStart;
         Update(name, harvestStart, harvestEnd, graceDays);
         LinkSeasonalRule(seasonalRuleId);
+        SetCalendar(startsOn ?? orderWindowStart, endsOn ?? harvestEnd, region);
     }
 
     public Guid StoreId { get; private set; }
@@ -43,6 +45,23 @@ public sealed class CropSeason : SoftDeletableEntity, IHasConcurrencyVersion
     public string Name { get; private set; } = null!;
 
     public string CropType { get; private set; } = null!;
+
+    public DateOnly StartsOn { get; private set; }
+
+    public DateOnly EndsOn { get; private set; }
+
+    public string? Region { get; private set; }
+
+    public void SetCalendar(DateOnly startsOn, DateOnly endsOn, string? region)
+    {
+        EnsureOpen();
+        if (startsOn > HarvestStart || endsOn < HarvestEnd || endsOn < startsOn)
+            throw new DomainException("The harvest must fit inside the crop season calendar.");
+        StartsOn = startsOn;
+        EndsOn = endsOn;
+        Region = string.IsNullOrWhiteSpace(region) ? null : region.Trim();
+        if (Region?.Length > 150) throw new DomainException("Region must be at most 150 characters.");
+    }
 
     public DateOnly OrderWindowStart { get; private set; }
 

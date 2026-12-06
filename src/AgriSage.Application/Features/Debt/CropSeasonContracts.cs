@@ -34,7 +34,8 @@ public sealed record CropSeasonResponse(
     long Version,
     CropSeasonDebtFigures Originated,
     CropSeasonDebtFigures Collecting,
-    DebtExtensionResult? DebtExtension = null);
+    DebtExtensionResult? DebtExtension = null,
+    DateOnly? StartsOn = null, DateOnly? EndsOn = null, string? Region = null);
 
 // Only on the response of an update that asked to apply the new due date to the debts being collected: how many entries moved
 // and how many disputed ones were left on the old date (the owner decides those).
@@ -43,14 +44,15 @@ public sealed record DebtExtensionResult(int Moved, int SkippedDisputed);
 // OrderWindowStart is only given for the store's first season; later seasons open on the previous harvest start (D3).
 // GraceDays defaults to the store debt policy (30 when the store has none).
 public sealed record CreateCropSeasonRequest(
-    string Code,
+    string? Code,
     string Name,
     DateOnly HarvestStart,
     DateOnly HarvestEnd,
     int? GraceDays = null,
     DateOnly? OrderWindowStart = null,
     string? CropType = null,
-    Guid? SeasonalRuleId = null);
+    Guid? SeasonalRuleId = null,
+    DateOnly? StartsOn = null, DateOnly? EndsOn = null, string? Region = null);
 
 // ApplyNewDueDateToCollectingDebts (owner only): when the payment due date moves later, entries collected in this season
 // that still follow its old due date move with it (CHANGE_DUE_DATE action + audit). By default recorded debt keeps its due
@@ -64,7 +66,8 @@ public sealed record UpdateCropSeasonRequest(
     Guid? SeasonalRuleId = null,
     bool ApplyNewDueDateToCollectingDebts = false,
     string? Reason = null,
-    string? ReasonCode = null);
+    string? ReasonCode = null,
+    DateOnly? StartsOn = null, DateOnly? EndsOn = null, string? Region = null);
 
 // The season a Farmer's credit order placed today would belong to, with its due date. Only an estimate: debt is created
 // on delivery (D15). DueRule: SEASON, CAPPED (store term cap), TERM_DAYS (credit-tier term, no season) or NONE (no credit).
@@ -110,8 +113,11 @@ public sealed class CreateCropSeasonRequestValidator : AbstractValidator<CreateC
 {
     public CreateCropSeasonRequestValidator()
     {
-        RuleFor(r => r.Code).NotEmpty().MaximumLength(30);
+        RuleFor(r => r.Code).MaximumLength(30);
         RuleFor(r => r.Name).NotEmpty().MaximumLength(150);
+        RuleFor(r => r.Region).MaximumLength(150);
+        RuleFor(r => r.StartsOn).LessThanOrEqualTo(r => r.HarvestStart).When(r => r.StartsOn.HasValue);
+        RuleFor(r => r.EndsOn).GreaterThanOrEqualTo(r => r.HarvestEnd).When(r => r.EndsOn.HasValue);
         RuleFor(r => r.CropType).MaximumLength(50);
         RuleFor(r => r.HarvestEnd).GreaterThan(r => r.HarvestStart);
         RuleFor(r => r.HarvestEnd).Must((r, end) => end.DayNumber - r.HarvestStart.DayNumber <= DebtLimits.MaxHarvestDays)
@@ -127,6 +133,9 @@ public sealed class UpdateCropSeasonRequestValidator : AbstractValidator<UpdateC
     public UpdateCropSeasonRequestValidator()
     {
         RuleFor(r => r.Name).NotEmpty().MaximumLength(150);
+        RuleFor(r => r.Region).MaximumLength(150);
+        RuleFor(r => r.StartsOn).LessThanOrEqualTo(r => r.HarvestStart).When(r => r.StartsOn.HasValue);
+        RuleFor(r => r.EndsOn).GreaterThanOrEqualTo(r => r.HarvestEnd).When(r => r.EndsOn.HasValue);
         RuleFor(r => r.HarvestEnd).GreaterThan(r => r.HarvestStart);
         RuleFor(r => r.HarvestEnd).Must((r, end) => end.DayNumber - r.HarvestStart.DayNumber <= DebtLimits.MaxHarvestDays)
             .WithMessage(CropSeasonLimits.HarvestLengthMessage);

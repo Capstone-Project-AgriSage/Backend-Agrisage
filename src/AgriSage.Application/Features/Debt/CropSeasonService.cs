@@ -52,7 +52,9 @@ public sealed class CropSeasonService(
         await using var tx = await db.BeginTransactionAsync(token);
         await locks.LockStoreAsync(store, token);
         var seasons = await db.CropSeasons.Where(s => s.StoreId == store).ToListAsync(token);
-        var code = request.Code.Trim();
+        var code = string.IsNullOrWhiteSpace(request.Code)
+            ? CropSeasonCode.Generate(request.Name, request.HarvestEnd.Year, seasons.Select(s => s.Code))
+            : request.Code.Trim();
         if (seasons.Any(s => s.Code == code)) throw new ConflictException($"Season code '{code}' already exists in this store.");
 
         // D3: a new season is only added after the last one; its order window opens on the last harvest start.
@@ -78,7 +80,7 @@ public sealed class CropSeasonService(
             .Select(p => (int?)p.DefaultGraceDays).SingleOrDefaultAsync(token) ?? 30;
         RequireWithinHorizon(request.HarvestEnd);
         var season = new CropSeason(store, code, request.Name, string.IsNullOrWhiteSpace(request.CropType) ? "RICE" : request.CropType,
-            windowStart.Value, request.HarvestStart, request.HarvestEnd, grace, request.SeasonalRuleId);
+            windowStart.Value, request.HarvestStart, request.HarvestEnd, grace, request.SeasonalRuleId, request.StartsOn, request.EndsOn, request.Region);
         SeasonCalendar.ValidateSequence(seasons.Append(season));
         db.CropSeasons.Add(season);
         audit.Record("CROP_SEASON_CREATED", "CROP_SEASON", season.Id, store, newValues: Snapshot(season));
@@ -106,11 +108,17 @@ public sealed class CropSeasonService(
             throw new BusinessRuleException($"The harvest must start before the next season '{next.Code}' starts its harvest.");
         }
 
-        await RequireSeasonalRuleAsync(store, request.SeasonalRuleId, token);
+        await RequireSeasonalRuleAsync(store, request.SeasonalRuleId, token, id);
         // Only a new date is checked, so a season stored before the limit can still be renamed or brought back in range.
         if (request.HarvestEnd != season.HarvestEnd) RequireWithinHorizon(request.HarvestEnd);
         season.Update(request.Name, request.HarvestStart, request.HarvestEnd, request.GraceDays);
-        season.LinkSeasonalRule(request.SeasonalRuleId);
+        season.SetCalendar(request.StartsOn ?? season.StartsOn, request.EndsOn ?? (season.EndsOn < request.HarvestEnd ? request.HarvestEnd : season.EndsOn), request.Region ?? season.Region);
+        season.LinkSeasonalRule(request.SeasonalRuleId ?? season.SeasonalRuleId);
+        if (season.SeasonalRuleId is { } linkedId)
+        {
+            var linked = await db.SeasonalRules.SingleAsync(r => r.Id == linkedId && r.StoreId == store, token);
+            linked.Update(linked.Name, season.CropType, season.Region, season.StartsOn, season.EndsOn, linked.PrepareDays, linked.IsActive);
+        }
         // The next season's order window starts on this harvest start: move it in the same transaction (D3).
         if (next is not null && next.OrderWindowStart != season.HarvestStart) next.MoveOrderWindowStart(season.HarvestStart);
         SeasonCalendar.ValidateSequence(seasons);
@@ -210,12 +218,15 @@ public sealed class CropSeasonService(
         return new DebtExtensionResult(entries.Count, skipped);
     }
 
-    private async Task RequireSeasonalRuleAsync(Guid store, Guid? seasonalRuleId, CancellationToken token)
+    private async Task RequireSeasonalRuleAsync(Guid store, Guid? seasonalRuleId, CancellationToken token, Guid? seasonId = null)
     {
         if (seasonalRuleId is { } rule && !await db.SeasonalRules.AnyAsync(r => r.Id == rule && r.StoreId == store, token))
         {
             throw new BusinessRuleException("The linked seasonal rule does not belong to this store.");
         }
+        if (seasonalRuleId is { } linked && await db.CropSeasons.AnyAsync(s => s.StoreId == store
+            && s.SeasonalRuleId == linked && s.Id != seasonId, token))
+            throw new ConflictException("This seasonal rule already belongs to another crop season.");
     }
 
     private async Task<List<CropSeasonResponse>> RespondAsync(IReadOnlyList<CropSeason> seasons, CancellationToken token)
@@ -235,7 +246,7 @@ public sealed class CropSeasonService(
         return seasons.Select(s => new CropSeasonResponse(s.Id, s.Code, s.Name, s.CropType, s.OrderWindowStart, s.HarvestStart,
             s.HarvestEnd, s.GraceDays, s.PaymentDueDate, EnumText.Format(s.PhaseOn(today)), s.SeasonalRuleId, s.ClosedAt, s.Version,
             originated.TryGetValue(s.Id, out var o) ? new(o.Amount, o.Count) : new(0, 0),
-            collecting.TryGetValue(s.Id, out var c) ? new(c.Amount, c.Count) : new(0, 0))).ToList();
+            collecting.TryGetValue(s.Id, out var c) ? new(c.Amount, c.Count) : new(0, 0), StartsOn: s.StartsOn, EndsOn: s.EndsOn, Region: s.Region)).ToList();
     }
 
     // The phase filter in SQL, mirroring CropSeason.PhaseOn.
@@ -251,6 +262,6 @@ public sealed class CropSeasonService(
 
     private static object Snapshot(CropSeason s) => new
     {
-        s.Code, s.Name, s.CropType, s.OrderWindowStart, s.HarvestStart, s.HarvestEnd, s.GraceDays, s.PaymentDueDate, s.SeasonalRuleId
+        s.Code, s.Name, s.CropType, s.StartsOn, s.EndsOn, s.Region, s.OrderWindowStart, s.HarvestStart, s.HarvestEnd, s.GraceDays, s.PaymentDueDate, s.SeasonalRuleId
     };
 }

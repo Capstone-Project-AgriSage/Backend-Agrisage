@@ -82,13 +82,13 @@ public class ReceiptImportHttpTests : IClassFixture<StaffHttpTests.StaffApiFacto
     [InlineData("STORE_OWNER", "/api/goods-receipts/import/preview")]
     [InlineData("SALES_STAFF", "/api/goods-receipts/import/preview")]
     [InlineData("SALES_STAFF", "/api/goods-receipts/import")]
-    public async Task Staff_reach_validation_a_missing_supplier_or_file_is_400(string role, string url)
+    public async Task Staff_reach_validation_an_invalid_workbook_or_missing_file_is_400(string role, string url)
     {
         using var client = ClientFor(role);
 
         var noSupplier = await client.PostAsync(url, Form(null, "a.xlsx"), Token);
         Assert.Equal(HttpStatusCode.BadRequest, noSupplier.StatusCode);
-        Assert.True((await ErrorsAsync(noSupplier)).TryGetProperty("supplierId", out _));
+        Assert.True((await ErrorsAsync(noSupplier)).TryGetProperty("file", out _));
 
         // The file is checked before any database access.
         var noFile = await client.PostAsync(url, Form(Guid.NewGuid()), Token);

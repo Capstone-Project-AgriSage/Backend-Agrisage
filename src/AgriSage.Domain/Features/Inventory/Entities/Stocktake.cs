@@ -97,6 +97,14 @@ public sealed class Stocktake : SoftDeletableEntity
         return item;
     }
 
+    public void RemovePreviewItem(Guid itemId, Guid? deletedBy, DateTimeOffset deletedAt)
+    {
+        EnsureStatus(StocktakeStatus.Draft);
+        var item = ActiveItems.SingleOrDefault(i => i.Id == itemId)
+            ?? throw new DomainException("Stocktake line not found.");
+        item.RemoveFromAggregate(deletedBy, deletedAt);
+    }
+
     public void EnsureCanStart()
     {
         if (Status is not (StocktakeStatus.Draft or StocktakeStatus.RecountRequired))

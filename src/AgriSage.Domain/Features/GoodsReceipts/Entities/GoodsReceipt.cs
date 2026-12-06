@@ -113,7 +113,7 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         SupplierInvoiceNumber = supplierInvoiceNumber;
         SupplierDeliveryReference = supplierDeliveryReference;
         SupplierInvoiceDate = supplierInvoiceDate;
-        ReceivedAt = receivedAt;
+        ReceivedAt = receivedAt.ToUniversalTime();
         ReceivedBy = receivedBy;
         Note = note;
     }

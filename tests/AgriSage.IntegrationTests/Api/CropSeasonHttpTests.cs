@@ -68,7 +68,7 @@ public sealed class CropSeasonHttpTests(StaffHttpTests.StaffApiFactory factory) 
     {
         using var c = Client("ADMIN");
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/crop-seasons",
-            new { code = "", name = "X", harvestStart = "2027-02-15", harvestEnd = "2027-03-15" }, Token)).StatusCode);
+            new { code = new string('X', 31), name = "X", harvestStart = "2027-02-15", harvestEnd = "2027-03-15" }, Token)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/crop-seasons",
             new { code = "DX", name = "X", harvestStart = "2027-02-15", harvestEnd = "2027-02-15" }, Token)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/crop-seasons",

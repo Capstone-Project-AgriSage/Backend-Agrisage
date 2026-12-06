@@ -140,8 +140,8 @@ public class CropSeasonsAndDebtPolicyMigrationTests
         await Rejected($"UPDATE crop_seasons SET order_window_start = harvest_start WHERE id = '{season.Id}'", "ck_crop_seasons_order_window");
         await Rejected($"UPDATE crop_seasons SET closed_at = now() WHERE id = '{season.Id}'", "ck_crop_seasons_closed");
         await Rejected($"""
-            INSERT INTO crop_seasons (id, store_id, code, name, order_window_start, harvest_start, harvest_end, grace_days, payment_due_date, created_at, updated_at)
-            VALUES (gen_random_uuid(), '{e.StoreId}', 'DX-2026', 'Copy', '2027-02-15', '2027-07-15', '2027-08-15', 30, '2027-09-14', now(), now())
+            INSERT INTO crop_seasons (id, store_id, code, name, order_window_start, harvest_start, harvest_end, grace_days, payment_due_date, created_at, updated_at, starts_on, ends_on)
+            VALUES (gen_random_uuid(), '{e.StoreId}', 'DX-2026', 'Copy', '2027-02-15', '2027-07-15', '2027-08-15', 30, '2027-09-14', now(), now(), '2027-02-15', '2027-08-15')
             """, "ux_crop_seasons_store_id_code");
         await Rejected($"UPDATE orders SET crop_season_id = '{season.Id}', settlement_type = 'FULL_PAYMENT' WHERE id = '{order.Id}'", "ck_orders_crop_season_credit_only");
         await Rejected($"UPDATE debt_entries SET rollover_count = -1 WHERE id = '{entryId}'", "ck_debt_entries_rollover_count");

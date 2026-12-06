@@ -88,6 +88,8 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         var number = draft.GetProperty("planNumber").GetString()!;
         Assert.Matches("^KH-[0-9]{8}-[0-9]{4,}$", number);
         var route = root + "/" + Id(draft);
+        using var draftOrder = await staff.GetAsync(route + "/order-excel", token);
+        Assert.Equal(HttpStatusCode.Conflict, draftOrder.StatusCode);
         using var staffCommit = await staff.PostAsync(route + "/commit", null, token);
         Assert.Equal(HttpStatusCode.Forbidden, staffCommit.StatusCode);
         using var staffOrder = await staff.PostAsJsonAsync(route + "/order", new PurchasePlanSchedule(expectedOn), token);
@@ -110,6 +112,15 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         await OkAsync(await staff.PostAsync(route + "/submit", null, token), token);
         var committed = await OkAsync(await owner.PostAsync(route + "/commit", null, token), token);
         Assert.Equal("COMMITTED", committed.GetProperty("status").GetString());
+        using var approvedOrder = await staff.GetAsync(route + "/order-excel", token);
+        Assert.Equal(HttpStatusCode.OK, approvedOrder.StatusCode);
+        Assert.Equal("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", approvedOrder.Content.Headers.ContentType?.MediaType);
+        using (var workbook = new ClosedXML.Excel.XLWorkbook(new MemoryStream(await approvedOrder.Content.ReadAsByteArrayAsync(token))))
+        {
+            var sheet = workbook.Worksheet("Nhập hàng");
+            Assert.Equal(number, workbook.Worksheet("Thông tin đơn hàng").Cell("B3").GetString());
+            Assert.Equal(7_390_000m, sheet.Cell("D6").GetValue<decimal>() * sheet.Cell("E6").GetValue<decimal>() + sheet.Cell("D7").GetValue<decimal>() * sheet.Cell("E7").GetValue<decimal>());
+        }
         Assert.Equal(4, committed.GetProperty("approvalHistory").GetArrayLength());
         var list = await OkAsync(await staff.GetAsync(root + $"?search={number}&supplierId={supplier}&status=COMMITTED", token), token);
         var listRow = list.GetProperty("items")[0];
@@ -120,6 +131,13 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Equal(7_390_000m, list.GetProperty("summary").GetProperty("remainingEstimatedTotal").GetDecimal());
         var ordered = await OkAsync(await owner.PostAsJsonAsync(route + "/order", new PurchasePlanSchedule(expectedOn), token), token);
         Assert.Equal("ORDERED", ordered.GetProperty("status").GetString());
+        using var blankCancellation = await owner.PostAsJsonAsync(route + "/cancel", new PurchasePlanDecision("   "), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blankCancellation.StatusCode);
+        var cancelled = await OkAsync(await owner.PostAsJsonAsync(route + "/cancel", new PurchasePlanDecision("Nhà cung cấp ngừng giao hàng"), token), token);
+        Assert.Equal("CANCELLED", cancelled.GetProperty("status").GetString());
+        var cancellation = cancelled.GetProperty("approvalHistory").EnumerateArray()
+            .Single(item => item.GetProperty("action").GetString() == "PURCHASE_PLAN_CANCELLED");
+        Assert.Equal("Nhà cung cấp ngừng giao hàng", cancellation.GetProperty("reason").GetString());
         using var finalScope = fixture.Scope();
         var final = finalScope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
         Assert.False(await final.StockMovements.AnyAsync(token));
@@ -425,26 +443,33 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         var plan = await OkAsync(await owner.PostAsJsonAsync(plans, request, token), token);
         var planId = Id(plan);
         await OkAsync(await owner.PostAsJsonAsync(plans + "/" + planId + "/order", new PurchasePlanSchedule(today), token), token);
-        using var template = await staff.GetAsync(receipts + "/import-template?purchasePlanId=" + planId, token);
+        using var template = await staff.GetAsync(plans + "/" + planId + "/order-excel", token);
         Assert.True(template.IsSuccessStatusCode);
         using var file = await template.Content.ReadAsStreamAsync(token);
         using var workbook = new ClosedXML.Excel.XLWorkbook(file);
         var sheet = workbook.Worksheet("Nhập hàng");
         Assert.Equal("SKU", sheet.Cell("A6").GetString());
-        Assert.Equal(10, sheet.Cell("C6").GetValue<int>());
-        Assert.Equal(0, sheet.Cell("D6").GetValue<int>());
-        Assert.Equal(10, sheet.Cell("E6").GetValue<int>());
+        Assert.Equal(10, sheet.Cell("D6").GetValue<int>());
+        Assert.Equal(0, sheet.Cell("F6").GetValue<int>());
+        Assert.Equal(10, sheet.Cell("G6").GetValue<int>());
         Assert.True(sheet.Cell("A6").Style.Protection.Locked);
-        Assert.False(sheet.Cell("F6").Style.Protection.Locked);
+        Assert.False(sheet.Cell("H6").Style.Protection.Locked);
         Assert.True(sheet.Protection.IsProtected);
 
         sheet.Cell("A7").Value = "SKU";
-        sheet.Cell("B7").Value = "Bottle";
-        sheet.Cell("C7").Value = 10; // Another prefilled line with no actual data is skipped.
+        sheet.Cell("C7").Value = "Bottle";
+        sheet.Cell("D7").Value = 10; // Another prefilled line with no actual data is skipped.
         sheet.Cell("A8").Value = "SKU";
-        sheet.Cell("B8").Value = "Bottle";
+        sheet.Cell("C8").Value = "Bottle";
         Fill(6, 6, 100, "FIRST");
         Fill(8, 5, 125, "SECOND");
+        var header = workbook.Worksheet("Thông tin đơn hàng");
+        header.Cell(10, 2).Value = today.ToString("yyyy-MM-dd");
+        header.Cell(11, 2).Value = "00:00";
+        header.Cell(12, 2).Value = "0000123";
+        header.Cell(13, 2).Value = today.ToString("dd/MM/yyyy");
+        header.Cell(14, 2).Value = "0000456";
+        header.Cell(15, 2).Value = "Giao hai lô";
         using var filled = new MemoryStream();
         workbook.SaveAs(filled);
         var filledBytes = filled.ToArray();
@@ -453,6 +478,16 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Equal(HttpStatusCode.UnprocessableEntity, badFileResponse.StatusCode);
         var preview = await OkAsync(await staff.PostAsync(receipts + "/import/preview", Form(invalid: false), token), token);
         Assert.Equal(2, preview.GetProperty("validRowCount").GetInt32());
+        Assert.Equal(planId, preview.GetProperty("header").GetProperty("purchasePlanId").GetGuid());
+        Assert.Equal(supplier, preview.GetProperty("header").GetProperty("supplierId").GetGuid());
+        Assert.Equal("0000123", preview.GetProperty("header").GetProperty("supplierInvoiceNumber").GetString());
+        Assert.Equal("0000456", preview.GetProperty("header").GetProperty("supplierDeliveryReference").GetString());
+        using (var mismatch = Form(invalid: false))
+        {
+            mismatch.Add(new StringContent(Guid.NewGuid().ToString()), "purchasePlanId");
+            using var rejected = await staff.PostAsync(receipts + "/import/preview", mismatch, token);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        }
         var first = preview.GetProperty("rows")[0];
         var second = preview.GetProperty("rows")[1];
         Assert.Equal(6, first.GetProperty("rowNumber").GetInt32());
@@ -461,6 +496,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Contains(second.GetProperty("approvalReasons").EnumerateArray(), reason => reason.GetString() == "COST_OVER_PLAN");
         var draft = await OkAsync(await staff.PostAsync(receipts + "/import", Form(invalid: false), token), token);
         Assert.Equal("DRAFT", draft.GetProperty("status").GetString());
+        Assert.Equal(TimeSpan.Zero, draft.GetProperty("receivedAt").GetDateTimeOffset().Offset);
         Assert.Equal(2, draft.GetProperty("items").GetArrayLength());
         var retry = await OkAsync(await staff.PostAsync(receipts + "/import", Form(invalid: false), token), token);
         Assert.Equal(Id(draft), Id(retry));
@@ -471,10 +507,10 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
 
         void Fill(int row, int quantity, int cost, string lot)
         {
-            sheet.Cell(row, 6).Value = quantity;
-            sheet.Cell(row, 7).Value = cost;
-            sheet.Cell(row, 8).Value = lot;
-            sheet.Cell(row, 9).Value = today.AddYears(1).ToDateTime(TimeOnly.MinValue);
+            sheet.Cell(row, 8).Value = quantity;
+            sheet.Cell(row, 9).Value = cost;
+            sheet.Cell(row, 10).Value = lot;
+            sheet.Cell(row, 12).Value = today.AddYears(1).ToDateTime(TimeOnly.MinValue);
         }
 
         MultipartFormDataContent Form(bool invalid)
@@ -484,14 +520,143 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
             {
                 using var input = new MemoryStream(filledBytes);
                 using var invalidBook = new ClosedXML.Excel.XLWorkbook(input);
-                invalidBook.Worksheet("Nhập hàng").Cell("F8").Value = -1;
+                invalidBook.Worksheet("Nhập hàng").Cell("H8").Value = -1;
                 using var output = new MemoryStream();
                 invalidBook.SaveAs(output);
                 bytes = output.ToArray();
             }
-            var form = ReceiptToStocktakeEndToEndTests.Form(supplier, bytes);
-            form.Add(new StringContent(planId.ToString()), "purchasePlanId");
+            var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(bytes), "file", "DonDatHang.xlsx");
             return form;
+        }
+    }
+
+    [CreditDbFact]
+    public async Task Unplanned_workbook_delivery_header_imports_with_vietnam_time_and_retries_once()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var fixture = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, fixture);
+        using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
+        var supplier = await Supplier(owner, token);
+        var today = DateOnly.FromDateTime(host.Clock.UtcNow.UtcDateTime.AddHours(7));
+        using var download = await owner.GetAsync("/api/goods-receipts/import-template?supplierId=" + supplier, token);
+        Assert.True(download.IsSuccessStatusCode);
+        using var workbook = new ClosedXML.Excel.XLWorkbook(await download.Content.ReadAsStreamAsync(token));
+        var header = workbook.Worksheet("Thông tin đơn hàng");
+        header.Cell("B10").Value = today.ToString("dd/MM/yyyy"); header.Cell("B11").Value = "00:00";
+        header.Cell("B12").Value = "000123"; header.Cell("B13").Value = today.ToString("yyyy-MM-dd");
+        header.Cell("B14").Value = "000456";
+        var sheet = workbook.Worksheet("Nhập hàng");
+        sheet.Cell("A6").Value = "SKU"; sheet.Cell("C6").Value = "Bottle";
+        sheet.Cell("H6").Value = 2; sheet.Cell("I6").Value = 80000;
+        sheet.Cell("J6").Value = "000001"; sheet.Cell("L6").Value = today.AddYears(1).ToDateTime(TimeOnly.MinValue);
+        using var filled = new MemoryStream(); workbook.SaveAs(filled); var bytes = filled.ToArray();
+        var preview = await OkAsync(await owner.PostAsync("/api/goods-receipts/import/preview", Form(), token), token);
+        Assert.Equal(1, preview.GetProperty("validRowCount").GetInt32());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, preview.GetProperty("header").GetProperty("purchasePlanId").ValueKind);
+        var imported = await OkAsync(await owner.PostAsync("/api/goods-receipts/import", Form(), token), token);
+        Assert.Equal("DRAFT", imported.GetProperty("status").GetString());
+        Assert.Equal(160000m, imported.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(TimeSpan.Zero, imported.GetProperty("receivedAt").GetDateTimeOffset().Offset);
+        var retry = await OkAsync(await owner.PostAsync("/api/goods-receipts/import", Form(), token), token);
+        Assert.Equal(Id(imported), Id(retry));
+        MultipartFormDataContent Form()
+        {
+            var form = new MultipartFormDataContent(); form.Add(new ByteArrayContent(bytes), "file", "NhapDotXuat.xlsx"); return form;
+        }
+    }
+
+    [CreditDbFact]
+    public async Task Reused_order_workbook_checks_database_progress_and_document_identity_across_deliveries()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var fixture = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, fixture);
+        using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
+        var staffId = await host.AddMemberAsync(RoleCode.SalesStaff, "SALES_STAFF", "Multi delivery staff", token);
+        using var staff = await host.ClientAsync(staffId, "SALES_STAFF", token);
+        using (var scope = fixture.Scope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            var packaging = await db.ProductPackagings.SingleAsync(p => p.Id == fixture.PackagingId, token);
+            packaging.UpdateDetails("Bottle 100 ml", packaging.Barcode, true, true);
+            await db.SaveChangesAsync(token);
+        }
+        var supplier = await Supplier(owner, token);
+        var today = DateOnly.FromDateTime(host.Clock.UtcNow.UtcDateTime.AddHours(7));
+        const string plans = "/api/inventory/purchase-plans";
+        const string receipts = "/api/goods-receipts";
+        var plan = await OkAsync(await owner.PostAsJsonAsync(plans, new PurchasePlanInput(supplier, today,
+            [new(fixture.StoreProductId, fixture.PackagingId, 10, 100)], Commit: true), token), token);
+        var planId = Id(plan);
+        await OkAsync(await owner.PostAsync(plans + "/" + planId + "/order", JsonContent.Create(new PurchasePlanSchedule(today)), token), token);
+        var original = await (await staff.GetAsync(plans + "/" + planId + "/order-excel", token)).Content.ReadAsByteArrayAsync(token);
+        var firstBytes = Delivery("DO-1", 2, 2, tamper: false);
+        var preview = await OkAsync(await staff.PostAsync(receipts + "/import/preview", Form(firstBytes), token), token);
+        Assert.Equal(2, preview.GetProperty("validRowCount").GetInt32());
+        Assert.Equal(400m, preview.GetProperty("subtotalAmount").GetDecimal());
+        var first = await OkAsync(await staff.PostAsync(receipts + "/import", Form(firstBytes), token), token);
+        var firstId = Id(first);
+        Assert.Equal(TimeSpan.Zero, first.GetProperty("receivedAt").GetDateTimeOffset().Offset);
+        Assert.Equal(firstId, Id(await OkAsync(await staff.PostAsync(receipts + "/import", Form(firstBytes), token), token)));
+        var submitted = await OkAsync(await staff.PostAsync(receipts + "/" + firstId + "/submit", null, token), token);
+        if (submitted.GetProperty("status").GetString() == "PENDING_APPROVAL")
+            await OkAsync(await owner.PostAsync(receipts + "/" + firstId + "/confirm", null, token), token);
+        var afterFirst = await OkAsync(await owner.GetAsync(plans + "/" + planId, token), token);
+        Assert.Equal(4, afterFirst.GetProperty("lines")[0].GetProperty("receivedBaseQuantity").GetInt64());
+        using var duplicate = await staff.PostAsync(receipts + "/import", Form(Delivery("DO-1", 3, 2, tamper: false)), token);
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+
+        using var changedInvoice = await staff.PostAsync(receipts + "/import", Form(Delivery("DO-1", 2, 2, tamper: false, invoice: "OTHER-INVOICE")), token);
+        Assert.Equal(HttpStatusCode.Conflict, changedInvoice.StatusCode);
+
+        // Reuse the original file: its reference figures are stale and deliberately forged.
+        var secondBytes = Delivery("DO-2", 2, 5, tamper: true);
+        var secondPreview = await OkAsync(await staff.PostAsync(receipts + "/import/preview", Form(secondBytes), token), token);
+        Assert.Equal(700m, secondPreview.GetProperty("subtotalAmount").GetDecimal());
+        Assert.Contains(secondPreview.GetProperty("rows")[0].GetProperty("approvalReasons").EnumerateArray(), reason => reason.GetString() == "QUANTITY_OVER_PLAN");
+        Assert.DoesNotContain(secondPreview.GetProperty("rows")[0].GetProperty("approvalReasons").EnumerateArray(), reason => reason.GetString() == "COST_OVER_PLAN");
+        var second = await OkAsync(await staff.PostAsync(receipts + "/import", Form(secondBytes), token), token);
+        var secondId = Id(second);
+        Assert.NotEqual(firstId, secondId);
+        Assert.Equal("PENDING_APPROVAL", (await OkAsync(await staff.PostAsync(receipts + "/" + secondId + "/submit", null, token), token)).GetProperty("status").GetString());
+        await OkAsync(await owner.PostAsync(receipts + "/" + secondId + "/confirm", null, token), token);
+        var afterSecond = await OkAsync(await owner.GetAsync(plans + "/" + planId, token), token);
+        Assert.Equal(11, afterSecond.GetProperty("lines")[0].GetProperty("receivedBaseQuantity").GetInt64());
+        Assert.Equal(secondId, Id(await OkAsync(await staff.PostAsync(receipts + "/import", Form(secondBytes), token), token)));
+        using var closed = await staff.PostAsync(receipts + "/import/preview", Form(Delivery("DO-3", 1, 1, tamper: false)), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, closed.StatusCode);
+
+        byte[] Delivery(string reference, int a, int b, bool tamper, string invoice = "SAME-INVOICE")
+        {
+            using var workbook = new ClosedXML.Excel.XLWorkbook(new MemoryStream(original));
+            var sheet = workbook.Worksheet("Nhập hàng");
+            Assert.Equal("Bottle 100 ml", sheet.Cell("C6").GetString());
+            sheet.Cell("A7").Value = "SKU"; sheet.Cell("C7").Value = "Bottle 100 ml";
+            foreach (var (row, qty) in new[] { (6, a), (7, b) })
+            {
+                sheet.Cell(row, 8).Value = qty; sheet.Cell(row, 9).Value = 100;
+                sheet.Cell(row, 10).Value = reference + "-LOT-" + row;
+                sheet.Cell(row, 11).Value = today.ToDateTime(TimeOnly.MinValue);
+                sheet.Cell(row, 12).Value = today.AddYears(1).ToDateTime(TimeOnly.MinValue);
+                if (tamper)
+                {
+                    sheet.Cell(row, 2).Value = "Forged product name";
+                    sheet.Cell(row, 4).Value = 9999; sheet.Cell(row, 5).Value = 9999;
+                    sheet.Cell(row, 6).Value = 0; sheet.Cell(row, 7).Value = 9999;
+                    sheet.Cell(row, 13).Value = 1;
+                }
+            }
+            var header = workbook.Worksheet("Thông tin đơn hàng");
+            header.Cell("B10").Value = today.ToString("dd/MM/yyyy"); header.Cell("B11").Value = "00:00";
+            header.Cell("B12").Value = invoice; header.Cell("B13").Value = today.ToString("yyyy-MM-dd");
+            header.Cell("B14").Value = reference;
+            using var stream = new MemoryStream(); workbook.SaveAs(stream); return stream.ToArray();
+        }
+        static MultipartFormDataContent Form(byte[] bytes)
+        {
+            var form = new MultipartFormDataContent(); form.Add(new ByteArrayContent(bytes), "file", "DonDatHang.xlsx"); return form;
         }
     }
 

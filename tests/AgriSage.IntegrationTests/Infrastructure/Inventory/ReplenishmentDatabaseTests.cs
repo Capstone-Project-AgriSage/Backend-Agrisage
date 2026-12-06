@@ -138,7 +138,7 @@ public class ReplenishmentDatabaseTests
         db.AddRange(otherSeasonal, otherSeasonalProduct);
         await db.SaveChangesAsync(Token);
         var audit = new AuditTrail(db, session.CurrentUser, clock);
-        var rules = new SeasonalRuleService(db, clock, session.CurrentUser, audit);
+        var rules = new SeasonalRuleService(db, clock, session.CurrentUser, audit, new RowLockService(db));
         var saved = await rules.SaveAsync(null, new("Prepare", "RICE", "Test", today.AddDays(14), today.AddDays(20),
             14, [new(product.Id, 200, "LOW"), new(otherSeasonalProduct.Id, 100)]), Token);
         Assert.Equal(unit.Code, Assert.Single(saved.Items, item => item.StoreProductId == product.Id).BaseUnit);

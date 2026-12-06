@@ -407,7 +407,7 @@ public sealed class GoodsReceiptService(
             throw new BusinessRuleException("A supplier invoice is required when a delivery reference is supplied.");
         if (await ReceiptImportChecks.FindInvoiceAsync(context, storeId, supplierId, invoice, deliveryReference, exceptId, token)
             is { } duplicate)
-            throw new ConflictException($"Supplier invoice and delivery reference are already used by receipt {duplicate}.");
+            throw new ConflictException($"Supplier invoice or delivery reference is already used by receipt {duplicate}.");
     }
 
     internal async Task EnsureSupplierUsableAsync(Guid storeId, Guid supplierId, CancellationToken cancellationToken)

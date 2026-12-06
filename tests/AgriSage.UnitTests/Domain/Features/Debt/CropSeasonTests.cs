@@ -21,6 +21,18 @@ public class CropSeasonTests
         new DateOnly(2027, 2, 15), new DateOnly(2027, 7, 15), new DateOnly(2027, 8, 15), 30);
 
     [Fact]
+    public void Crop_calendar_contains_harvest_and_does_not_change_the_debt_window()
+    {
+        var season = DongXuan();
+        season.SetCalendar(new(2027, 1, 15), new(2027, 4, 30), " Mekong ");
+        Assert.Equal("Mekong", season.Region);
+        Assert.Equal(new DateOnly(2026, 10, 15), season.OrderWindowStart);
+        Assert.Equal(new DateOnly(2027, 4, 14), season.PaymentDueDate);
+        Assert.Throws<DomainException>(() => season.SetCalendar(new(2027, 2, 16), new(2027, 4, 30), null));
+        Assert.Throws<DomainException>(() => season.SetCalendar(new(2027, 1, 15), new(2027, 3, 14), null));
+    }
+
+    [Fact]
     public void Payment_due_date_is_harvest_end_plus_grace_days()
     {
         Assert.Equal(new DateOnly(2027, 4, 14), DongXuan().PaymentDueDate);

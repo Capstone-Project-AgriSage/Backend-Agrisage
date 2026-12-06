@@ -21,9 +21,9 @@ public sealed class GoodsReceiptsController(IGoodsReceiptService service, IGoods
     [HttpGet("import-template")]
     [Produces(ReceiptImportRules.ContentType)]
     [ProducesResponseType<FileContentResult>(StatusCodes.Status200OK, ReceiptImportRules.ContentType)]
-    public async Task<IActionResult> DownloadImportTemplate(CancellationToken cancellationToken, [FromQuery] Guid? purchasePlanId = null, [FromQuery] Guid? supplierId = null)
+    public async Task<IActionResult> DownloadImportTemplate(CancellationToken cancellationToken, [FromQuery] Guid? purchasePlanId = null, [FromQuery] Guid? supplierId = null, [FromQuery] ReceiptTemplateFields? fields = null)
     {
-        var template = await import.GetTemplateAsync(cancellationToken, purchasePlanId, supplierId);
+        var template = await import.GetTemplateAsync(cancellationToken, purchasePlanId, supplierId, fields);
 
         return File(template.Content, template.ContentType, template.FileName);
     }

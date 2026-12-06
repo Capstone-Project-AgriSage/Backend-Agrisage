@@ -65,6 +65,18 @@ public sealed record PurchasePlanPage(IReadOnlyList<PurchasePlanListItem> Items,
 public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockService locks,
     ICurrentUserService currentUser, IDateTimeProvider clock, AuditTrail audit, IPermissionEvaluator permissions)
 {
+    public async Task<AgriSage.Application.Features.GoodsReceipts.Import.DownloadFile> DownloadOrderAsync(
+        Guid id, IPurchaseOrderSpreadsheet spreadsheet, CancellationToken token)
+    {
+        var plan = await GetAsync(id, token);
+        if (plan.Status is not ("COMMITTED" or "ORDERED" or "PARTIALLY_RECEIVED" or "COMPLETED" or "CLOSED_SHORT"))
+            throw new ConflictException("Chỉ tải đơn đặt hàng từ kế hoạch đã được duyệt và chưa hủy.");
+        var storeId = await ActiveStore.GetIdAsync(context, token);
+        var storeName = await context.Stores.AsNoTracking().Where(s => s.Id == storeId).Select(s => s.Name).SingleAsync(token);
+        return new(spreadsheet.Create(plan, storeName), $"Don-dat-hang-{plan.PlanNumber}.xlsx",
+            AgriSage.Application.Features.GoodsReceipts.Import.ReceiptImportRules.ContentType);
+    }
+
     public async Task<PurchasePlanPage> ListAsync(PurchasePlanListRequest request, CancellationToken token)
     {
         await using var snapshot = await context.BeginSnapshotReadAsync(token);
@@ -139,7 +151,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
             .ToDictionaryAsync(p => p.Id, token);
         var packagingIds = plan.Lines.Select(line => line.ProductPackagingId).ToArray();
         var units = await context.ProductPackagings.IgnoreQueryFilters().AsNoTracking().Where(p => packagingIds.Contains(p.Id))
-            .Select(p => new { p.Id, p.Unit.Name, p.Unit.Code }).ToDictionaryAsync(p => p.Id, token);
+            .Select(p => new { p.Id, Name = p.PackagingName ?? p.Unit.Name, p.Unit.Code }).ToDictionaryAsync(p => p.Id, token);
         var creator = await context.Users.IgnoreQueryFilters().AsNoTracking().Where(u => u.Id == plan.CreatedBy)
             .Select(u => u.FullName).FirstOrDefaultAsync(token);
         var replacements = from move in context.StockMovements.AsNoTracking()
@@ -157,7 +169,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
                     -(replacements.Where(item => item.GoodsReceiptItemId == line.Id).Sum(item => (long?)item.QuantityDeltaBase) ?? 0))).ToList() })
             .ToListAsync(token);
         var history = await ApprovalEvent.ReadAsync(context, store, id, "PURCHASE_PLAN", token,
-            "PURCHASE_PLAN_SUBMITTED", "PURCHASE_PLAN_APPROVED", "PURCHASE_PLAN_REJECTED", "PURCHASE_PLAN_CLOSED_SHORT");
+            "PURCHASE_PLAN_SUBMITTED", "PURCHASE_PLAN_APPROVED", "PURCHASE_PLAN_REJECTED", "PURCHASE_PLAN_CLOSED_SHORT", "PURCHASE_PLAN_CANCELLED");
         var packagingMetadata = await InventoryQuantityReadModel.LoadAsync(context, products, BusinessCalendar.Today(clock.UtcNow), token);
         await snapshot.CommitAsync(token);
         return new(plan.Id, plan.SupplierId, supplierName, plan.Status, plan.ExpectedOn, plan.OrderedAt,
@@ -278,7 +290,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
     public Task<PurchasePlanView> OrderAsync(Guid id, DateOnly expectedOn, CancellationToken token) =>
         ChangeAsync(id, Change.Order, token, expectedOn: expectedOn);
 
-    public Task<PurchasePlanView> CancelAsync(Guid id, CancellationToken token) => ChangeAsync(id, Change.Cancel, token);
+    public Task<PurchasePlanView> CancelAsync(Guid id, string reason, CancellationToken token) => ChangeAsync(id, Change.Cancel, token, reason: reason);
 
     public Task<PurchasePlanView> CloseShortAsync(Guid id, string reason, CancellationToken token) =>
         ChangeAsync(id, Change.CloseShort, token, reason: reason);
@@ -289,7 +301,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
         var actor = Actor();
         if (change != Change.Submit) EnsureOwner();
         reason = Texts.Clean(reason);
-        if (change is Change.Reject or Change.CloseShort && (reason is null || reason.Length > 1000))
+        if (change is Change.Reject or Change.CloseShort or Change.Cancel && (reason is null || reason.Length > 1000))
             throw new BusinessRuleException("Enter a reason of 1 to 1000 characters.");
 
         var store = await ActiveStore.GetIdAsync(context, token);
@@ -329,7 +341,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
                 break;
             case Change.Cancel when plan.Status != "CANCELLED":
                 plan.Cancel(clock.UtcNow);
-                action = "PURCHASE_PLAN_UPDATED";
+                action = "PURCHASE_PLAN_CANCELLED";
                 break;
             case Change.CloseShort when plan.Status != "CLOSED_SHORT":
                 if (await context.GoodsReceipts.AnyAsync(r => r.PurchasePlanId == id &&

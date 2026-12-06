@@ -11,6 +11,84 @@ public class ClosedXmlReceiptSpreadsheetTests
 {
     private readonly ClosedXmlReceiptSpreadsheet _spreadsheet = new();
 
+    [Fact]
+    public void Receipt_header_round_trips_and_accepts_excel_dates_and_preserves_leading_zeroes()
+    {
+        var fields = new ReceiptTemplateFields(new DateTimeOffset(2026, 12, 6, 21, 28, 0, TimeSpan.FromHours(7)),
+            "000123", new DateOnly(2026, 12, 5), "000456", "Giao đợt 1");
+        var bytes = _spreadsheet.CreateTemplate([], new("Nhà cung cấp", "KH-001", Fields: fields));
+        Assert.Equal(fields with { PlanNumber = "KH-001", SupplierName = "Nhà cung cấp" }, _spreadsheet.ReadHeader(new MemoryStream(bytes)));
+        using var book = new XLWorkbook(new MemoryStream(bytes));
+        var header = book.Worksheet("Thông tin đơn hàng");
+        header.Cell(10, 2).Value = new DateTime(2026, 12, 4);
+        header.Cell(11, 2).Value = new TimeSpan(9, 30, 0);
+        header.Cell(13, 2).Value = "03/12/2026";
+        using var stream = new MemoryStream();
+        book.SaveAs(stream); stream.Position = 0;
+        var read = _spreadsheet.ReadHeader(stream)!;
+        Assert.Equal(new DateTimeOffset(2026, 12, 4, 9, 30, 0, TimeSpan.FromHours(7)), read.ReceivedAt);
+        Assert.Equal(new DateOnly(2026, 12, 3), read.SupplierInvoiceDate);
+        Assert.Equal("000123", read.SupplierInvoiceNumber);
+    }
+
+    [Fact]
+    public void Invalid_header_date_is_rejected_and_legacy_workbooks_have_no_header()
+    {
+        using var legacy = Workbook(book => book.AddWorksheet("Receipt"));
+        Assert.Null(_spreadsheet.ReadHeader(legacy));
+        using var book = new XLWorkbook(new MemoryStream(_spreadsheet.CreateTemplate([])));
+        book.Worksheet("Thông tin đơn hàng").Cell(10, 2).Value = "31/02/2026";
+        using var stream = new MemoryStream(); book.SaveAs(stream); stream.Position = 0;
+        Assert.Throws<ValidationException>(() => _spreadsheet.ReadHeader(stream));
+    }
+
+    [Fact]
+    public void Legacy_header_and_receipt_columns_remain_readable_with_utc_received_time()
+    {
+        using var file = Workbook(book =>
+        {
+            var input = book.AddWorksheet("Nhập hàng");
+            Header(input, "Mã sản phẩm", "Quy cách nhập", "SL kế hoạch", "Đã nhập", "Còn lại", "SL thực nhận", "Giá nhập / quy cách (đ)", "Số lô nhà sản xuất", "Hạn sử dụng", "Ngày sản xuất");
+            input.Cell("A2").Value = "0001"; input.Cell("B2").Value = "Bao"; input.Cell("C2").Value = 10;
+            input.Cell("F2").Value = 2; input.Cell("G2").Value = 100;
+            var header = book.AddWorksheet("Thông tin phiếu nhập");
+            string[] names = ["Nhà cung cấp", "Mã kế hoạch", "Ngày nhận hàng", "Giờ nhận hàng", "Số hóa đơn", "Ngày hóa đơn", "Mã chứng từ giao hàng", "Ghi chú"];
+            for (var i = 0; i < names.Length; i++) header.Cell(i + 3, 1).Value = names[i];
+            header.Cell("B3").Value = "Nhà cung cấp"; header.Cell("B4").Value = "KH-001";
+            header.Cell("B5").Value = "06/12/2026"; header.Cell("B6").Value = "09:00";
+        });
+        Assert.Equal("2", Assert.Single(_spreadsheet.Read(file, 500)).Quantity);
+        file.Position = 0;
+        var header = _spreadsheet.ReadHeader(file)!;
+        Assert.Equal("KH-001", header.PlanNumber);
+        Assert.Equal(TimeSpan.Zero, header.ReceivedAt!.Value.Offset);
+        Assert.Equal(new DateTimeOffset(2026, 12, 6, 2, 0, 0, TimeSpan.Zero), header.ReceivedAt.Value);
+    }
+
+    [Fact]
+    public void Planned_header_cannot_silently_become_an_unplanned_receipt()
+    {
+        using var book = new XLWorkbook(new MemoryStream(_spreadsheet.CreateTemplate([], new("Supplier", "KH-001", []))));
+        book.Worksheet("Thông tin đơn hàng").Cell("B3").Value = "";
+        using var file = new MemoryStream(); book.SaveAs(file); file.Position = 0;
+        Assert.Throws<ValidationException>(() => _spreadsheet.ReadHeader(file));
+    }
+
+    [Fact]
+    public void Planned_and_unplanned_workbooks_share_columns_and_input_validations()
+    {
+        using var unplanned = new XLWorkbook(new MemoryStream(_spreadsheet.CreateTemplate([])));
+        using var planned = new XLWorkbook(new MemoryStream(_spreadsheet.CreateTemplate([], new("Supplier", "KH-1", [new("0001", "Bao", 10, 2, 8, "Product", 100)]))));
+        var a = unplanned.Worksheet("Nhập hàng"); var b = planned.Worksheet("Nhập hàng");
+        Assert.Equal(a.Row(5).Cells(1,13).Select(c => c.GetString()), b.Row(5).Cells(1,13).Select(c => c.GetString()));
+        foreach (var col in new[] { 8, 9, 10, 11, 12 })
+        {
+            Assert.Equal(a.Cell(6,col).GetDataValidation().InputMessage, b.Cell(6,col).GetDataValidation().InputMessage);
+            Assert.Equal(a.Cell(6,col).Style.NumberFormat.Format, b.Cell(6,col).Style.NumberFormat.Format);
+            Assert.False(b.Cell(6,col).Style.Protection.Locked);
+        }
+    }
+
     private static MemoryStream Workbook(Action<XLWorkbook> fill)
     {
         using var workbook = new XLWorkbook();
@@ -40,14 +118,14 @@ public class ClosedXmlReceiptSpreadsheetTests
         using (var workbook = new XLWorkbook(new MemoryStream(bytes)))
         {
             Assert.Equal(
-                [ClosedXmlReceiptSpreadsheet.ReceiptSheet, ClosedXmlReceiptSpreadsheet.ProductsSheet, ClosedXmlReceiptSpreadsheet.GuideSheet],
+                ["Thông tin đơn hàng", ClosedXmlReceiptSpreadsheet.ReceiptSheet, ClosedXmlReceiptSpreadsheet.ProductsSheet, ClosedXmlReceiptSpreadsheet.GuideSheet],
                 workbook.Worksheets.Select(sheet => sheet.Name));
             var receipt = workbook.Worksheet(ClosedXmlReceiptSpreadsheet.ReceiptSheet);
             Assert.Equal("Mã sản phẩm", receipt.Cell(5, 1).GetString());
-            Assert.Equal("Giá nhập / quy cách (đ)", receipt.Cell(5, 4).GetString());
-            Assert.Equal("dd/mm/yyyy", receipt.Cell(6, 6).Style.NumberFormat.Format);
-            Assert.Equal("@", receipt.Cell(6, 5).Style.NumberFormat.Format);
-            Assert.Contains("Số lô", receipt.Cell(6, 5).GetDataValidation().InputTitle);
+            Assert.Equal("Giá nhập thực tế (đ)", receipt.Cell(5, 9).GetString());
+            Assert.Equal("dd/mm/yyyy", receipt.Cell(6, 12).Style.NumberFormat.Format);
+            Assert.Equal("@", receipt.Cell(6, 10).Style.NumberFormat.Format);
+            Assert.Contains("Số lô", receipt.Cell(6, 10).GetDataValidation().InputTitle);
             var products = workbook.Worksheet(ClosedXmlReceiptSpreadsheet.ProductsSheet);
             Assert.Equal("SKU-001", products.Cell(2, 1).GetString());
             Assert.Equal("Bao 25kg", products.Cell(2, 3).GetString());
@@ -65,10 +143,10 @@ public class ClosedXmlReceiptSpreadsheetTests
         using var book = new XLWorkbook(new MemoryStream(_spreadsheet.CreateTemplate(
             [new("0012", "Sản phẩm", "Thùng 40 chai", "00012", 40, "Chai", true, true)])));
         var sheet = book.Worksheet(ClosedXmlReceiptSpreadsheet.ReceiptSheet);
-        sheet.Cell(6, 1).Value = "0012"; sheet.Cell(6, 2).Value = "Thùng 40 chai";
-        sheet.Cell(6, 3).Value = 2; sheet.Cell(6, 4).Value = 3200000.50m;
-        sheet.Cell(6, 5).Value = "0001-LOT"; sheet.Cell(6, 6).Value = new DateTime(2028, 6, 30);
-        sheet.Cell(6, 7).Value = "30/06/2026";
+        sheet.Cell(6, 1).Value = "0012"; sheet.Cell(6, 3).Value = "Thùng 40 chai";
+        sheet.Cell(6, 8).Value = 2; sheet.Cell(6, 9).Value = 3200000.50m;
+        sheet.Cell(6, 10).Value = "0001-LOT"; sheet.Cell(6, 12).Value = new DateTime(2028, 6, 30);
+        sheet.Cell(6, 11).Value = "30/06/2026";
         using var stream = new MemoryStream(); book.SaveAs(stream); stream.Position = 0;
         var line = Assert.Single(_spreadsheet.Read(stream, 500));
         Assert.Equal(new ReceiptSheetRow(6, "0012", "Thùng 40 chai", "2", "3200000.5", "0001-LOT", "2028-06-30", "30/06/2026"), line);

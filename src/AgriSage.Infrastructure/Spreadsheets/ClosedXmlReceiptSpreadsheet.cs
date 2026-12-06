@@ -92,6 +92,13 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
     public byte[] CreateTemplate(IReadOnlyList<ReceiptTemplateProduct> products, ReceiptTemplateHeader? header = null) =>
         VietnameseReceiptTemplateWriter.Create(products, header);
 
+    public ReceiptTemplateFields? ReadHeader(Stream content)
+    {
+        EnsureReasonableZip(content);
+        using var book = new XLWorkbook(content);
+        return ReceiptHeaderSheet.Read(book);
+    }
+
     private static void EnsureReasonableZip(Stream content)
     {
         try
@@ -116,11 +123,13 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
         var known = ReceiptSheetColumns.All.ToDictionary(Normalize, column => column);
         for (var i = 0; i < VietnameseHeaders.Length; i++)
             known[Normalize(VietnameseHeaders[i])] = ReceiptSheetColumns.All[i];
-        string[][] aliases = [["SKU", "Mã hàng"], ["Packaging", "Quy cách"], ["Quantity", "Số lượng"],
-            ["UnitCost", "Giá nhập", "Đơn giá nhập", "Đơn giá"], ["LotNumber", "Số lô"], ["ExpiryDate", "Hạn dùng"]];
+        string[][] aliases = [["SKU", "Mã hàng"], ["Packaging", "Quy cách"], ["Quantity", "Số lượng", "SL nhận"],
+            ["UnitCost", "Giá nhập", "Đơn giá nhập", "Đơn giá", "Giá nhập thực tế (đ)", "Giá nhập thực tế"],
+            ["LotNumber", "Số lô"], ["ExpiryDate", "Hạn dùng", "HSD"], ["ManufactureDate", "NSX"]];
         foreach (var alias in aliases)
             foreach (var label in alias.Skip(1)) known[Normalize(label)] = alias[0];
         known[Normalize("SL kế hoạch")] = "PlannedQuantity";
+        known[Normalize("SL đặt")] = "PlannedQuantity";
         known[Normalize("SL thực nhận")] = ReceiptSheetColumns.Quantity;
         var columns = new Dictionary<string, int>();
 

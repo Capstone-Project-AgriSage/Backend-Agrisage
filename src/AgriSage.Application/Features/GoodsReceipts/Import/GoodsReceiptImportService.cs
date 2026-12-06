@@ -9,6 +9,8 @@ using AgriSage.Domain.Features.GoodsReceipts.Enums;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Products.Enums;
 using Microsoft.EntityFrameworkCore;
+using FluentValidation;
+using ValidationException = AgriSage.Application.Common.Exceptions.ValidationException;
 
 namespace AgriSage.Application.Features.GoodsReceipts.Import;
 
@@ -25,7 +27,7 @@ public sealed class GoodsReceiptImportService(
 {
     private const int MaxTemplateProducts = 5000;
 
-    public async Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null)
+    public async Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null, ReceiptTemplateFields? fields = null)
     {
         if (purchasePlanId.HasValue && permissions is not null && !await permissions.HasAsync("REPLENISHMENT.READ", cancellationToken))
             throw new ForbiddenException("You do not have permission to read purchase plans.");
@@ -69,9 +71,10 @@ public sealed class GoodsReceiptImportService(
                                    select new ReceiptTemplatePlanLine(product.StoreSku ?? product.Product.Sku,
                                        packaging.PackagingName ?? packaging.Unit.Name, line.PurchaseQuantity,
                                        (decimal)line.ReceivedBaseQuantity / line.ConversionToBase,
-                                       (decimal)(line.OrderedBaseQuantity - line.ReceivedBaseQuantity) / line.ConversionToBase))
+                                       (decimal)(line.OrderedBaseQuantity - line.ReceivedBaseQuantity) / line.ConversionToBase, product.Product.Name, line.EstimatedUnitCost))
                 .ToListAsync(cancellationToken);
-            header = new(await SupplierNameAsync(plan.SupplierId), plan.PlanNumber, planLines);
+            header = new(await SupplierNameAsync(plan.SupplierId), plan.PlanNumber, planLines,
+                Fields: new(Note: plan.Note), OrderedOn: plan.OrderedAt.HasValue ? BusinessCalendar.Today(plan.OrderedAt.Value) : null, ExpectedOn: plan.ExpectedOn);
         }
         else if (supplierId is { } supplier)
         {
@@ -85,9 +88,10 @@ public sealed class GoodsReceiptImportService(
                 .Select(supplier => supplier.Name).SingleAsync(cancellationToken);
         }
 
+        var storeName = await context.Stores.AsNoTracking().Where(s => s.Id == storeId).Select(s => s.Name).SingleAsync(cancellationToken);
         await snapshot.CommitAsync(cancellationToken);
         return new DownloadFile(
-            spreadsheet.CreateTemplate(products, header),
+            spreadsheet.CreateTemplate(products, (header ?? new ReceiptTemplateHeader(null)) with { Fields = fields ?? header?.Fields, StoreName = storeName }),
             header?.PlanNumber is { } number ? $"AgriSage-{number}.xlsx" : ReceiptImportRules.TemplateFileName,
             ReceiptImportRules.ContentType);
     }
@@ -95,9 +99,12 @@ public sealed class GoodsReceiptImportService(
     public async Task<ReceiptImportPreviewResponse> PreviewAsync(
         ReceiptImportRequest request, ReceiptImportFile? file, CancellationToken cancellationToken)
     {
-        var sheetRows = await ReadAsync(file, cancellationToken);
+        var (sheetRows, fields) = await ReadAsync(file, cancellationToken);
+        request = ApplyFields(request, fields);
         await using var snapshot = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
+        request = await ResolveIdentityAsync(request, fields, storeId, cancellationToken);
+        await new ReceiptImportRequestValidator().ValidateAndThrowAsync(request, cancellationToken);
         var plan = request.PurchasePlanId is { } planId
             ? await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, planId, cancellationToken)
             : null;
@@ -114,19 +121,24 @@ public sealed class GoodsReceiptImportService(
         var duplicateInvoice = await ReceiptImportChecks.FindInvoiceAsync(
             context, storeId, request.SupplierId, request.SupplierInvoiceNumber, request.SupplierDeliveryReference, null, cancellationToken);
 
+        var supplierName = await context.Suppliers.AsNoTracking().Where(s => s.Id == request.SupplierId && s.StoreId == storeId)
+            .Select(s => s.Name).SingleAsync(cancellationToken);
         await snapshot.CommitAsync(cancellationToken);
         return new ReceiptImportPreviewResponse(
             ReceiptImportValues.FileName(file!.FileName), rows.Count, valid.Count,
-            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row with { ApprovalReasons = reasonsByRow.GetValueOrDefault(r.Row.RowNumber) ?? [] }).ToList(), duplicateInvoice);
+            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row with { ApprovalReasons = reasonsByRow.GetValueOrDefault(r.Row.RowNumber) ?? [] }).ToList(), duplicateInvoice, request, supplierName, plan?.PlanNumber);
     }
 
     public async Task<GoodsReceiptResponse> ImportAsync(
         ReceiptImportRequest request, ReceiptImportFile? file, CancellationToken cancellationToken)
     {
-        var sheetRows = await ReadAsync(file, cancellationToken);
+        var (sheetRows, fields) = await ReadAsync(file, cancellationToken);
+        request = ApplyFields(request, fields);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         await locks.LockStoreAsync(storeId, cancellationToken);
+        request = await ResolveIdentityAsync(request, fields, storeId, cancellationToken);
+        await new ReceiptImportRequestValidator().ValidateAndThrowAsync(request, cancellationToken);
 
         var submission = new
         {
@@ -179,7 +191,7 @@ public sealed class GoodsReceiptImportService(
             context, storeId, request.SupplierId, request.SupplierInvoiceNumber, deliveryReference, null, cancellationToken);
         if (duplicateInvoice is not null)
         {
-            throw new ConflictException($"Supplier invoice is already used by receipt {duplicateInvoice}.");
+            throw new ConflictException($"Supplier invoice or delivery reference is already used by receipt {duplicateInvoice}.");
         }
 
         var draft = new CreateGoodsReceiptRequest(
@@ -191,6 +203,47 @@ public sealed class GoodsReceiptImportService(
         await transaction.CommitAsync(cancellationToken);
         return created;
     }
+
+    private async Task<ReceiptImportRequest> ResolveIdentityAsync(ReceiptImportRequest request, ReceiptTemplateFields? fields,
+        Guid storeId, CancellationToken cancellationToken)
+    {
+        if (fields?.PlanNumber is { } number)
+        {
+            if (permissions is not null && !await permissions.HasAsync("REPLENISHMENT.READ", cancellationToken))
+                throw new ForbiddenException("You do not have permission to read purchase plans.");
+            var plan = await context.PurchasePlans.AsNoTracking()
+                .Where(p => p.StoreId == storeId && p.PlanNumber == number)
+                .Select(p => new { p.Id, p.SupplierId }).SingleOrDefaultAsync(cancellationToken)
+                ?? throw FileError("Mã kế hoạch trong file không tồn tại tại cửa hàng.");
+            if (request.PurchasePlanId is { } selected && selected != plan.Id)
+                throw FileError("Kế hoạch đã chọn không khớp với file Excel.");
+            if (request.SupplierId != Guid.Empty && request.SupplierId != plan.SupplierId)
+                throw FileError("Nhà cung cấp đã chọn không khớp với kế hoạch trong file.");
+            request = request with { PurchasePlanId = plan.Id, SupplierId = plan.SupplierId };
+        }
+        if (fields?.SupplierName is { } name)
+        {
+            var suppliers = await context.Suppliers.AsNoTracking()
+                .Where(s => s.StoreId == storeId && s.Name == name)
+                .Select(s => s.Id).ToListAsync(cancellationToken);
+            if (request.SupplierId != Guid.Empty)
+            {
+                if (!suppliers.Contains(request.SupplierId)) throw FileError("Nhà cung cấp trong file không khớp với phiếu nhập.");
+            }
+            else if (suppliers.Count == 1) request = request with { SupplierId = suppliers[0] };
+            else throw FileError("Không xác định được nhà cung cấp trong file. Chọn nhà cung cấp hoặc sửa tên trong Excel.");
+        }
+        return request;
+    }
+
+    private static ReceiptImportRequest ApplyFields(ReceiptImportRequest request, ReceiptTemplateFields? fields) => fields is null ? request : request with
+    {
+        ReceivedAt = fields.ReceivedAt ?? request.ReceivedAt,
+        SupplierInvoiceNumber = fields.SupplierInvoiceNumber ?? request.SupplierInvoiceNumber,
+        SupplierInvoiceDate = fields.SupplierInvoiceDate ?? request.SupplierInvoiceDate,
+        SupplierDeliveryReference = fields.SupplierDeliveryReference ?? request.SupplierDeliveryReference,
+        Note = fields.Note ?? request.Note
+    };
 
     private static Guid SubmissionId(byte[] submission)
     {
@@ -260,7 +313,7 @@ public sealed class GoodsReceiptImportService(
         return rows;
     }
 
-    private async Task<IReadOnlyList<ReceiptSheetRow>> ReadAsync(ReceiptImportFile? file, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<ReceiptSheetRow> Rows, ReceiptTemplateFields? Fields)> ReadAsync(ReceiptImportFile? file, CancellationToken cancellationToken)
     {
         if (file is null || file.Length == 0)
         {
@@ -294,7 +347,9 @@ public sealed class GoodsReceiptImportService(
         buffer.Position = 0;
         var rows = spreadsheet.Read(buffer, ReceiptImportRules.MaxRows);
 
-        return rows.Count > 0 ? rows : throw FileError("The receipt sheet has no data rows.");
+        if (rows.Count == 0) throw FileError("The receipt sheet has no data rows.");
+        buffer.Position = 0;
+        return (rows, spreadsheet.ReadHeader(buffer));
     }
 
     // Store products whose store SKU or product SKU appears in the file, with their packagings, in one query.

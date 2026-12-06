@@ -19,6 +19,8 @@ internal sealed class CropSeasonConfiguration : EntityConfiguration<CropSeason>
         builder.Property(season => season.Code).HasMaxLength(30);
         builder.Property(season => season.Name).HasMaxLength(150);
         builder.Property(season => season.CropType).HasMaxLength(50).HasDbDefault("RICE");
+        builder.Property(season => season.Region).HasMaxLength(150);
+        builder.HasCheck("calendar", "starts_on <= harvest_start AND ends_on >= harvest_end AND ends_on >= starts_on");
         builder.Property(season => season.ClosedSummary).IsJson();
         builder.Property(season => season.Version).HasDbDefault(0L);
         builder.Ignore(season => season.IsClosed);

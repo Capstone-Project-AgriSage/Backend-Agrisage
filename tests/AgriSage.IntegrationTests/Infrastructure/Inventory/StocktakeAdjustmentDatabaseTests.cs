@@ -100,6 +100,35 @@ public class StocktakeAdjustmentDatabaseTests
     }
 
     [RealDbFact]
+    public async Task Start_removes_a_preview_lot_that_became_empty_and_can_restore_it_while_counting()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        var draft = await env.Create();
+        var preview = Assert.Single(draft.Items, i => i.InventoryLotId == env.LotIds[0]);
+        env.Clock.Advance();
+        await env.Adjust(new StockAdjustmentLine(env.LotIds[0], -10));
+        env.Clock.Advance();
+
+        var started = await env.Start(draft.Id);
+
+        Assert.Equal("IN_PROGRESS", started.Status);
+        Assert.Equal(env.LotIds[1], Assert.Single(started.Items).InventoryLotId);
+        await using (var db = session.NewContext())
+        {
+            var removed = await db.StocktakeItems.IgnoreQueryFilters().SingleAsync(i => i.Id == preview.Id, Token);
+            Assert.Equal(env.CounterId, removed.DeletedBy);
+            Assert.Equal(started.StartedAt, removed.DeletedAt);
+        }
+
+        var restored = await env.Stocktake(s => s.AddLotAsync(draft.Id, new(env.LotIds[0]), Token));
+        var restoredItem = Assert.Single(restored.Items, i => i.InventoryLotId == env.LotIds[0]);
+        Assert.Equal(preview.Id, restoredItem.Id);
+        Assert.Equal(0, restoredItem.SystemQuantitySnapshot);
+        Assert.Equal(2, restored.Items.Count);
+    }
+
+    [RealDbFact]
     public async Task Blind_category_stocktake_refreshes_snapshot_and_requires_reasons_after_counting()
     {
         await using var session = await RealDb.Session.StartAsync();

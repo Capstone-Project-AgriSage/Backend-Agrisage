@@ -15,6 +15,13 @@ public sealed class PurchasePlansController(PurchasePlanService service) : Contr
     [HttpGet("{id:guid}")]
     public Task<PurchasePlanView> Get(Guid id, CancellationToken token) => service.GetAsync(id, token);
 
+    [HttpGet("{id:guid}/order-excel")]
+    public async Task<IActionResult> DownloadOrder(Guid id, [FromServices] IPurchaseOrderSpreadsheet spreadsheet, CancellationToken token)
+    {
+        var file = await service.DownloadOrderAsync(id, spreadsheet, token);
+        return File(file.Content, file.ContentType, file.FileName);
+    }
+
     [HttpPost]
     public async Task<ActionResult<PurchasePlanView>> Create(PurchasePlanInput request, CancellationToken token)
     {
@@ -44,5 +51,5 @@ public sealed class PurchasePlansController(PurchasePlanService service) : Contr
         service.OrderAsync(id, request.ExpectedOn, token);
 
     [HttpPost("{id:guid}/cancel"), Authorize(Roles = ApiRoles.StoreOwner)]
-    public Task<PurchasePlanView> Cancel(Guid id, CancellationToken token) => service.CancelAsync(id, token);
+    public Task<PurchasePlanView> Cancel(Guid id, PurchasePlanDecision request, CancellationToken token) => service.CancelAsync(id, request.Reason, token);
 }

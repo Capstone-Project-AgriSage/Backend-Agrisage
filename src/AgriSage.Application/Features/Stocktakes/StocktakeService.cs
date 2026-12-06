@@ -102,7 +102,7 @@ public sealed class StocktakeService(IAgriSageDbContext context, IRowLockService
         if (stocktake.Status == StocktakeStatus.RecountRequired && existingItems.Keys.Any(id => !includedIds.Contains(id)))
             throw new BusinessRuleException("A stocktake lot is no longer available for counting.");
         foreach (var item in existingItems.Values.Where(i => !includedIds.Contains(i.InventoryLotId)))
-            item.MarkDeleted(actor, snapshotAt);
+            stocktake.RemovePreviewItem(item.Id, actor, snapshotAt);
         foreach (var lot in included)
         {
             var cost = lot.QuantityOnHand > 0 ? AgriSage.Domain.Common.CostRounding.RoundUnitCost(lot.TotalCostValue / lot.QuantityOnHand) : (decimal?)null;

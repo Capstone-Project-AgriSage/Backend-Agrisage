@@ -12,6 +12,52 @@ public class StocktakeTests
     private static Stocktake CreateStocktake() => new(Guid.NewGuid(), "ST-0001", StaffId);
 
     [Fact]
+    public void Draft_preview_removal_requires_the_root_and_preserves_deletion_metadata()
+    {
+        var stocktake = CreateStocktake();
+        var removed = stocktake.AddItem(Guid.NewGuid(), 10, Now, 0);
+        var retained = stocktake.AddItem(Guid.NewGuid(), 5, Now, 0);
+
+        Assert.Throws<DomainException>(() => removed.MarkDeleted(StaffId, Now));
+        Assert.Throws<DomainException>(() => stocktake.RemovePreviewItem(Guid.NewGuid(), StaffId, Now));
+        stocktake.RemovePreviewItem(removed.Id, StaffId, Now);
+
+        Assert.Equal(StaffId, removed.DeletedBy);
+        Assert.Equal(Now, removed.DeletedAt);
+        Assert.False(retained.IsDeleted);
+        Assert.Throws<DomainException>(() => stocktake.RemovePreviewItem(removed.Id, StaffId, Now));
+        stocktake.Start(StaffId, Now);
+        stocktake.RecordCount(retained.Id, 5, StaffId, Now);
+        stocktake.Submit();
+        stocktake.Complete(StaffId, Now);
+    }
+
+    [Fact]
+    public void Preview_removal_is_forbidden_after_counting_starts()
+    {
+        var stocktake = CreateStocktake();
+        var item = stocktake.AddItem(Guid.NewGuid(), 10, Now, 0);
+        stocktake.Start(StaffId, Now);
+
+        void AssertRemovalBlocked()
+        {
+            Assert.Throws<DomainException>(() => stocktake.RemovePreviewItem(item.Id, StaffId, Now));
+            Assert.False(item.IsDeleted);
+        }
+
+        AssertRemovalBlocked();
+        stocktake.RecordCount(item.Id, 10, StaffId, Now);
+        stocktake.Submit();
+        AssertRemovalBlocked();
+        stocktake.RequireRecount();
+        AssertRemovalBlocked();
+        stocktake.Start(StaffId, Now);
+        stocktake.Submit();
+        stocktake.Complete(StaffId, Now);
+        AssertRemovalBlocked();
+    }
+
+    [Fact]
     public void Counting_computes_quantity_and_cost_difference()
     {
         var stocktake = CreateStocktake();

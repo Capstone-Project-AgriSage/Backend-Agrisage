@@ -28,6 +28,19 @@ public class GoodsReceiptTests
         receipt.Items.Where(i => !i.IsDeleted).ToDictionary(i => i.Id, _ => Guid.NewGuid());
 
     [Fact]
+    public void Vietnam_received_time_keeps_its_instant_and_is_stored_as_utc_on_create_and_edit()
+    {
+        var local = new DateTimeOffset(2026, 12, 6, 9, 0, 0, TimeSpan.FromHours(7));
+        var supplier = Guid.NewGuid();
+        var receipt = new GoodsReceipt(Guid.NewGuid(), supplier, "GR-TIME", local, StaffId, GoodsReceiptSourceType.ExcelTemplate);
+        Assert.Equal(local, receipt.ReceivedAt);
+        Assert.Equal(TimeSpan.Zero, receipt.ReceivedAt.Offset);
+        receipt.UpdateHeader(supplier, null, null, local.AddHours(1), StaffId, null);
+        Assert.Equal(local.AddHours(1), receipt.ReceivedAt);
+        Assert.Equal(TimeSpan.Zero, receipt.ReceivedAt.Offset);
+    }
+
+    [Fact]
     public void Confirm_assigns_the_lot_of_every_item()
     {
         var receipt = CreateReceipt();

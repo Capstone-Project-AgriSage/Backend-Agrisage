@@ -1,9 +1,9 @@
 namespace AgriSage.Application.Features.GoodsReceipts.Import;
 
-// Header of an imported receipt (multipart form fields); the lines come from the sheet. Same header rules as a manual
+// Fallback header of an imported receipt; workbook values are merged before validation. Same rules as a manual
 // draft: ReceivedAt defaults to now, the receipt number and the receiver are server-owned.
 public sealed record ReceiptImportRequest(
-    Guid SupplierId,
+    Guid SupplierId = default,
     DateTimeOffset? ReceivedAt = null,
     string? SupplierInvoiceNumber = null,
     DateOnly? SupplierInvoiceDate = null,
@@ -39,14 +39,15 @@ public sealed record ReceiptImportPreviewResponse(
     int ValidRowCount,
     decimal SubtotalAmount,
     IReadOnlyList<ReceiptImportRow> Rows,
-    string? DuplicateInvoiceReceiptNumber = null);
+    string? DuplicateInvoiceReceiptNumber = null, ReceiptImportRequest? Header = null,
+    string? SupplierName = null, string? PlanNumber = null);
 
 public sealed record DownloadFile(byte[] Content, string FileName, string ContentType);
 
 public interface IGoodsReceiptImportService
 {
     // The template with the store's purchasable products on a reference sheet.
-    Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null);
+    Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null, ReceiptTemplateFields? fields = null);
 
     // Validates every row exactly like manual entry and saves nothing.
     Task<ReceiptImportPreviewResponse> PreviewAsync(

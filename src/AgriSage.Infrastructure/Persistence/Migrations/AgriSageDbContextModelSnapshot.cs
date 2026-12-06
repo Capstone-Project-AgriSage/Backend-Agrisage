@@ -1178,6 +1178,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("deleted_by");
 
+                    b.Property<DateOnly>("EndsOn")
+                        .HasColumnType("date")
+                        .HasColumnName("ends_on");
+
                     b.Property<int>("GraceDays")
                         .HasColumnType("integer")
                         .HasColumnName("grace_days");
@@ -1204,9 +1208,18 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("date")
                         .HasColumnName("payment_due_date");
 
+                    b.Property<string>("Region")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("region");
+
                     b.Property<Guid?>("SeasonalRuleId")
                         .HasColumnType("uuid")
                         .HasColumnName("seasonal_rule_id");
+
+                    b.Property<DateOnly>("StartsOn")
+                        .HasColumnType("date")
+                        .HasColumnName("starts_on");
 
                     b.Property<Guid>("StoreId")
                         .HasColumnType("uuid")
@@ -1238,6 +1251,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("crop_seasons", null, t =>
                         {
+                            t.HasCheckConstraint("ck_crop_seasons_calendar", "starts_on <= harvest_start AND ends_on >= harvest_end AND ends_on >= starts_on");
+
                             t.HasCheckConstraint("ck_crop_seasons_closed", "(closed_at IS NULL AND closed_by IS NULL AND closed_summary IS NULL) OR (closed_at IS NOT NULL AND closed_by IS NOT NULL AND closed_summary IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_crop_seasons_grace_days", "grace_days BETWEEN 0 AND 365");

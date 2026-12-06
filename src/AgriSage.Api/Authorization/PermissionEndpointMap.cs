@@ -52,6 +52,7 @@ public static class PermissionEndpointMap
         ["Replenishment.Seasonal"] = "REPLENISHMENT.READ",
         ["PurchasePlans.List"] = "REPLENISHMENT.READ",
         ["PurchasePlans.Get"] = "REPLENISHMENT.READ",
+        ["PurchasePlans.DownloadOrder"] = "REPLENISHMENT.READ",
         ["PurchasePlans.Create"] = "GOODS_RECEIPTS.CREATE",
         ["PurchasePlans.Update"] = "GOODS_RECEIPTS.UPDATE",
         ["PurchasePlans.Commit"] = "GOODS_RECEIPTS.CONFIRM",

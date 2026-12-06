@@ -15,18 +15,19 @@ internal static class ReceiptImportChecks
         IAgriSageDbContext context, Guid storeId, Guid supplierId, string? invoice, string? deliveryReference, Guid? exceptId,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(invoice))
+        var hasDelivery = !string.IsNullOrWhiteSpace(deliveryReference);
+        if (string.IsNullOrWhiteSpace(invoice) && !hasDelivery)
         {
             return null;
         }
 
-        var normalized = invoice.Trim().ToLowerInvariant();
+        var normalized = invoice?.Trim().ToLowerInvariant() ?? "";
         var delivery = deliveryReference?.Trim().ToLowerInvariant() ?? "";
         return await context.GoodsReceipts.AsNoTracking()
             .Where(r => r.StoreId == storeId && r.SupplierId == supplierId && r.Id != exceptId
-                && r.Status != GoodsReceiptStatus.Cancelled && r.Status != GoodsReceiptStatus.Reversed && r.SupplierInvoiceNumber != null
-                && r.SupplierInvoiceNumber.Trim().ToLower() == normalized
-                && (r.SupplierDeliveryReference ?? "").Trim().ToLower() == delivery)
+                && r.Status != GoodsReceiptStatus.Cancelled && r.Status != GoodsReceiptStatus.Reversed
+                && (r.SupplierDeliveryReference ?? "").Trim().ToLower() == delivery
+                && (hasDelivery || (r.SupplierInvoiceNumber != null && r.SupplierInvoiceNumber.Trim().ToLower() == normalized)))
             .OrderBy(r => r.ReceiptNumber)
             .Select(r => r.ReceiptNumber)
             .FirstOrDefaultAsync(cancellationToken);

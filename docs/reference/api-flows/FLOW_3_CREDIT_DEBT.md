@@ -834,3 +834,15 @@ Added fields (existing ones unchanged):
 | C-D1 | payOS debt repayments are allocated oldest due date first (no entry selection online) |
 | F-D2 | Debt term depends on the customer type: group → default credit tier → term days. ~~No crop seasons~~ — reopened 2026-11-03: debt by crop season is approved by the mentor (lead agreed); seasons reuse the inventory seasonal rules (`inventory_seasonal_rules`) with a debt-side table, design pending F3.7/F3.9. Until then the tier term applies |
 | F-D5 | Reports are Manage-only and owned by the flow whose data they read |
+
+
+### Shared crop-season calendar (user request, 2026-12-06)
+
+Crop-season responses add `startsOn`, `endsOn`, `region`. Create/update accept these optional fields;
+legacy create defaults to order-window start and harvest end. The harvest must fit inside the calendar.
+Create accepts omitted/null/blank `code`: the server generates initials from the season name and harvest year
+(e.g. DX-2027), adding a numeric suffix on collision under the store lock. Existing explicit codes remain supported.
+Seasonal-rule write/response add optional `cropSeasonId`. When selected, the server takes crop, region and
+calendar dates from that store's open crop season, linking via its existing `seasonalRuleId` in the same transaction.
+Only one rule may be linked to a season; closed seasons cannot be linked or detached. Legacy unlinked rules remain editable.
+Updating a crop season synchronizes the calendar of its linked inventory rule; debt windows and due-date policy remain independent.

@@ -179,7 +179,7 @@ public sealed class Report5NewFeatureMatrixTests
         request=id switch {
             2=>request with {GraceDays=0},3=>request with {GraceDays=365},4=>request with {GraceDays=-1},5=>request with {GraceDays=366},
             6=>request with {HarvestEnd=request.HarvestStart},7=>request with {HarvestEnd=request.HarvestStart.AddDays(-1)},
-            8=>request with {OrderWindowStart=request.HarvestStart},9=>request with {Code=""},10=>request with {Code=new string('c',31)},
+            8=>request with {OrderWindowStart=request.HarvestStart},9=>request with {Region=new string('r',151)},10=>request with {Code=new string('c',31)},
             11=>request with {Name=new string('n',151)},12=>request with {SeasonalRuleId=Guid.Empty},_=>request};
         Assert.Equal(id<=3,new CreateCropSeasonRequestValidator().Validate(request).IsValid);
     }
