@@ -27,7 +27,10 @@ public sealed record OrderDraft(
     DeliveryAddressRequest? DeliveryAddress = null,
     string? Note = null,
     // Staff only: lets a line carry a price different from the suggested one (decision D4). Online checkout passes false.
-    bool AllowPriceOverride = false);
+    bool AllowPriceOverride = false,
+    // Online checkout: the Farmer pays before the store confirms, so a line the sellable stock cannot cover is refused
+    // (OrderStockCheck, 2026-12-06). Counter and staff orders find out at confirmation, as before.
+    bool RequireStock = false);
 
 // A line checked against the catalog and the order's price list, ready for Order.AddItem.
 public sealed record ResolvedOrderLine(
@@ -92,6 +95,11 @@ public sealed class OrderBuilder(
             AddLine(order, line);
         }
 
+        if (draft.RequireStock)
+        {
+            await OrderStockCheck.RequireAsync(context, StockDemands(order), BusinessCalendar.Today(now), OrderStockCheck.CheckoutAdvice, cancellationToken);
+        }
+
         if (draft.SettlementType == SettlementType.Credit)
         {
             CreditEligibilityService.RequireEligible(await creditEligibility.CheckAsync(
@@ -108,6 +116,11 @@ public sealed class OrderBuilder(
 
         return order;
     }
+
+    // What each line of the order still needs from stock, in base units.
+    public static IReadOnlyList<OrderStockCheck.Demand> StockDemands(Order order) =>
+        order.Items.Select(i => new OrderStockCheck.Demand(
+            i.StoreProductId, i.RemainingBaseQuantity, i.ConversionToBaseSnapshot, i.ProductNameSnapshot, i.PackagingNameSnapshot)).ToList();
 
     // Adds the resolved line to the order and returns the new item.
     public static OrderItem AddLine(Order order, ResolvedOrderLine line) =>

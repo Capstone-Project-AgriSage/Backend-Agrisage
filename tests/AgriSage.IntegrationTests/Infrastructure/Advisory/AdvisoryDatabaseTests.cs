@@ -11,6 +11,7 @@ using AgriSage.Application.Features.Pricing;
 using AgriSage.Domain.Common.Exceptions;
 using AgriSage.Domain.Features.Advisory.Enums;
 using AgriSage.Domain.Features.Diagnosis.Entities;
+using AgriSage.Domain.Features.Diagnosis.Enums;
 using AgriSage.Domain.Features.Stores.Entities;
 using AgriSage.Infrastructure.Persistence;
 using AgriSage.Infrastructure.Services;
@@ -330,5 +331,63 @@ public class AdvisoryDatabaseTests
         var other = await env.Sessions.ListAsync(
             new AdvisorySessionListRequest { DiseaseId = problem.Id, To = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-30) }, Token);
         Assert.Empty(other.Items);
+    }
+
+    // 2026-12-06: a case is the source of the advice only when its result is CONFIDENT for that problem; such a case keeps
+    // the advice open after the problem is deactivated, while every other way in gets "not found".
+    [RealDbFact]
+    public async Task Only_a_confident_case_for_the_same_problem_counts_as_ai_advice_and_keeps_a_deactivated_problem_open()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var (env, problem) = await PrepareAsync(session);
+        var data = env.Data;
+        var product = await data.NewProductAsync();
+        await data.NewLotAsync(product.StoreProductId, "L-" + Tag(), 100, DateOnly.FromDateTime(DateTime.UtcNow).AddDays(300));
+        await ApprovedAsync(env, problem.Id, Protection(product.ProductId));
+        var otherProblem = new Disease($"O{Tag().ToUpperInvariant()}", "Bệnh khác");
+        data.Context.Diseases.Add(otherProblem);
+
+        var now = DateTimeOffset.UtcNow;
+        var model = new AiModel("test-" + Tag(), "1", "PyTorch", "https://example.test/model", "[]", data.Staff.Id);
+        model.Activate(now.AddDays(-1));
+        var policy = new AiPolicyConfig(model.Id, "1", .7m, now.AddDays(-1), data.Staff.Id);
+        policy.Activate();
+        var farmer = await data.ActAsNewFarmerAsync();
+
+        DiagnosisCase Case(Guid diseaseId, string code, bool passed)
+        {
+            var c = new DiagnosisCase(farmer.ProfileId, "DG-T-" + Tag(), now, null);
+            var image = c.AddImage("cases/test.jpg", "https://example.test/test.jpg", now, isPrimary: true);
+            c.StartProcessing();
+            c.RecordInference(image.Id, model, policy, code, passed ? .9m : .5m, passed, AiInferenceStatus.Success, now, diseaseId);
+            c.CompleteAi();
+            return c;
+        }
+
+        var confident = Case(problem.Id, problem.Code, passed: true);
+        var uncertain = Case(problem.Id, problem.Code, passed: false);
+        var otherCase = Case(otherProblem.Id, otherProblem.Code, passed: true);
+        data.Context.AddRange(model, policy, confident, uncertain, otherCase);
+        await data.Context.SaveChangesAsync(Token);
+
+        async Task<(AdvisorySource Source, Guid? CaseId)> LoggedAsync(Guid? caseId)
+        {
+            var advice = await env.Farmer.RecommendAsync(For(problem, 10_000m, caseId: caseId), Token);
+            var row = await data.Context.AdvisorySessions.AsNoTracking().SingleAsync(s => s.Id == advice.SessionId, Token);
+            return (row.Source, row.DiagnosisCaseId);
+        }
+
+        Assert.Equal((AdvisorySource.DiagnosisCase, (Guid?)confident.Id), await LoggedAsync(confident.Id));
+        Assert.Equal((AdvisorySource.Text, (Guid?)null), await LoggedAsync(uncertain.Id));
+        Assert.Equal((AdvisorySource.Text, (Guid?)null), await LoggedAsync(otherCase.Id));
+
+        data.ActAsStaff();
+        await env.Diseases.SetActiveAsync(problem.Id, false, Token);
+        data.ActAs(farmer.UserId, "FARMER");
+
+        var kept = await env.Farmer.RecommendAsync(For(problem, 10_000m, caseId: confident.Id), Token);
+        Assert.Equal(product.StoreProductId, Assert.Single(kept.Protection).StoreProductId);
+        await Assert.ThrowsAsync<NotFoundException>(() => env.Farmer.RecommendAsync(For(problem, 10_000m), Token));
+        await Assert.ThrowsAsync<NotFoundException>(() => env.Farmer.RecommendAsync(For(problem, 10_000m, caseId: uncertain.Id), Token));
     }
 }

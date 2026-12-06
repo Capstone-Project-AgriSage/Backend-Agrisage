@@ -4,6 +4,7 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Auth;
 using AgriSage.Application.Features.Customers;
+using AgriSage.Application.Features.Orders;
 using AgriSage.Domain.Common.Exceptions;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Orders.Enums;
@@ -456,6 +457,21 @@ public sealed class PayOsPaymentService(
         if (order.Status is OrderStatus.Cancelled or OrderStatus.PartiallyCancelled or OrderStatus.Completed)
         {
             throw new BusinessRuleException($"Order '{order.OrderNumber}' is {EnumText.Format(order.Status)}; it cannot take a payment.");
+        }
+
+        // An online order is paid before the store confirms it: stock that ran out since checkout stops the payment instead
+        // of taking money for goods the store cannot reserve (OrderStockCheck, 2026-12-06). Once confirmed, stock is reserved.
+        if (order.Status == OrderStatus.PendingConfirmation && order.Source is OrderSource.FarmerWeb or OrderSource.FarmerMobile)
+        {
+            var demands = await context.OrderItems.AsNoTracking()
+                .Where(i => i.OrderId == order.Id)
+                .OrderBy(i => i.CreatedAt).ThenBy(i => i.Id)
+                .Select(i => new OrderStockCheck.Demand(
+                    i.StoreProductId, i.BaseQuantity - i.FulfilledBaseQuantity - i.CancelledBaseQuantity, i.ConversionToBaseSnapshot,
+                    i.ProductNameSnapshot, i.PackagingNameSnapshot))
+                .ToListAsync(cancellationToken);
+            await OrderStockCheck.RequireAsync(context, demands, BusinessCalendar.Today(clock.UtcNow),
+                OrderStockCheck.PaymentAdvice, cancellationToken);
         }
 
         var remaining = order.TotalAmount - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);

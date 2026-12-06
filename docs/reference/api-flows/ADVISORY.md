@@ -149,7 +149,11 @@ The migration also carries the permission rows (§8) as data (`HasData`), like `
 { "diseaseId": "…", "areaSqm": 3000, "growthStage": "TILLERING", "diagnosisCaseId": null, "queryText": "dao on" }
 ```
 
-`diagnosisCaseId` (optional) must be the Farmer's own case, else `404`. Response `200`:
+`diagnosisCaseId` (optional) must be the Farmer's own case, else `404`. Since 2026-12-06 the session is logged as
+`DIAGNOSIS_CASE` (with the case id) only when the case's latest successful analysis is `CONFIDENT` for this very
+problem; any other case of the Farmer's (UNCERTAIN, failed, another problem) is logged as `TEXT` without a case. Such a
+CONFIDENT case also opens advice for a problem deactivated after the diagnosis, so the result's "detailed advice"
+button keeps working; otherwise a deactivated problem is `404`. Response `200`:
 
 ```json
 {
@@ -250,7 +254,7 @@ Controller and action names that key the map: `MeAdvisory.{Problems,Recommend}`,
 |---|---|
 | A2 | `DosePlanner`: 3 000 m² of 250 kg/ha with bag 50 kg and kg → 1 bag + 25 kg; `applications` multiply; rounding up never under-supplies; no priced sale packaging or no dose → no plan. `ProblemSearch`: `dao on`, `dạo ôn`, `Đạo` and `vang la` find the right problems; ranking name > keyword > symptom; Healthy never listed. `DiseaseProduct`: PROTECTION without source and NUTRITION without reason rejected; editing an `APPROVED` link returns it to `DRAFT` |
 | A3 | `DRAFT` and `INACTIVE` links, products not sellable or discontinued, other stores: never offered; stage filter; group price used; the three stock statuses; same status formula as the credit-order check (shared helper); at most 5 per group; order V8 |
-| A4 | 401/403 (not FARMER); another Farmer's case → 404; Healthy → 422; session written and updated within 30 minutes; area out of range → 400; response never has a stock quantity |
+| A4 | 401/403 (not FARMER); another Farmer's case → 404; only a CONFIDENT case for the problem is logged as `DIAGNOSIS_CASE` and opens a deactivated problem; Healthy → 422; session written and updated within 30 minutes; area out of range → 400; response never has a stock quantity |
 | A5 | create with duplicate code → 409; seeded class cannot be deactivated; link create/update/approve/delete and their audit entries; approval needs the approve permission; sales staff can read but not change |
 | A6 | `boughtWithin7Days` true only for the same Farmer, in the window, with a session product |
 | A7 | `CONFIDENT` case lists the approved protection links; ingredient-matched products with no link are not offered; `UNCERTAIN` and Healthy unchanged; `VERIFIED` (1.0) unchanged; `DIAGNOSIS_AI_RESULT` audit still records the suggested ids |
