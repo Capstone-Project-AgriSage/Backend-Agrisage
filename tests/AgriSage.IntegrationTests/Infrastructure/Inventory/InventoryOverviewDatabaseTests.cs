@@ -79,6 +79,15 @@ public class InventoryOverviewDatabaseTests
 
     private static InventoryService Service(AgriSageDbContext db) => new(db, Clock, new RowLockService(db));
 
+    private static void AssertPackagingEqual(StockDisplayPackaging? expected, StockDisplayPackaging? actual)
+    {
+        Assert.Equal(expected is null, actual is null);
+        if (expected is null || actual is null) return;
+        // DTO collection properties are compared by content, not by the List/array instance each query creates.
+        Assert.Equal(expected with { Levels = null }, actual with { Levels = null });
+        Assert.Equal(expected.Levels?.ToArray(), actual.Levels?.ToArray());
+    }
+
     [RealDbFact]
     public async Task Planning_configuration_and_stock_summary_use_the_same_product_management_unit()
     {
@@ -100,8 +109,9 @@ public class InventoryOverviewDatabaseTests
             var product = new Product(f.Category.Id, $"U-{f.Tag}-{fixtures.Count}", "Management unit test");
             product.AddPackaging(UnitFor(baseCode).Id, 1, true, ratio == 1, true, "ACTIVE");
             if (ratio > 1) product.AddPackaging(UnitFor(displayCode).Id, ratio, false, true, true, "ACTIVE");
-            // An inactive or larger purchase packaging must not replace the configured sale/stock unit.
+            // Discrete stock displays the largest active packaging, including a purchase-only carton.
             if (baseCode == "BOTTLE") product.AddPackaging(UnitFor("CARTON").Id, 24, false, true, false, "ACTIVE");
+            if (baseCode == "PACK") product.AddPackaging(UnitFor("CARTON").Id, 24, false, true, false, "INACTIVE");
             var sp = new StoreProduct(f.StoreId, product.Id, minStockLevelBase: 2 * ratio);
             sp.ConfigureReplenishment(true, 10 * ratio, 7, ratio, 14);
             sp.ConfigureMaximumStock(20 * ratio);
@@ -116,9 +126,11 @@ public class InventoryOverviewDatabaseTests
             var configuration = await products.GetAsync(fixture.Product.Id, Token);
             var stock = Assert.Single(summary.Items, s => s.StoreProductId == fixture.Product.Id);
             Assert.Equal(stock.BaseUnit, configuration.BaseUnit);
-            Assert.Equal(stock.DisplayPackaging, configuration.DisplayPackaging);
-            Assert.Equal(fixture.DisplayUnit, configuration.DisplayPackaging?.UnitCode ?? configuration.BaseUnit);
-            Assert.Equal(fixture.Ratio, configuration.DisplayPackaging?.ConversionToBase ?? 1);
+            AssertPackagingEqual(stock.DisplayPackaging, configuration.DisplayPackaging);
+            Assert.Equal(fixture.BaseUnit == "BOTTLE" ? "CARTON" : fixture.DisplayUnit,
+                configuration.DisplayPackaging?.UnitCode ?? configuration.BaseUnit);
+            Assert.Equal(fixture.BaseUnit == "BOTTLE" ? 24 : fixture.Ratio,
+                configuration.DisplayPackaging?.ConversionToBase ?? 1);
             Assert.Equal(2 * fixture.Ratio, configuration.MinStockLevelBase);
             Assert.Equal(10 * fixture.Ratio, configuration.Replenishment!.TargetStockLevelBase);
         }
@@ -281,7 +293,13 @@ public class InventoryOverviewDatabaseTests
 
         var paged = await service.GetAlertsAsync(new() { WithinDays = 2, PageSize = 2, Page = 2 }, Token);
         Assert.Equal(total, paged.TotalCount);
-        Assert.Equal(all.Skip(2).Take(2), paged.Items);
+        var expectedPage = all.Skip(2).Take(2).ToArray();
+        Assert.Equal(expectedPage.Length, paged.Items.Count);
+        for (var index = 0; index < expectedPage.Length; index++)
+        {
+            Assert.Equal(expectedPage[index] with { DisplayPackaging = null }, paged.Items[index] with { DisplayPackaging = null });
+            AssertPackagingEqual(expectedPage[index].DisplayPackaging, paged.Items[index].DisplayPackaging);
+        }
         foreach (var type in new[] { "EXPIRING", "EXPIRED", "LOW_STOCK" })
         {
             var filtered = await service.GetAlertsAsync(new() { Type = type.ToLowerInvariant(), WithinDays = 2 }, Token);

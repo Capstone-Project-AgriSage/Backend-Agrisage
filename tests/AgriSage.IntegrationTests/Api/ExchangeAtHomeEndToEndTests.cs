@@ -234,9 +234,9 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
     }
 
     // User, 2026-12-03 (AfterSalesLock): a return locks the exchange (the rest can still be returned); an exchange locks
-    // returns and further exchanges; a completed one points to the replacement order.
+    // returns and further exchanges; after completion both orders stay locked (one successful exchange only).
     [CreditDbFact]
-    public async Task A_return_locks_the_exchange_and_an_exchange_locks_returns_until_it_points_to_the_replacement()
+    public async Task A_return_locks_exchange_and_a_completed_exchange_locks_both_orders()
     {
         var token = TestContext.Current.CancellationToken;
         await using var e = await CreditTestDatabase.StartAsync(token);
@@ -293,12 +293,19 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
                 confirmedDifference = ready.GetProperty("difference").GetDecimal(), settlementReference = "TEST-LOCK",
                 lots = new[] { new { replacementItemId = replacementLine.GetProperty("id").GetGuid(), inventoryLotId = e.LotId, baseQuantity = 1L } },
             }, token), token);
-            var replacementNumber = done.GetProperty("replacementOrderNumber").GetString()!;
             returnable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{sold.OrderId}/returnable", token), token);
-            Assert.Contains($"đơn thay thế {replacementNumber}", returnable.GetProperty("returnBlockedReason").GetString());
+            Assert.Contains("Mỗi đơn chỉ được đổi hàng một lần", returnable.GetProperty("returnBlockedReason").GetString());
             Assert.Equal(done.GetProperty("replacementOrderId").GetGuid(), returnable.GetProperty("replacementOrderId").GetGuid());
             exchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{sold.OrderId}/exchangeable", token), token);
             Assert.StartsWith("Đơn hàng này đã đổi hàng thành công", exchangeable.GetProperty("exchangeBlockedReason").GetString());
+            var replacementId = done.GetProperty("replacementOrderId").GetGuid();
+            var replacementReturnable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{replacementId}/returnable", token), token);
+            Assert.Contains("Mỗi đơn chỉ được đổi hàng một lần", replacementReturnable.GetProperty("returnBlockedReason").GetString());
+            Assert.Equal(JsonValueKind.Null, replacementReturnable.GetProperty("replacementOrderId").ValueKind);
+            Assert.All(replacementReturnable.GetProperty("items").EnumerateArray(),
+                i => Assert.Equal(0, i.GetProperty("returnableBaseQuantity").GetInt64()));
+            var replacementExchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{replacementId}/exchangeable", token), token);
+            Assert.Contains("Mỗi đơn chỉ được đổi hàng một lần", replacementExchangeable.GetProperty("exchangeBlockedReason").GetString());
         }
     }
 

@@ -130,7 +130,7 @@ public class StocktakeAdjustmentDatabaseTests
         var difference = Assert.Single(reviewed.Items, i => i.InventoryLotId == env.LotIds[0]);
         Assert.Equal(12, difference.SystemQuantitySnapshot);
         Assert.Equal(0, difference.CountedQuantity);
-        Assert.Equal("Test unit", difference.BaseUnit);
+        Assert.Equal($"U-{env.Tag}", difference.BaseUnit);
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Stocktake(s => s.SubmitAsync(draft.Id, Token)));
         await env.Count(draft.Id, new StocktakeCountRequest(difference.Id, 0, ReasonCode: "OTHER"));
         var submitted = await env.Stocktake(s => s.SubmitAsync(draft.Id, Token));
