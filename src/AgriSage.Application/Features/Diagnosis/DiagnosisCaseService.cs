@@ -161,7 +161,7 @@ public sealed class DiagnosisCaseService(
 
     private static AiInferenceResponse ToResponse(AiInference inference, IReadOnlyDictionary<string, Guid> diseaseIds)
     {
-        var all = ParseScores(inference.TopPredictions);
+        var all = DiagnosisResultBuilder.ParseScores(inference.TopPredictions);
         var policy = inference.AiPolicyConfig;
         var shown = all.Take(policy.TopK)
             .Select(s => new ClassScoreResponse(s.ClassLabel, diseaseIds.TryGetValue(s.ClassLabel, out var d) ? d : null, s.Confidence))
@@ -183,29 +183,6 @@ public sealed class DiagnosisCaseService(
             inference.PassedPolicy,
             shown,
             ParseError(inference.RawOutput));
-    }
-
-    private static List<AiClassScore> ParseScores(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return [];
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-
-            return document.RootElement.EnumerateArray()
-                .Select(e => new AiClassScore(
-                    e.GetProperty("classLabel").GetString() ?? string.Empty, e.GetProperty("confidence").GetDecimal()))
-                .OrderByDescending(s => s.Confidence)
-                .ToList();
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException)
-        {
-            return [];
-        }
     }
 
     private static string? ParseError(string? rawOutput)

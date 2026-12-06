@@ -482,6 +482,57 @@ public sealed class DiagnosisDatabaseTests
             n => Assert.Contains("AI chưa chắc chắn", n.Message));
     }
 
+    // D20: an uncertain guess the AI barely leans to is not named; a close second class is named with the guess.
+    [RealDbFact]
+    public async Task An_uncertain_result_is_worded_by_how_far_the_ai_leans()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await PrepareAsync(session);
+        var catalog = await LeafBlastCatalogAsync(env);
+
+        // An object photo: the scores are spread, the top one is 0.54 < 0.60.
+        env.Ai.Answer = _ => Answer("LEAF_BLAST", 0.54m, others: [("BROWN_SPOT", 0.24m), ("HEALTHY", 0.22m)]);
+        var unrecognised = await env.Submit();
+        // Two diseases close together: 0.66 and 0.33 (>= 0.25).
+        env.Ai.Answer = _ => Answer("LEAF_BLAST", 0.66m, others: [("BROWN_SPOT", 0.33m), ("HEALTHY", 0.01m)]);
+        var pair = await env.Submit();
+        // Uncertain but alone: the second class is 0.20 < 0.25.
+        env.Ai.Answer = _ => Answer("LEAF_BLAST", 0.75m, others: [("HEALTHY", 0.20m), ("BROWN_SPOT", 0.05m)]);
+        var single = await env.Submit();
+
+        var r1 = unrecognised.Result!;
+        Assert.Equal("UNCERTAIN", r1.Certainty);
+        Assert.Equal("PHOTO_NOT_RECOGNIZED", r1.Hint);
+        Assert.Empty(r1.Treatments);
+        Assert.Empty(r1.Products);
+        Assert.Null(r1.Alternative);
+
+        var r2 = pair.Result!;
+        Assert.Equal("RETAKE_PHOTO_OR_ASK_STORE", r2.Hint);
+        Assert.Equal("LEAF_BLAST", r2.Disease.Code);
+        Assert.Equal("BROWN_SPOT", r2.Alternative!.Code);
+        Assert.False(string.IsNullOrWhiteSpace(r2.Alternative.Name));
+        Assert.Contains(r2.Treatments, t => t.Id == catalog.CulturalId);
+        Assert.DoesNotContain(r2.Treatments, t => t.Type == "CHEMICAL");
+
+        var r3 = single.Result!;
+        Assert.Equal("RETAKE_PHOTO_OR_ASK_STORE", r3.Hint);
+        Assert.Null(r3.Alternative);
+
+        // The reading is the same through the detail and the history list, and still carries no number.
+        var detail = await env.Farmer(s => s.GetAsync(unrecognised.Id, Token));
+        Assert.Equal("PHOTO_NOT_RECOGNIZED", detail.Result!.Hint);
+        var items = (await env.Farmer(s => s.ListAsync(new MyDiagnosisCaseListRequest { PageSize = 50 }, Token))).Items;
+        Assert.Equal("PHOTO_NOT_RECOGNIZED", items.First(i => i.Id == unrecognised.Id).Hint);
+        Assert.Equal("BROWN_SPOT", items.First(i => i.Id == pair.Id).AlternativeDiseaseCode);
+        Assert.Equal(r2.Alternative.Name, items.First(i => i.Id == pair.Id).AlternativeDiseaseName);
+        Assert.Equal("RETAKE_PHOTO_OR_ASK_STORE", items.First(i => i.Id == single.Id).Hint);
+        Assert.Null(items.First(i => i.Id == single.Id).AlternativeDiseaseName);
+        var json = JsonSerializer.Serialize(pair);
+        Assert.DoesNotContain("0.66", json);
+        Assert.DoesNotContain("0.33", json);
+    }
+
     [RealDbFact]
     public async Task A_healthy_leaf_gets_care_tips_but_no_product()
     {

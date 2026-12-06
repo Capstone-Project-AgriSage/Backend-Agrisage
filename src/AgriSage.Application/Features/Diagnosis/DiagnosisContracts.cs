@@ -28,19 +28,27 @@ public sealed record MyDiagnosisCaseListRequest : PaginationRequest
 // DiseaseCode / DiseaseName: the predicted disease of an AI result, or the final disease of a case reviewed before 2.0.
 // Certainty: CONFIDENT, UNCERTAIN or VERIFIED, null while there is no result.
 // CropType / CropName: the crop the Farmer chose before the photo (AI_DIAGNOSIS.md 2.2; RICE for older cases).
+// Hint / AlternativeDiseaseCode / AlternativeDiseaseName: as on DiagnosisResultResponse (D20); PHOTO_NOT_RECOGNIZED means
+// the name is not shown.
 public sealed record MyDiagnosisCaseListItem(
     Guid Id, string CaseNumber, string Status, DateTimeOffset SubmittedAt, DateTimeOffset? CompletedAt,
-    string? DiseaseCode, string? DiseaseName, string? Certainty, string CropType, string CropName);
+    string? DiseaseCode, string? DiseaseName, string? Certainty, string CropType, string CropName,
+    string? Hint = null, string? AlternativeDiseaseCode = null, string? AlternativeDiseaseName = null);
 
 // Certainty: CONFIDENT (the AI passed the policy), UNCERTAIN (it did not: Hint = RETAKE_PHOTO_OR_ASK_STORE, no chemical
 // treatment, no product) or VERIFIED (decided by a reviewer before 2.0). ReviewerComment only for VERIFIED.
+// UNCERTAIN wording (D20): Hint = PHOTO_NOT_RECOGNIZED when the AI barely leans to any class: clients do not name Disease
+// and no treatment is sent. Alternative = a second disease named next to a recognised UNCERTAIN guess ("A or B"), or null.
 public sealed record DiagnosisResultResponse(
     DiseaseSummary Disease,
     string? ReviewerComment,
     IReadOnlyList<TreatmentResponse> Treatments,
     IReadOnlyList<RecommendedProductResponse> Products,
     string Certainty,
-    string? Hint);
+    string? Hint,
+    DiseaseNameResponse? Alternative = null);
+
+public sealed record DiseaseNameResponse(string Code, string Name);
 
 public sealed record DiagnosisInconclusiveResponse(string? Comment, string Hint);
 
