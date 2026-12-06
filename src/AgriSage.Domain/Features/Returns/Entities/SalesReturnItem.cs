@@ -95,19 +95,32 @@ public sealed class SalesReturnItem : SoftDeletableChildEntity
 
     public bool IsInspected => ConditionStatus != ReturnConditionStatus.PendingInspection;
 
+    public bool IsAccepted => IsInspected && InventoryDisposition is InventoryDisposition.Restock or InventoryDisposition.WriteOff;
+
+    // A pre-policy inspection must not silently count as a new store-responsibility decision.
+    public bool RequiresCompensationReview => InventoryDisposition == InventoryDisposition.WriteOff
+        && ConditionStatus is ReturnConditionStatus.Damaged or ReturnConditionStatus.Expired or ReturnConditionStatus.Unusable;
+
     // Disposition is fixed by the condition (database design §35.11).
     internal void Inspect(ReturnConditionStatus conditionStatus, string? inspectionNote)
     {
+        if (conditionStatus == ReturnConditionStatus.StoreFault && string.IsNullOrWhiteSpace(inspectionNote))
+            throw new DomainException("Explain why the store is responsible before accepting unsellable goods.");
         InventoryDisposition = conditionStatus switch
         {
             ReturnConditionStatus.Resellable => InventoryDisposition.Restock,
+            ReturnConditionStatus.StoreFault => InventoryDisposition.WriteOff,
             ReturnConditionStatus.Damaged or ReturnConditionStatus.Expired or ReturnConditionStatus.Unusable =>
-                InventoryDisposition.WriteOff,
+                InventoryDisposition.None,
             _ => throw new DomainException("Inspection must set a condition other than PENDING_INSPECTION.")
         };
 
         ConditionStatus = conditionStatus;
         InspectionNote = inspectionNote;
+        ReturnValue = IsAccepted
+            ? CostRounding.RoundMoney(ReturnedBaseQuantity * SellingUnitPriceSnapshot / ConversionToBaseSnapshot)
+            : 0m;
+        ReturnInventoryCostValue = IsAccepted ? ReturnedBaseQuantity * OriginalCogsUnitCost : 0m;
     }
 
     internal void LinkReturnStockMovement(Guid stockMovementId)

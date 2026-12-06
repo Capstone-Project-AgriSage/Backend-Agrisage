@@ -302,7 +302,7 @@ public class SalesReportDatabaseTests
             originalStockMovementItemId: movement.Items.Single().Id, originalCogsUnitCost: 5_000m);
         salesReturn.Approve(env.Actor.Id, Utc(6, 3));
         salesReturn.MarkReceived(env.Actor.Id, Utc(6, 3));
-        salesReturn.InspectItem(line.Id, ReturnConditionStatus.Damaged);
+        salesReturn.InspectItem(line.Id, ReturnConditionStatus.StoreFault, "Store supplied damaged goods.");
         salesReturn.CompleteInspection(env.Actor.Id, Utc(6, 3), line.ReturnValue);
         salesReturn.Complete(Utc(6, 4));
         env.Context.SalesReturns.Add(salesReturn);

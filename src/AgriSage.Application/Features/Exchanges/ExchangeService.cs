@@ -179,7 +179,11 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         r.InspectItem(itemId, condition, Texts.Clean(request.InspectionNote)); return Task.CompletedTask;
     }, token, request.InspectionNote);
     public Task<ExchangeResponse> FinishInspectionAsync(Guid id, CancellationToken token) => ChangeAsync(id, false, "COMPLETE_INSPECTION", async (e, r, o, actor) =>
-    { await returns.CompleteInspectionCoreAsync(r, o, actor, token); e.FinishInspection(r.TotalRefundAmount); }, token);
+    {
+        await returns.CompleteInspectionCoreAsync(r, o, actor, token);
+        if (r.Status == SalesReturnStatus.Rejected) e.RejectAfterInspection(r);
+        else e.FinishInspection(r.TotalRefundAmount);
+    }, token);
     public Task<ExchangeResponse> CompleteAsync(Guid id, CompleteExchangeRequest request, CancellationToken token) => ChangeAsync(id, false, "COMPLETE", async (e, r, o, actor) =>
     {
         if (e.Status == ExchangeStatus.Completed) return;

@@ -26,6 +26,8 @@ internal sealed class SalesReturnItemConfiguration : EntityConfiguration<SalesRe
         builder.Property(item => item.InspectionNote).HasMaxLength(1000);
 
         builder.Ignore(item => item.IsInspected);
+        builder.Ignore(item => item.IsAccepted);
+        builder.Ignore(item => item.RequiresCompensationReview);
 
         builder.HasReference<SalesReturnItem, OrderItem>(item => item.OrderItemId);
         builder.HasReference<SalesReturnItem, DeliveryItem>(item => item.DeliveryItemId);

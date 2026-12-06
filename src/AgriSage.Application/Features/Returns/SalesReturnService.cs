@@ -135,7 +135,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockOrderAsync(request.OrderId, token);
         var order = await queries.OrderAsync(request.OrderId, storeId, farmerId, false, token);
-        // An order with an exchange is no longer returned (AfterSalesLock); the replacement order carries on.
+        // One exchange only: AfterSalesLock also blocks returns on the replacement order.
         if (AfterSalesLock.ReturnReason(await AfterSalesLock.LoadAsync(context, order.Id, token), false, false) is { } blocked)
             throw new BusinessRuleException(blocked);
         var salesReturn = await CreateCoreAsync(order, request, actor, token);
@@ -228,8 +228,17 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         if (r.Status != SalesReturnStatus.Received)
             throw new BusinessRuleException("Only a RECEIVED return can complete inspection.");
         var items = r.Items.Where(i => !i.IsDeleted).OrderBy(i => i.Id).ToList();
-        var uninspected = items.Where(i => !i.IsInspected).ToDictionary(i => i.Id.ToString(), _ => new[] { "Inspect this return line first." });
+        var uninspected = items.Where(i => !i.IsInspected || i.RequiresCompensationReview)
+            .ToDictionary(i => i.Id.ToString(), _ => new[] { "Inspect this line under the current policy; explicitly confirm store responsibility for unsellable goods." });
         if (uninspected.Count > 0) throw new BusinessRuleException("Every return line must be inspected.", uninspected);
+        if (items.All(i => !i.IsAccepted))
+        {
+            r.CompleteInspection(actor, clock.UtcNow, 0m);
+            audit.Record("RETURN_INSPECTION_REJECTED", "SALES_RETURN", r.Id, r.StoreId,
+                newValues: new { r.TotalReturnAmount, r.TotalDebtAdjustment, r.TotalRefundAmount },
+                reason: "No inspected goods qualify for compensation.");
+            return;
+        }
         var restock = items.Where(i => i.InventoryDisposition == InventoryDisposition.Restock).ToList();
         if (restock.Any(i => i.OriginalCogsUnitCost is null)) throw new BusinessRuleException("The original cost is required to restock returned goods.");
         if (r.FarmerProfileId is { } farmer) await locks.LockFarmerProfileAsync(farmer, token);
@@ -260,7 +269,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         if (debt < 0 || debt > r.TotalReturnAmount) throw new BusinessRuleException("The debt posting returned an invalid adjustment amount.");
         var added = context.DebtTransactions.Local.FirstOrDefault(t => !before.Contains(t.Id) && t.SalesReturnId == r.Id);
         var links = debt > 0 && added is not null
-            ? items.Select(item => (ItemId: item.Id, TransactionId: added.Id)).ToList()
+            ? items.Where(item => item.IsAccepted).Select(item => (ItemId: item.Id, TransactionId: added.Id)).ToList()
             : new List<(Guid ItemId, Guid TransactionId)>();
         r.CompleteInspection(actor, clock.UtcNow, debt);
         if (movement is not null)

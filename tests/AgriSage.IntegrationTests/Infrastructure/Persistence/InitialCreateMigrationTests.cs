@@ -65,9 +65,25 @@ public class InitialCreateMigrationTests
                 "20261203125205_PurchasePlanCommitment",
                 "20261204023900_PurchaseReceivingApproval",
                 "20261204162253_LotPackagingInventory",
-                "20261205150929_AutomaticSafetyStock"
+                "20261205150929_AutomaticSafetyStock",
+                "20261206050926_ReturnInspectionCompensationPolicy"
             ],
             context.Database.GetMigrations());
+    }
+
+    [Fact]
+    public void Return_compensation_migration_only_expands_the_inspection_check_without_rewriting_history()
+    {
+        var migration = new ReturnInspectionCompensationPolicy();
+        Assert.Collection(migration.UpOperations,
+            operation => Assert.Equal("ck_sales_return_items_condition_status", Assert.IsType<DropCheckConstraintOperation>(operation).Name),
+            operation =>
+            {
+                var check = Assert.IsType<AddCheckConstraintOperation>(operation);
+                Assert.Equal("sales_return_items", check.Table);
+                Assert.Equal("condition_status IN ('PENDING_INSPECTION', 'RESELLABLE', 'DAMAGED', 'EXPIRED', 'UNUSABLE', 'STORE_FAULT')", check.Sql);
+            });
+        Assert.DoesNotContain(migration.UpOperations, operation => operation is SqlOperation or AddColumnOperation or DropColumnOperation);
     }
 
     [Fact]

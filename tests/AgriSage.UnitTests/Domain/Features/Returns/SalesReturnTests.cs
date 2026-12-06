@@ -22,6 +22,58 @@ public class SalesReturnTests
     private SalesReturn CreateReturn() => new(_order, "SR-0001", StaffId, Now);
 
     [Fact]
+    public void Store_fault_needs_a_note_and_compensates_without_restocking()
+    {
+        var r = CreateReturn(); var line = AddLine(r, 3);
+        r.Approve(StaffId, Now); r.MarkReceived(StaffId, Now);
+        Assert.Throws<DomainException>(() => r.InspectItem(line.Id, ReturnConditionStatus.StoreFault, " "));
+        Assert.False(line.IsInspected);
+        r.InspectItem(line.Id, ReturnConditionStatus.Damaged);
+        Assert.Equal(0m, line.ReturnValue);
+        r.InspectItem(line.Id, ReturnConditionStatus.StoreFault, "Broken during delivery by the store.");
+        Assert.Equal(60_000m, line.ReturnValue);
+        Assert.Equal(45_000m, line.ReturnInventoryCostValue);
+        Assert.Equal(InventoryDisposition.WriteOff, line.InventoryDisposition);
+        r.CompleteInspection(StaffId, Now, 40_000m);
+        Assert.Equal(20_000m, r.TotalRefundAmount);
+        Assert.Throws<DomainException>(() => r.InspectItem(line.Id, ReturnConditionStatus.Resellable));
+    }
+
+    [Theory]
+    [InlineData(ReturnConditionStatus.Damaged)]
+    [InlineData(ReturnConditionStatus.Expired)]
+    [InlineData(ReturnConditionStatus.Unusable)]
+    public void Customer_fault_is_not_accepted_or_compensated(ReturnConditionStatus condition)
+    {
+        var r = CreateReturn(); var line = AddLine(r, 3);
+        r.Approve(StaffId, Now); r.MarkReceived(StaffId, Now);
+        r.InspectItem(line.Id, condition, "Customer damaged the goods.");
+        Assert.Equal(0m, line.ReturnValue);
+        Assert.Equal(0m, r.TotalReturnAmount);
+        Assert.Equal(InventoryDisposition.None, line.InventoryDisposition);
+        r.CompleteInspection(StaffId, Now, 0m);
+        Assert.Equal(SalesReturnStatus.Rejected, r.Status);
+        Assert.Equal(0m, r.TotalRefundAmount);
+        Assert.Throws<DomainException>(() => r.RequestRefund("RF-DENIED", RefundMethod.Cash, 1m, StaffId, Now));
+    }
+
+    [Fact]
+    public void Mixed_inspection_only_compensates_the_accepted_line_and_can_be_corrected_before_posting()
+    {
+        var r = CreateReturn(); var good = AddLine(r, 3); var bad = AddLine(r, 3);
+        r.Approve(StaffId, Now); r.MarkReceived(StaffId, Now);
+        r.InspectItem(good.Id, ReturnConditionStatus.Resellable);
+        r.InspectItem(bad.Id, ReturnConditionStatus.Damaged);
+        Assert.Equal(60_000m, r.TotalReturnAmount);
+        r.InspectItem(bad.Id, ReturnConditionStatus.Resellable);
+        Assert.Equal(120_000m, r.TotalReturnAmount);
+        r.InspectItem(bad.Id, ReturnConditionStatus.Damaged);
+        Assert.Throws<DomainException>(() => r.CompleteInspection(StaffId, Now, 60_001m));
+        r.CompleteInspection(StaffId, Now, 40_000m);
+        Assert.Equal(20_000m, r.TotalRefundAmount);
+    }
+
+    [Fact]
     public void Pickup_snapshots_contact_and_requires_approval_before_assignment()
     {
         var r = CreateReturn();
@@ -71,7 +123,7 @@ public class SalesReturnTests
     [Fact]
     public void Finishing_write_off_inspection_without_refund_completes_the_return_once()
     {
-        var (salesReturn, _) = CreateInspectedReturn(ReturnConditionStatus.Damaged, 3, 60_000m);
+        var (salesReturn, _) = CreateInspectedReturn(ReturnConditionStatus.StoreFault, 3, 60_000m);
         salesReturn.FinishInspectionResolution(Now);
         Assert.Equal(SalesReturnStatus.Completed, salesReturn.Status);
         Assert.Equal(Now, salesReturn.CompletedAt);
@@ -116,7 +168,7 @@ public class SalesReturnTests
         var line = AddLine(salesReturn, quantity);
         salesReturn.Approve(StaffId, Now);
         salesReturn.MarkReceived(StaffId, Now);
-        salesReturn.InspectItem(line.Id, condition);
+        salesReturn.InspectItem(line.Id, condition, condition == ReturnConditionStatus.StoreFault ? "Store damaged the goods." : null);
         salesReturn.CompleteInspection(StaffId, Now, debtAdjustment);
         return (salesReturn, line);
     }
@@ -252,9 +304,10 @@ public class SalesReturnTests
 
     [Theory]
     [InlineData(ReturnConditionStatus.Resellable, InventoryDisposition.Restock)]
-    [InlineData(ReturnConditionStatus.Damaged, InventoryDisposition.WriteOff)]
-    [InlineData(ReturnConditionStatus.Expired, InventoryDisposition.WriteOff)]
-    [InlineData(ReturnConditionStatus.Unusable, InventoryDisposition.WriteOff)]
+    [InlineData(ReturnConditionStatus.StoreFault, InventoryDisposition.WriteOff)]
+    [InlineData(ReturnConditionStatus.Damaged, InventoryDisposition.None)]
+    [InlineData(ReturnConditionStatus.Expired, InventoryDisposition.None)]
+    [InlineData(ReturnConditionStatus.Unusable, InventoryDisposition.None)]
     public void Inspection_condition_fixes_the_inventory_disposition(
         ReturnConditionStatus condition,
         InventoryDisposition expected)
@@ -283,7 +336,7 @@ public class SalesReturnTests
     public void Settlement_reduces_debt_first_and_refunds_the_rest()
     {
         // Database design §XXII: 60,000 returned while 40,000 is still unpaid → 40,000 debt reduction, 20,000 refund.
-        var (salesReturn, _) = CreateInspectedReturn(ReturnConditionStatus.Damaged, 3, debtAdjustment: 40_000m);
+        var (salesReturn, _) = CreateInspectedReturn(ReturnConditionStatus.StoreFault, 3, debtAdjustment: 40_000m);
 
         Assert.Equal(SalesReturnStatus.Inspected, salesReturn.Status);
         Assert.Equal(40_000m, salesReturn.TotalDebtAdjustment);
@@ -305,7 +358,7 @@ public class SalesReturnTests
     [Fact]
     public void Refunds_cannot_exceed_the_refund_total()
     {
-        var (salesReturn, _) = CreateInspectedReturn(ReturnConditionStatus.Damaged, 3, debtAdjustment: 40_000m);
+        var (salesReturn, _) = CreateInspectedReturn(ReturnConditionStatus.StoreFault, 3, debtAdjustment: 40_000m);
 
         var refund = salesReturn.RequestRefund("RF-0001", RefundMethod.Cash, 20_000m, StaffId, Now);
         Assert.Throws<DomainException>(() => salesReturn.RequestRefund("RF-0002", RefundMethod.Cash, 1m, StaffId, Now));
@@ -318,7 +371,7 @@ public class SalesReturnTests
     [Fact]
     public void Refund_states_are_terminal()
     {
-        var (salesReturn, _) = CreateInspectedReturn(ReturnConditionStatus.Damaged, 3, debtAdjustment: 0);
+        var (salesReturn, _) = CreateInspectedReturn(ReturnConditionStatus.StoreFault, 3, debtAdjustment: 0);
         var failed = salesReturn.RequestRefund("RF-0001", RefundMethod.BankTransfer, 10_000m, StaffId, Now);
 
         salesReturn.FailRefund(failed.Id);
@@ -352,7 +405,7 @@ public class SalesReturnTests
     [Fact]
     public void Only_restock_lines_get_return_in_and_debt_link_needs_a_debt_adjustment()
     {
-        var (salesReturn, line) = CreateInspectedReturn(ReturnConditionStatus.Damaged, 3, debtAdjustment: 0);
+        var (salesReturn, line) = CreateInspectedReturn(ReturnConditionStatus.StoreFault, 3, debtAdjustment: 0);
 
         Assert.Throws<DomainException>(() => salesReturn.LinkReturnStockMovement(line.Id, Guid.NewGuid()));
         Assert.Throws<DomainException>(() => salesReturn.LinkDebtAdjustmentTransaction(line.Id, Guid.NewGuid()));
@@ -361,7 +414,7 @@ public class SalesReturnTests
     [Fact]
     public void Lines_and_refunds_cannot_be_deleted_directly()
     {
-        var (salesReturn, line) = CreateInspectedReturn(ReturnConditionStatus.Damaged, 3, debtAdjustment: 0);
+        var (salesReturn, line) = CreateInspectedReturn(ReturnConditionStatus.StoreFault, 3, debtAdjustment: 0);
         var refund = salesReturn.RequestRefund("RF-0001", RefundMethod.Cash, 10_000m, StaffId, Now);
 
         Assert.Throws<DomainException>(() => line.MarkDeleted(StaffId, Now));

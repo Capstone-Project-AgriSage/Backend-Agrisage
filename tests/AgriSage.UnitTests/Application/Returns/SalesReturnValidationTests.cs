@@ -47,6 +47,9 @@ public class SalesReturnValidationTests
         Assert.False(validator.Validate(new CreateReturnRequest(Guid.NewGuid(), [Line], Note: new string('n', 1001))).IsValid);
         Assert.False(new ReturnReasonRequestValidator().Validate(new ReturnReasonRequest(" ")).IsValid);
         var inspection = new ReturnInspectionRequestValidator();
+        Assert.True(inspection.Validate(new ReturnInspectionRequest("STORE_FAULT", "Store delivered defective goods.")).IsValid);
+        Assert.False(inspection.Validate(new ReturnInspectionRequest("STORE_FAULT")).IsValid);
+        Assert.False(inspection.Validate(new ReturnInspectionRequest("STORE_FAULT", " ")).IsValid);
         foreach (var value in new[] { "RESELLABLE", "damaged", "EXPIRED", "UNUSABLE" }) Assert.True(inspection.Validate(new ReturnInspectionRequest(value)).IsValid);
         foreach (var value in new[] { "PENDING_INSPECTION", "RESTOCK", "0", "" }) Assert.False(inspection.Validate(new ReturnInspectionRequest(value)).IsValid);
         var list = new SalesReturnListRequestValidator();

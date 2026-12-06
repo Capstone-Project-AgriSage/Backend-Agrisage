@@ -7,6 +7,22 @@ namespace AgriSage.UnitTests.Domain.Features.Exchanges;
 
 public class ExchangeTests
 {
+    [Fact]
+    public void All_customer_damaged_goods_reject_the_exchange_without_a_replacement_or_credit()
+    {
+        var (o, item) = CreateConfirmedOrderWithItem(); o.RecordFulfillment(item.Id, BaseQuantity, StaffId, Now);
+        var r = new SalesReturn(o, "RT-REFUSED", StaffId, Now);
+        var line = r.AddItem(o, item, 6, 0, Guid.NewGuid(), "DAMAGED_PRODUCT", originalStockMovementItemId: Guid.NewGuid());
+        var e = new SalesExchange(r, Guid.NewGuid(), new string('B', 64), StaffId, "Customer request");
+        e.AddReplacement(item); e.Approve(); r.Approve(StaffId, Now); e.Receive(); r.MarkReceived(StaffId, Now);
+        Assert.Throws<DomainException>(() => e.RejectAfterInspection(r));
+        r.InspectItem(line.Id, AgriSage.Domain.Features.Returns.Enums.ReturnConditionStatus.Damaged, "Customer damage.");
+        r.CompleteInspection(StaffId, Now, 0m);
+        e.RejectAfterInspection(r);
+        Assert.Equal(ExchangeStatus.Rejected, e.Status);
+        Assert.Null(e.Difference); Assert.Null(e.ReplacementOrderId);
+        Assert.Throws<DomainException>(() => e.FinishInspection(0m));
+    }
     private static (SalesExchange E, AgriSage.Domain.Features.Orders.Entities.Order O) Create()
     {
         var (o, item) = CreateConfirmedOrderWithItem(); o.RecordFulfillment(item.Id, BaseQuantity, StaffId, Now);

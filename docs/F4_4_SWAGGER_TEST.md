@@ -51,8 +51,10 @@ Kỳ vọng `201`, `REQUESTED`; lưu `id` phiếu và `items[].id`.
 }
 ```
 
-RESELLABLE được RESTOCK; DAMAGED, EXPIRED và UNUSABLE được WRITE_OFF. WRITE_OFF không
-trừ tồn thêm vì hàng đã xuất khi bán.
+RESELLABLE được RESTOCK. STORE_FAULT (ghi chú lỗi cửa hàng bắt buộc) được WRITE_OFF và được
+giảm nợ/hoàn tiền; không trừ tồn thêm vì hàng đã xuất khi bán. DAMAGED, EXPIRED và UNUSABLE
+bị từ chối (NONE), giá trị nhận trả bằng 0. Nếu tất cả dòng bị từ chối, chốt kiểm tra kết thúc
+phiếu ở trạng thái REJECTED, không tạo movement, giảm nợ hay hoàn tiền.
 
 7. Dùng token STORE_OWNER / ADMIN: `POST /api/returns/{id}/complete-inspection`.
    Mọi dòng phải được kiểm tra trước. RESTOCK tạo một RETURN_IN về đúng lô ban đầu với giá

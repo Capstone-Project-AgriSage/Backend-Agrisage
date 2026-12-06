@@ -4,7 +4,7 @@ using static AgriSage.Application.Features.Returns.AfterSalesLock;
 namespace AgriSage.UnitTests.Application.Returns;
 
 // User, 2026-12-03: a returned order is no longer exchanged (the rest can still be returned until nothing is left);
-// an exchanged order is neither returned nor exchanged again, the replacement order carries on.
+// an exchanged order and its replacement are neither returned nor exchanged again.
 public class AfterSalesLockTests
 {
     private static readonly State None = new([], []);
@@ -30,11 +30,12 @@ public class AfterSalesLockTests
     }
 
     [Fact]
-    public void An_exchange_locks_both_and_a_completed_one_points_to_the_replacement_order()
+    public void An_exchange_locks_both_without_inviting_another_return_or_exchange()
     {
         Assert.Contains("đang có yêu cầu đổi hàng (TH-9)", ReturnReason(Exchanging, false, false));
         Assert.Contains("đang có yêu cầu đổi hàng (TH-9)", ExchangeReason(Exchanging, false));
-        Assert.Contains("đơn thay thế OD-7", ReturnReason(Exchanged, true, true));
+        Assert.Contains("chỉ được đổi hàng một lần", ReturnReason(Exchanged, true, true));
         Assert.StartsWith("Đơn hàng này đã đổi hàng thành công (TH-9)", ExchangeReason(Exchanged, false));
+        Assert.DoesNotContain("vui lòng làm trên đơn đó", ExchangeReason(Exchanged, false));
     }
 }

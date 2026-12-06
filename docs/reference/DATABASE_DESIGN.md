@@ -4213,6 +4213,7 @@ OTHER
 ```text
 PENDING_INSPECTION
 RESELLABLE
+STORE_FAULT
 DAMAGED
 EXPIRED
 UNUSABLE
@@ -6557,9 +6558,17 @@ when original_cogs_unit_cost is known.
 ```text
 inventory_disposition is derived from condition_status:
 RESELLABLE                   → RESTOCK
-DAMAGED / EXPIRED / UNUSABLE → WRITE_OFF
+STORE_FAULT                  → WRITE_OFF (employee accepts store responsibility; note required)
+DAMAGED / EXPIRED / UNUSABLE → NONE (refused; customer responsibility)
 PENDING_INSPECTION           → NONE
 Only RESTOCK lines may be linked to a RETURN_IN stock movement.
+
+Team decision 2026-12-06: on inspection, refused lines have return_value = 0 and
+return_inventory_cost_value = 0; accepted lines retain the snapshot-derived values.
+The condition enum remains varchar(30); migration ReturnInspectionCompensationPolicy expands its CHECK only,
+without recalculating posted records.
+An all-refused inspection closes as REJECTED without stock/debt/refund postings.
+Refused lines in mixed resolved requests do not consume future return capacity.
 
 Settlement is recorded once, when inspection completes:
 total_return_amount   = Σ return_value

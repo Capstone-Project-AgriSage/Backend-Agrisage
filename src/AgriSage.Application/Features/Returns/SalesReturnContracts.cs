@@ -49,7 +49,7 @@ public sealed record ReturnableResponse(Guid OrderId, string OrderNumber, string
     string? ExchangeBlockedReason = null, int ReturnWindowDays = ReturnPolicy.WindowDays, string? ReturnBlockedReason = null,
     Guid? ReplacementOrderId = null, string? ReplacementOrderNumber = null);
 // Locks from earlier returns and exchanges (AfterSalesLock): when the reason for this request kind is set, every
-// returnableBaseQuantity is 0; ReplacementOrder* point to the order a completed exchange carries on.
+// returnableBaseQuantity is 0; ReplacementOrder* identify the related order for reference, not renewed eligibility.
 public sealed record SalesReturnListItem(Guid Id, string ReturnNumber, Guid OrderId, string OrderNumber,
     Guid? FarmerProfileId, string CustomerName, string Status, decimal TotalReturnAmount, decimal TotalRefundAmount, DateTimeOffset RequestedAt,
     string CollectionMethod = "STORE_DROP_OFF", string? PickupStatus = null);

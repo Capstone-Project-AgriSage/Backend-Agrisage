@@ -6,5 +6,6 @@ public enum ReturnConditionStatus
     Resellable,
     Damaged,
     Expired,
-    Unusable
+    Unusable,
+    StoreFault
 }

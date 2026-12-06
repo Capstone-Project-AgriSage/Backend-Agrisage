@@ -9,7 +9,7 @@ namespace AgriSage.Application.Features.Returns;
 // - an order with a return (any but rejected/cancelled) can no longer be exchanged; the rest can still be returned
 //   until nothing is left;
 // - an order with an exchange (any but rejected/cancelled) can no longer be returned or exchanged; once the exchange is
-//   completed the new goods carry on on the replacement order.
+//   completed both the original and replacement orders remain locked (one exchange only).
 // The reasons are Vietnamese and shown to the Farmer as they are.
 public static class AfterSalesLock
 {
@@ -26,10 +26,12 @@ public static class AfterSalesLock
                                join r in context.SalesReturns.AsNoTracking() on e.SalesReturnId equals r.Id
                                join o in context.Orders.IgnoreQueryFilters().AsNoTracking() on e.ReplacementOrderId equals o.Id into replacement
                                from o in replacement.DefaultIfEmpty()
-                               where e.OrderId == orderId && e.Status != ExchangeStatus.Rejected && e.Status != ExchangeStatus.Cancelled
+                               where (e.OrderId == orderId || e.ReplacementOrderId == orderId && e.Status == ExchangeStatus.Completed)
+                                   && e.Status != ExchangeStatus.Rejected && e.Status != ExchangeStatus.Cancelled
                                orderby e.CreatedAt
-                               select new ExchangeRow(r.ReturnNumber, e.Status == ExchangeStatus.Completed, e.ReplacementOrderId,
-                                   o == null ? null : o.OrderNumber)).ToListAsync(token);
+                               select new ExchangeRow(r.ReturnNumber, e.Status == ExchangeStatus.Completed,
+                                   e.ReplacementOrderId == orderId ? null : e.ReplacementOrderId,
+                                   o == null || e.ReplacementOrderId == orderId ? null : o.OrderNumber)).ToListAsync(token);
         var returns = await context.SalesReturns.AsNoTracking()
             .Where(r => r.OrderId == orderId && r.Status != SalesReturnStatus.Rejected && r.Status != SalesReturnStatus.Cancelled
                 && !context.SalesExchanges.Any(e => e.SalesReturnId == r.Id))
@@ -41,7 +43,7 @@ public static class AfterSalesLock
     public static string? ReturnReason(State state, bool windowClosed, bool nothingLeft)
     {
         if (state.Completed is { } done)
-            return $"Đơn này đã đổi hàng ({done.ReturnNumber}). Hàng mới nằm ở đơn thay thế {done.ReplacementOrderNumber}; muốn trả hoặc đổi tiếp, vui lòng làm trên đơn đó.";
+            return $"Đơn hàng này đã đổi hàng thành công ({done.ReturnNumber}). Mỗi đơn chỉ được đổi hàng một lần; đơn gốc và hàng thay thế không được trả hoặc đổi tiếp.";
         if (state.Exchanges.Count > 0)
             return $"Đơn này đang có yêu cầu đổi hàng ({state.Exchanges[0].ReturnNumber}) nên không trả hàng được.";
         if (windowClosed) return ReturnPolicy.WindowClosedReason;
@@ -54,7 +56,7 @@ public static class AfterSalesLock
     public static string? ExchangeReason(State state, bool windowClosed)
     {
         if (state.Completed is { } done)
-            return $"Đơn hàng này đã đổi hàng thành công ({done.ReturnNumber}). Hàng mới nằm ở đơn thay thế {done.ReplacementOrderNumber}; muốn đổi hoặc trả tiếp, vui lòng làm trên đơn đó.";
+            return $"Đơn hàng này đã đổi hàng thành công ({done.ReturnNumber}). Mỗi đơn chỉ được đổi hàng một lần; đơn gốc và hàng thay thế không được trả hoặc đổi tiếp.";
         if (state.Exchanges.Count > 0)
             return $"Đơn này đang có yêu cầu đổi hàng ({state.Exchanges[0].ReturnNumber}); vui lòng chờ cửa hàng xử lý xong.";
         if (state.Returns.Count > 0)

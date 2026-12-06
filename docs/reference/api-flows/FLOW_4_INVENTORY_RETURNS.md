@@ -508,7 +508,8 @@ Rules (design §35.9–35.11, rules 30, 55–58):
   - an order with a plain return (any status but REJECTED/CANCELLED) can no longer be exchanged; the rest can still be
     returned until nothing whole is left;
   - an order with an exchange (any status but REJECTED/CANCELLED) can no longer be returned or exchanged again; once the
-    exchange is COMPLETED the new goods are returned or exchanged on the replacement order (its own 30 days);
+    exchange is COMPLETED both the original and replacement orders are permanently blocked for further returns and
+    exchanges: only one successful exchange is allowed (user, 2026-12-06);
   - create refuses with 422 and the Vietnamese reason. On the returnable view `returnBlockedReason`, on the exchangeable
     view `exchangeBlockedReason` gives the reason (priority: exchange, closed window, nothing left / a return) and every
     `returnableBaseQuantity` is then 0; `replacementOrderId` / `replacementOrderNumber` name the replacement order of a
@@ -517,13 +518,14 @@ Rules (design §35.9–35.11, rules 30, 55–58):
   AwayFromZero, multiply first (the only rounded computed money). Original COGS unit cost from the source
   stock movement item.
 - Lines change only while REQUESTED. REJECTED records actor and reason in `audit_logs` (no columns).
-- Inspection: `conditionStatus` `RESELLABLE | DAMAGED | EXPIRED | UNUSABLE`; disposition derived
-  (RESELLABLE → RESTOCK, else WRITE_OFF).
+- Inspection: `conditionStatus` `RESELLABLE | STORE_FAULT | DAMAGED | EXPIRED | UNUSABLE`; disposition derived
+  (RESELLABLE → RESTOCK; STORE_FAULT with employee note → WRITE_OFF; other inspected conditions → NONE/refused).
 - `complete-inspection` (one transaction): every line inspected → `total_return_amount = Σ return value`;
   L3's `IDebtReturnPosting.ApplyReturnAsync` (README §4.8) returns the debt reduction → `total_debt_adjustment`;
   the rest is `total_refund_amount`; one RETURN_IN movement for RESTOCK lines back into the **original lot** at the
   original COGS unit cost (`ReceiveStock`), linked per line; WRITE_OFF lines change no stock (the goods
-  already left stock at sale). Status → COMPLETED when nothing remains to refund, else PARTIALLY_RESOLVED.
+  already left stock at sale). Refused lines have zero value/cost. Status → REJECTED when every line is refused;
+  otherwise COMPLETED when nothing remains to refund, else PARTIALLY_RESOLVED.
 - The original order is never modified.
 - A refusal **before** handover is a delivery incident (L2), not a return.
 
@@ -668,6 +670,23 @@ their expiry.
 
 
 ## Exchange corrections (2026-12-01)
+
+### Inspection compensation policy (user/team, 2026-12-06)
+
+Inspection accepts `STORE_FAULT` in addition to the existing conditions. It means unsellable goods whose fault the
+store accepts; `inspectionNote` is required. Only staff set the condition; the Farmer's reason is not proof of fault.
+`RESELLABLE` is accepted and RESTOCK; `STORE_FAULT` is accepted and WRITE_OFF. `DAMAGED`, `EXPIRED`, `UNUSABLE`
+are refused (NONE), with zero `returnValue` and zero `returnInventoryCostValue`; no debt reduction, refund or exchange
+credit is granted for them. Display these as refused, not as accepted goods to dispose of. Selling price and cost
+snapshots are preserved. Reinspection before posting recomputes values from the snapshots.
+`totalReturnAmount` is recomputed after inspection and only accepted value enters debt-first settlement.
+An all-refused request becomes REJECTED when inspection is closed, without any stock/debt/refund/replacement posting.
+Mixed requests settle accepted lines only; refused lines stop consuming return capacity after inspection closes.
+The same rules apply to exchanges, including negative-difference cash refunds and replacement credit.
+Historical settled records are not recalculated. Migration `20261206050926_ReturnInspectionCompensationPolicy`
+only expands the condition CHECK to allow STORE_FAULT; it adds no columns and rewrites no history.
+Legacy RECEIVED lines marked DAMAGED/EXPIRED/UNUSABLE + WRITE_OFF require explicit reinspection before
+closing inspection; no inventory or financial posting happens until staff confirms the new outcome.
 
 - Exchange approve, complete-inspection and complete routes use Operate roles and their existing
   EXCHANGES.APPROVE / COMPLETE_INSPECTION / COMPLETE permission checks. SALES_STAFF receives these

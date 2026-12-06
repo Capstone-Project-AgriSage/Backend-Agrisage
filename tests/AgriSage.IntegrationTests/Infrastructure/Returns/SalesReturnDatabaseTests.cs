@@ -234,11 +234,58 @@ public class SalesReturnDatabaseTests
         Assert.Equal(2, await db.SalesReturnItems.IgnoreQueryFilters().CountAsync(i => i.SalesReturnId == r.Id, Token));
     }
     [RealDbFact]
+    public async Task Legacy_received_writeoffs_need_explicit_reinspection_before_any_posting()
+    {
+        await using var session = await RealDb.Session.StartAsync(); var env = await Prepare(session);
+        var r = await env.Create(env.Line(3)); await env.Inspect(r.Id, "STORE_FAULT");
+        await using (var legacy = session.NewContext())
+            await legacy.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE sales_return_items SET condition_status = 'DAMAGED' WHERE sales_return_id = {r.Id}", Token);
+        var debt = new DebtStub(600m);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Run(s => s.CompleteInspectionAsync(r.Id, Token), debt));
+        Assert.Empty(debt.Calls);
+        await using (var check = session.NewContext())
+            Assert.False(await check.StockMovements.AnyAsync(m => m.SalesReturnId == r.Id, Token));
+        await env.Run(s => s.InspectAsync(r.Id, r.Items[0].Id, new("STORE_FAULT", "Store confirms delivery damage."), Token));
+        var result = await env.Run(s => s.CompleteInspectionAsync(r.Id, Token), debt);
+        Assert.Equal(600m, result.TotalDebtAdjustment); Assert.Equal(400m, result.TotalRefundAmount);
+    }
+
+    [RealDbFact]
+    public async Task Refused_customer_damage_posts_nothing_and_mixed_returns_settle_only_accepted_goods()
+    {
+        await using var session = await RealDb.Session.StartAsync(); var env = await Prepare(session);
+        var refused = await env.Create(env.Line(3)); await env.Inspect(refused.Id, "DAMAGED");
+        var neverPost = new DebtStub(fail: true);
+        var rejected = await env.Run(s => s.CompleteInspectionAsync(refused.Id, Token), neverPost);
+        Assert.Equal("REJECTED", rejected.Status); Assert.Equal(0m, rejected.TotalReturnAmount);
+        Assert.Equal(0m, rejected.TotalDebtAdjustment); Assert.Equal(0m, rejected.TotalRefundAmount);
+        Assert.Empty(neverPost.Calls); Assert.Empty(rejected.Refunds);
+        Assert.Equal(30, Assert.Single((await env.Run(s => s.ReturnableAsync(env.Order, Token))).Items).ReturnableBaseQuantity);
+        var mixed = await env.Create(env.Line(3), env.Line(6)); await env.Inspect(mixed.Id);
+        var denied = mixed.Items.Single(i => i.ReturnedBaseQuantity == 6);
+        await env.Run(s => s.InspectAsync(mixed.Id, denied.Id, new("DAMAGED", "Customer damage."), Token));
+        // Both lines still reserve capacity while received. Closing inspection releases only the refused quantity.
+        Assert.Equal(21, Assert.Single((await env.Run(s => s.ReturnableAsync(env.Order, Token))).Items).ReturnableBaseQuantity);
+        var debt = new DebtStub(600m);
+        var settled = await env.Run(s => s.CompleteInspectionAsync(mixed.Id, Token), debt);
+        Assert.Equal(1000m, settled.TotalReturnAmount); Assert.Equal(600m, settled.TotalDebtAdjustment);
+        Assert.Equal(400m, settled.TotalRefundAmount); Assert.Equal(1000m, Assert.Single(debt.Calls).Value);
+        Assert.Equal(27, Assert.Single((await env.Run(s => s.ReturnableAsync(env.Order, Token))).Items).ReturnableBaseQuantity);
+        await using var db = session.NewContext();
+        Assert.False(await db.StockMovements.AnyAsync(m => m.SalesReturnId == refused.Id, Token));
+        Assert.False(await db.DebtTransactions.AnyAsync(t => t.SalesReturnId == refused.Id, Token));
+        Assert.False(await db.Refunds.AnyAsync(f => f.SalesReturnId == refused.Id, Token));
+        var movement = await db.StockMovements.Include(m => m.Items).SingleAsync(m => m.SalesReturnId == mixed.Id, Token);
+        Assert.Equal(3, Assert.Single(movement.Items).QuantityDeltaBase);
+    }
+
+    [RealDbFact]
     public async Task Restock_uses_original_lot_and_sale_cost_write_off_does_not_add_stock_and_order_is_unchanged()
     {
         await using var session = await RealDb.Session.StartAsync(); var env = await Prepare(session);
         var r = await env.Create(env.Line(6), env.Line(3)); await env.Inspect(r.Id);
-        await env.Run(s => s.InspectAsync(r.Id, r.Items.Single(i => i.ReturnedBaseQuantity == 3).Id, new("DAMAGED"), Token));
+        await env.Run(s => s.InspectAsync(r.Id, r.Items.Single(i => i.ReturnedBaseQuantity == 3).Id, new("STORE_FAULT", "Damaged during store delivery."), Token));
         await using var db = session.NewContext(); var lot = await db.InventoryLots.Include(l => l.Balance).SingleAsync(l => l.Id == env.Lot, Token);
         lot.ReceiveStock(10, 100m); await db.SaveChangesAsync(Token);
         var version = await db.Orders.Where(o => o.Id == env.Order).Select(o => o.Version).SingleAsync(Token);
@@ -260,7 +307,7 @@ public class SalesReturnDatabaseTests
         await using var session = await RealDb.Session.StartAsync();
         foreach (var value in new[] { 8_000_000m, 15_000_000m })
         {
-            var env = await Prepare(session, price: value, packages: 1); var r = await env.Create(env.Line(3)); await env.Inspect(r.Id, "UNUSABLE");
+            var env = await Prepare(session, price: value, packages: 1); var r = await env.Create(env.Line(3)); await env.Inspect(r.Id, "STORE_FAULT");
             var debt = new DebtStub(10_000_000m); var result = await env.Run(s => s.CompleteInspectionAsync(r.Id, Token), debt);
             Assert.Equal(Math.Min(value, 10_000_000m), result.TotalDebtAdjustment);
             Assert.Equal(Math.Max(value - 10_000_000m, 0), result.TotalRefundAmount);

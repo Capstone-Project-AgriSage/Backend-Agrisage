@@ -83,7 +83,7 @@ Chu trình: Yêu cầu trả -> Duyệt (Approve) / Từ chối (Reject) -> Nh�
 - **Tạo yêu cầu trả**: `POST /api/returns` (`CreateReturnRequest`: mảng `items` gồm `orderItemId`, `returnedBaseQuantity`, lý do).
 - **Các bước phê duyệt (Quyền Manage)**: `POST /api/returns/{id}/approve` hoặc `reject`.
 - **Nhận hàng về kho**: `POST /api/returns/{id}/receive`
-- **Kiểm tra (Từng dòng)**: `PUT /api/returns/{id}/items/{itemId}/inspection` (Truyền `conditionStatus`: `RESELLABLE | DAMAGED | EXPIRED | UNUSABLE`).
+- **Kiểm tra (Từng dòng)**: `PUT /api/returns/{id}/items/{itemId}/inspection` (Truyền `conditionStatus`: `RESELLABLE | STORE_FAULT | DAMAGED | EXPIRED | UNUSABLE`). `STORE_FAULT` cần ghi chú lỗi cửa hàng và được bù trừ/hoàn tiền nhưng không nhập kho; các dòng không bán được còn lại bị từ chối, giá trị nhận trả bằng 0. Tất cả dòng bị từ chối thì phiếu kết thúc REJECTED sau kiểm tra. Áp dụng cả màn đổi hàng.
 - **Chốt kiểm tra**: `POST /api/returns/{id}/complete-inspection` -> API tự động tạo phiếu nhập lại hàng (nếu RESELLABLE) và tính toán `total_refund_amount` (số tiền cần hoàn).
 
 ---

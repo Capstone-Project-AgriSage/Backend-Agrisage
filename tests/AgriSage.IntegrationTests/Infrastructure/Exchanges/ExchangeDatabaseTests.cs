@@ -138,6 +138,20 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
                 var farmerCreated = await Run(s => s.CreateAsync(request with { RequestKey = Guid.NewGuid() }, true, Token));
                 await Run(s => s.CancelAsync(farmerCreated.Id, new("Change selection"), true, Token));
                 session.CurrentUser.UserId = admin.Id; session.CurrentUser.Role = "ADMIN";
+                var refused = await Run(s => s.CreateAsync(request with { RequestKey = Guid.NewGuid() }, false, Token));
+                await Run(s => s.ApproveAsync(refused.Id, Token)); await Run(s => s.ReceiveAsync(refused.Id, Token));
+                foreach (var rejectedLine in refused.Return.Items)
+                    await Run(s => s.InspectAsync(refused.Id, rejectedLine.Id, new("DAMAGED", "Customer damaged the goods."), Token));
+                var refusedInspection = await Run(s => s.FinishInspectionAsync(refused.Id, Token));
+                Assert.Equal("REJECTED", refusedInspection.Status); Assert.Equal("REJECTED", refusedInspection.Return.Status);
+                Assert.Equal(0m, refusedInspection.Return.TotalReturnAmount); Assert.Equal(0m, refusedInspection.Return.TotalRefundAmount);
+                Assert.Null(refusedInspection.ReplacementOrderId); Assert.Null(refusedInspection.Difference);
+                Assert.Empty(refusedInspection.Return.Refunds);
+                await using (var noPosting = session.NewContext())
+                {
+                    Assert.False(await noPosting.StockMovements.AnyAsync(m => m.SalesReturnId == refused.Return.Id, Token));
+                    Assert.False(await noPosting.DebtTransactions.AnyAsync(t => t.SalesReturnId == refused.Return.Id, Token));
+                }
             }
             var created = await Run(s => s.CreateAsync(request, false, Token));
             Assert.Equal(created.Id, (await Run(s => s.CreateAsync(request, false, Token))).Id);
@@ -168,7 +182,7 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             }
             await Run(s => s.ApproveAsync(created.Id, Token)); await Run(s => s.ReceiveAsync(created.Id, Token));
             await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.FinishInspectionAsync(created.Id, Token)));
-            foreach (var line in created.Return.Items) await Run(s => s.InspectAsync(created.Id, line.Id, new(damaged ? "DAMAGED" : "RESELLABLE", "Checked"), Token));
+            foreach (var line in created.Return.Items) await Run(s => s.InspectAsync(created.Id, line.Id, new(damaged ? "STORE_FAULT" : "RESELLABLE", "Store accepts responsibility."), Token));
             var inspected = await Run(s => s.FinishInspectionAsync(created.Id, Token));
             Assert.Equal(unpaid, inspected.Return.TotalDebtAdjustment); Assert.Equal(200m - unpaid, inspected.Return.TotalRefundAmount);
             Assert.Equal(price - (200m - unpaid), inspected.Difference);
@@ -196,6 +210,31 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             Assert.Equal("COMPLETED", finished.Status); Assert.NotNull(finished.ReplacementOrderId);
             session.CurrentUser.UserId = admin.Id; session.CurrentUser.Role = "ADMIN";
             Assert.NotNull((await Run(s => s.ExchangeableAsync(order.Id, false, Token))).ExchangeBlockedReason);
+            // A completed exchange consumes the only exchange opportunity, including on the new order.
+            var replacementId = finished.ReplacementOrderId.Value;
+            var replacementEligibility = await Run(s => s.ExchangeableAsync(replacementId, false, Token));
+            Assert.NotNull(replacementEligibility.ExchangeBlockedReason);
+            Assert.All(replacementEligibility.Items, i => Assert.Equal(0, i.ReturnableBaseQuantity));
+            Assert.Null(replacementEligibility.ReplacementOrderId); // Do not link the order to itself.
+            var replacedItem = Assert.Single(replacementEligibility.Items);
+            var replacedSource = Assert.Single(replacedItem.Sources);
+            var repeatItems = new ReturnItemRequest[]
+            {
+                new(replacedItem.OrderItemId, 1, "QUALITY_ISSUE", replacedSource.DeliveryItemLotAllocationId,
+                    replacedSource.OriginalStockMovementItemId)
+            };
+            var repeatExchange = await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.CreateAsync(
+                request with { OrderId = replacementId, RequestKey = Guid.NewGuid(), Items = repeatItems }, false, Token)));
+            Assert.Contains("chỉ được đổi hàng một lần", repeatExchange.Message);
+            await using (var returnCheck = session.NewContext())
+            {
+                var eligibility = await Services(returnCheck, session.CurrentUser).Returns.ReturnableAsync(replacementId, Token);
+                Assert.NotNull(eligibility.ReturnBlockedReason);
+                Assert.All(eligibility.Items, i => Assert.Equal(0, i.ReturnableBaseQuantity));
+                var repeatReturn = await Assert.ThrowsAsync<BusinessRuleException>(() =>
+                    Services(returnCheck, session.CurrentUser).Returns.CreateAsync(new(replacementId, repeatItems), Token));
+                Assert.Contains("chỉ được đổi hàng một lần", repeatReturn.Message);
+            }
             var blockedExchange = await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.CreateAsync(request with { RequestKey = Guid.NewGuid() }, false, Token)));
             Assert.Contains("đã đổi hàng thành công", blockedExchange.Message);
             Assert.Equal(created.Id, (await Run(s => s.CreateAsync(request, false, Token))).Id);
@@ -214,8 +253,8 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
         }
         var allExchanges = await Run(s => s.ListAsync(new() { Page = 2, PageSize = 1 }, false, Token));
         Assert.Single(allExchanges.Items);
-        Assert.Equal(7, allExchanges.TotalCount); // Four completed, one rejected and two cancelled.
-        Assert.Equal(7, allExchanges.TotalPages);
+        Assert.Equal(8, allExchanges.TotalCount); // Four completed, two rejected and two cancelled.
+        Assert.Equal(8, allExchanges.TotalPages);
         Assert.Equal(new ExchangeSummaryResponse(100m, 50m, 50m), allExchanges.Summary);
         var completedExchanges = await Run(s => s.ListAsync(new() { Status = "COMPLETED", PageSize = 1 }, false, Token));
         Assert.Equal(4, completedExchanges.TotalCount);

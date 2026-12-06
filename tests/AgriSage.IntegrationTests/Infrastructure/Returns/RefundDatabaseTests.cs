@@ -90,7 +90,7 @@ public class RefundDatabaseTests
             order.RecordFulfillment(item.Id, fulfilled, staff.Id, now); payment.ConsumePrepayment(allocation.Id, fulfilled * 100m);
             salesReturn = new SalesReturn(order, $"RT-{tag}", staff.Id, now);
             var line = salesReturn.AddItem(order, item, fulfilled, 0, lot.Id, "OTHER", originalStockMovementItemId: saleItem.Id, originalCogsUnitCost: 10m);
-            salesReturn.Approve(staff.Id, now); salesReturn.MarkReceived(staff.Id, now); salesReturn.InspectItem(line.Id, ReturnConditionStatus.Damaged);
+            salesReturn.Approve(staff.Id, now); salesReturn.MarkReceived(staff.Id, now); salesReturn.InspectItem(line.Id, ReturnConditionStatus.StoreFault, "Store supplied damaged goods.");
             salesReturn.CompleteInspection(staff.Id, now, 0); salesReturn.FinishInspectionResolution(now); db.SalesReturns.Add(salesReturn);
         }
         db.AddRange(category, unit, product, sp, lot, order, payment); await db.SaveChangesAsync(Token);

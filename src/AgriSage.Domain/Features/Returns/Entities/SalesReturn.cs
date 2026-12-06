@@ -388,6 +388,7 @@ public sealed class SalesReturn : SoftDeletableEntity
     {
         EnsureStatus(SalesReturnStatus.Received);
         GetItem(itemId).Inspect(conditionStatus, inspectionNote);
+        RecalculateReturnAmount();
     }
 
     // Records the settlement once: unpaid attributable debt is reduced first (amount calculated by the
@@ -401,6 +402,9 @@ public sealed class SalesReturn : SoftDeletableEntity
             throw new DomainException($"Sales return '{ReturnNumber}' has lines that are not inspected yet.");
         }
 
+        if (ActiveItems.Any(i => i.RequiresCompensationReview))
+            throw new DomainException("Reinspect unsellable goods under the current compensation policy before settlement.");
+
         if (Guard.NonNegativeMoney(debtAdjustmentAmount) > TotalReturnAmount)
         {
             throw new DomainException(
@@ -409,7 +413,7 @@ public sealed class SalesReturn : SoftDeletableEntity
 
         TotalDebtAdjustment = debtAdjustmentAmount;
         TotalRefundAmount = TotalReturnAmount - debtAdjustmentAmount;
-        Status = SalesReturnStatus.Inspected;
+        Status = ActiveItems.Any(i => i.IsAccepted) ? SalesReturnStatus.Inspected : SalesReturnStatus.Rejected;
         InspectedBy = inspectedBy;
         InspectedAt = inspectedAt;
     }

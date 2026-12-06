@@ -23,6 +23,8 @@ public sealed class ReturnSources(IAgriSageDbContext context)
         var returned = await (from i in context.SalesReturnItems.AsNoTracking()
                               join r in context.SalesReturns.AsNoTracking() on i.SalesReturnId equals r.Id
                               where r.OrderId == order.Id && r.Id != exceptReturnId && r.Status != SalesReturnStatus.Rejected && r.Status != SalesReturnStatus.Cancelled
+                                  && (r.Status == SalesReturnStatus.Requested || r.Status == SalesReturnStatus.Approved
+                                      || r.Status == SalesReturnStatus.Received || i.InventoryDisposition != InventoryDisposition.None)
                               select new { i.OrderItemId, i.DeliveryItemLotAllocationId, i.OriginalStockMovementItemId, i.ReturnedBaseQuantity })
             .ToListAsync(token);
         var sales = await (from mi in context.StockMovementItems.AsNoTracking()
@@ -108,6 +110,8 @@ public sealed class ReturnSources(IAgriSageDbContext context)
         await (from i in context.SalesReturnItems.AsNoTracking()
                join r in context.SalesReturns.AsNoTracking() on i.SalesReturnId equals r.Id
                where r.OrderId == orderId && r.Id != exceptReturnId && r.Status != SalesReturnStatus.Rejected && r.Status != SalesReturnStatus.Cancelled
+                   && (r.Status == SalesReturnStatus.Requested || r.Status == SalesReturnStatus.Approved
+                       || r.Status == SalesReturnStatus.Received || i.InventoryDisposition != InventoryDisposition.None)
                group i by i.OrderItemId into g
                select new { Id = g.Key, Quantity = g.Sum(i => i.ReturnedBaseQuantity) }).ToDictionaryAsync(r => r.Id, r => r.Quantity, token);
 }

@@ -11008,7 +11008,7 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("sales_return_items", null, t =>
                         {
-                            t.HasCheckConstraint("ck_sales_return_items_condition_status", "condition_status IN ('PENDING_INSPECTION', 'RESELLABLE', 'DAMAGED', 'EXPIRED', 'UNUSABLE')");
+                            t.HasCheckConstraint("ck_sales_return_items_condition_status", "condition_status IN ('PENDING_INSPECTION', 'RESELLABLE', 'DAMAGED', 'EXPIRED', 'UNUSABLE', 'STORE_FAULT')");
 
                             t.HasCheckConstraint("ck_sales_return_items_conversion_to_base_snapshot", "conversion_to_base_snapshot > 0");
 

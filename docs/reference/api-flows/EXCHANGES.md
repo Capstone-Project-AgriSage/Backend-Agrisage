@@ -4,9 +4,14 @@ Exchange owns one existing SalesReturn and replacement snapshots. The original o
 Only COMPLETED orders are eligible. The store return policy (FLOW_4 §6, 2026-12-03) applies to the exchange's return
 lines: within 30 days of receipt and in whole selling units; `exchangeBlockedReason` carries the closed window when
 nothing can be exchanged any more. Returns and exchanges lock each other (FLOW_4 §6, `AfterSalesLock`): an order with a
-return or an earlier exchange (not rejected/cancelled) cannot be exchanged; after a completed exchange the replacement
-order carries on.
+return or an earlier exchange (not rejected/cancelled) cannot be exchanged. After one completed exchange, both the
+original and replacement orders are permanently ineligible for further returns or exchanges (user, 2026-12-06).
 Return quantities include all active returns and exchanges, serialized on the original order.
+
+Inspection compensation follows FLOW_4 (team decision, 2026-12-06): RESELLABLE and STORE_FAULT (employee note
+required) carry credit; DAMAGED/EXPIRED/UNUSABLE carry zero credit and are refused. An all-refused inspection ends
+both the exchange and its linked return as REJECTED, with no replacement or financial posting. Mixed inspections
+settle accepted value only. A customer's selected return reason never grants STORE_FAULT automatically.
 
 Staff routes (`ApiRoles.Operate`, dynamic EXCHANGES permissions):
 - GET/POST `/api/exchanges`; GET `/api/exchanges/{id}`.

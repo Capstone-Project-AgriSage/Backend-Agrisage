@@ -88,6 +88,13 @@ public sealed class SalesExchange : SoftDeletableEntity
     public void Reject() { Ensure(ExchangeStatus.Requested); Status = ExchangeStatus.Rejected; }
     public void Cancel() { Ensure(ExchangeStatus.Requested, ExchangeStatus.Approved); Status = ExchangeStatus.Cancelled; }
     public void Receive() { Ensure(ExchangeStatus.Approved); Status = ExchangeStatus.Received; }
+    public void RejectAfterInspection(SalesReturn salesReturn)
+    {
+        Ensure(ExchangeStatus.Received);
+        if (salesReturn.Id != SalesReturnId || salesReturn.Status != AgriSage.Domain.Features.Returns.Enums.SalesReturnStatus.Rejected)
+            throw new DomainException("The linked return must have a rejected inspection.");
+        Status = ExchangeStatus.Rejected;
+    }
     public void FinishInspection(decimal credit)
     {
         Ensure(ExchangeStatus.Received); Difference = ReplacementAmount - Guard.NonNegativeMoney(credit);
