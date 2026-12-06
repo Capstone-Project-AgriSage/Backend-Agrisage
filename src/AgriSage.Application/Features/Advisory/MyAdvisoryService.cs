@@ -78,18 +78,34 @@ public sealed class MyAdvisoryService(
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
 
         var disease = await context.Diseases.AsNoTracking()
-                .FirstOrDefaultAsync(d => d.Id == request.DiseaseId && d.IsActive, cancellationToken)
+                .FirstOrDefaultAsync(d => d.Id == request.DiseaseId, cancellationToken)
             ?? throw new NotFoundException("Problem", request.DiseaseId);
+
+        // The case counts as the source only when its result is CONFIDENT for this very problem (2026-12-06); any other
+        // case of the Farmer's is logged as a plain search. Such a case also opens advice for a problem deactivated since
+        // the diagnosis, so its "detailed advice" button keeps working; a deactivated problem is otherwise "not found".
+        Guid? fromCase = null;
+        if (request.DiagnosisCaseId is { } caseId)
+        {
+            var status = await context.DiagnosisCases.AsNoTracking()
+                    .Where(c => c.Id == caseId && c.FarmerProfileId == farmer.FarmerProfileId)
+                    .Select(c => (DiagnosisCaseStatus?)c.Status)
+                    .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new NotFoundException("Diagnosis case", caseId);
+            if (await ConcludesAsync(caseId, status, disease.Id, cancellationToken))
+            {
+                fromCase = caseId;
+            }
+        }
+
+        if (!disease.IsActive && fromCase is null)
+        {
+            throw new NotFoundException("Problem", request.DiseaseId);
+        }
+
         if (disease.IsHealthyClass)
         {
             throw new BusinessRuleException("A healthy leaf needs no advice.");
-        }
-
-        if (request.DiagnosisCaseId is { } caseId
-            && !await context.DiagnosisCases.AsNoTracking()
-                .AnyAsync(c => c.Id == caseId && c.FarmerProfileId == farmer.FarmerProfileId, cancellationToken))
-        {
-            throw new NotFoundException("Diagnosis case", caseId);
         }
 
         // Growth stages are rice stages (ADVISORY.md, 2.2): another crop's problem ignores them.
@@ -97,7 +113,7 @@ public sealed class MyAdvisoryService(
             ? parsed : null;
         var outcome = await engine.BuildAsync(disease, farmer.FarmerProfileId, request.AreaSqm, stage, cancellationToken);
 
-        var session = await SaveSessionAsync(farmer.FarmerProfileId, storeId, disease, request, stage, outcome, cancellationToken);
+        var session = await SaveSessionAsync(farmer.FarmerProfileId, storeId, disease, request, fromCase, stage, outcome, cancellationToken);
         var care = await CareGuidanceAsync(disease.Id, cancellationToken);
 
         return new AdvisoryRecommendationResponse(
@@ -119,11 +135,12 @@ public sealed class MyAdvisoryService(
         Guid storeId,
         Domain.Features.Diagnosis.Entities.Disease disease,
         AdvisoryRecommendationRequest request,
+        Guid? fromCase,
         GrowthStage? stage,
         AdvisoryEngine.Outcome outcome,
         CancellationToken cancellationToken)
     {
-        var source = request.DiagnosisCaseId is null ? AdvisorySource.Text : AdvisorySource.DiagnosisCase;
+        var source = fromCase is null ? AdvisorySource.Text : AdvisorySource.DiagnosisCase;
         var window = clock.UtcNow - SessionReuseWindow;
         var session = await context.AdvisorySessions
             .Where(s => s.FarmerProfileId == farmerProfileId && s.DiseaseId == disease.Id && s.CreatedAt >= window)
@@ -133,12 +150,12 @@ public sealed class MyAdvisoryService(
         if (session is null)
         {
             session = new AdvisorySession(
-                storeId, farmerProfileId, disease.Id, source, request.DiagnosisCaseId, request.QueryText, request.AreaSqm, stage);
+                storeId, farmerProfileId, disease.Id, source, fromCase, request.QueryText, request.AreaSqm, stage);
             context.AdvisorySessions.Add(session);
         }
         else
         {
-            session.Refresh(source, request.DiagnosisCaseId, request.QueryText, request.AreaSqm, stage);
+            session.Refresh(source, fromCase, request.QueryText, request.AreaSqm, stage);
             context.AdvisorySessionItems.RemoveRange(
                 await context.AdvisorySessionItems.Where(i => i.AdvisorySessionId == session.Id).ToListAsync(cancellationToken));
         }
@@ -167,6 +184,21 @@ public sealed class MyAdvisoryService(
         await context.SaveChangesAsync(cancellationToken);
 
         return session;
+    }
+
+    // True when the latest successful analysis of the case is a CONFIDENT result naming this problem (the result the Farmer
+    // was shown, DiagnosisResultPolicy); an UNCERTAIN, failed or other-problem case is not.
+    private async Task<bool> ConcludesAsync(Guid caseId, DiagnosisCaseStatus status, Guid diseaseId, CancellationToken cancellationToken)
+    {
+        var latest = await context.AiInferences.AsNoTracking()
+            .Where(i => i.DiagnosisCaseId == caseId && i.Status == AiInferenceStatus.Success)
+            .OrderByDescending(i => i.InferredAt).ThenByDescending(i => i.Id)
+            .Select(i => new { i.PredictedDiseaseId, i.PassedPolicy })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return latest is not null
+            && latest.PredictedDiseaseId == diseaseId
+            && DiagnosisResultPolicy.CertaintyOf(status, latest.PassedPolicy) == DiagnosisCertainty.Confident;
     }
 
     // Care and prevention guidance of the problem; its CHEMICAL treatments are replaced by the linked products.

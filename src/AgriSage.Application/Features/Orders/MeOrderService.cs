@@ -52,12 +52,13 @@ public sealed class MeOrderService(
             throw new BusinessRuleException($"An order can have at most {CreateCounterOrderRequestValidator.MaxItems} lines.");
         }
 
-        // A line that can no longer be ordered (not sellable, no price) fails with a per-line 422 until it is removed.
+        // A line that can no longer be ordered (not sellable, no price, not enough sellable stock) fails with a per-line
+        // 422 until it is changed or removed.
         var order = await builder.BuildAsync(
             new OrderDraft(
                 source, CustomerType.Registered, settlementType, fulfillmentType, lines, farmer.FarmerProfileId,
                 AddressId: request.AddressId, DeliveryAddress: request.DeliveryAddress, Note: request.Note,
-                AllowPriceOverride: false),
+                AllowPriceOverride: false, RequireStock: true),
             cancellationToken);
 
         context.Orders.Add(order);

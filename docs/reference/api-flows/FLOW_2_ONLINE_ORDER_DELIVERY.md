@@ -165,7 +165,8 @@ One ACTIVE cart per Farmer per store; it is created on first use. Walk-in custom
       "sku": "SKU-001", "productName": "…", "packagingName": "Bao 25kg", "imageUrl": "… | null",
       "quantity": 2,
       "unitPrice": 250000.00, "lineTotalAmount": 500000.00,
-      "isAvailable": true, "unavailableReason": null
+      "isAvailable": true, "unavailableReason": null,
+      "stockStatus": "ENOUGH | NOT_ENOUGH | OUT_OF_STOCK | null", "stockNote": "string | null"
     }
   ],
   "subtotalAmount": 500000.00,
@@ -175,7 +176,11 @@ One ACTIVE cart per Farmer per store; it is created on first use. Walk-in custom
 
 `isAvailable = false` (with a reason such as `NOT_SELLABLE`, `NO_PRICE`) when the line can no longer be
 ordered; checkout then fails with 422 until the line is removed. Available stock is **not** promised by
-the cart (it is only reserved at confirmation, F1.4).
+the cart (it is only reserved at confirmation, F1.4), but every available line carries `stockStatus` (2026-12-06):
+the sellable stock of the store product (`SellableStock`, the advisory formula) against the base quantity of all the
+cart's lines of that product. `stockNote` is the Vietnamese text to show under a line that is not `ENOUGH`
+("Cửa hàng đã hết hàng.", "Cửa hàng chỉ còn đủ 2 Hộp 6 chai.", or, for several packagings of one product, that
+together they exceed the stock). Unavailable lines have `null`. No quantity in stock is returned beyond that note.
 
 ---
 
@@ -203,6 +208,10 @@ the cart (it is only reserved at confirmation, F1.4).
 
 - Lines come from the ACTIVE cart; empty cart → 422. The order is built with L1's `OrderBuilder` (no price
   overrides: `unitPrice` = suggested). The cart becomes CONVERTED with `convertedOrderId`, in the same transaction.
+- **Stock is checked, not reserved (2026-12-06).** The Farmer pays before the store confirms, so checkout refuses
+  (422, `errors["items[i]"]` per short line, the cart unchanged) when a line is not `ENOUGH` under the cart's rule
+  above, for `FULL_PAYMENT` and `CREDIT` alike. The message names the lines and asks to lower the quantity or remove
+  the line. Two Farmers can still race for the last units; the store then refuses the confirmation and cancels.
 - DELIVERY needs exactly one of `addressId` (one of the Farmer's own addresses, copied as a snapshot) or
   `deliveryAddress`.
 - Snapshot at creation: customer group, price list, customer name and phone, address, and per line SKU,
@@ -281,6 +290,10 @@ expiresAt, status }`. `qrCode` is the VietQR payload string (the client renders 
   repayment is allocated oldest due date first when PAID (decision C-D1). If payOS refuses, the payment is
   marked FAILED and the API answers 503 without provider details.
 - At most one PENDING payOS payment per order: a new request cancels the previous link first.
+- **Stock re-check (2026-12-06).** For a `FARMER_WEB` / `FARMER_MOBILE` order still `PENDING_CONFIRMATION` (nothing
+  reserved yet), a new ORDER link is refused (422, per-line `errors`, no payment created) when the remaining
+  quantities are no longer covered by sellable stock; the message asks the Farmer to cancel and order again or to call
+  the store. A confirmed order has its stock reserved and is not re-checked.
 - Cancel: `PaymentRequests.CancelAsync(orderCode, reason)` at payOS, then `Payment.Cancel`. If payOS reports
   the link as already PAID, nothing is cancelled and the payment is synced instead.
 - `POST /{id}/sync` queries `GetAsync(orderCode)`: EXPIRED / CANCELLED / FAILED → payment FAILED / CANCELLED;
@@ -739,9 +752,9 @@ Rules:
 | Task | Must prove |
 |---|---|
 | F2.1 | one default address, Farmer isolation (404 on others' ids), 10-address limit; staff-created Farmer: user + profile in one transaction, duplicate phone 409, the account cannot sign in (no known password), no secret in logs or responses |
-| F2.2 | one ACTIVE cart, price recalculated, Farmer isolation |
-| F2.3 | checkout snapshots and converts the cart in one transaction; Farmer cancel only while PENDING_CONFIRMATION; isolation |
-| F2.4 | webhook idempotent (same payload twice = one PAID, also concurrently), bad signature 400, registration test and unknown code 200, amount mismatch and overpayment stay PENDING while the link is open and become FAILED after it expired (P2), an unpaid online order is cancelled after 24 hours but never one paid or paid at payOS (P3), fractional amount 422, expired link synced to FAILED; adapter tested with a fake gateway, real payOS only opt-in |
+| F2.2 | one ACTIVE cart, price recalculated, Farmer isolation; stock status per line, lines of one product short together |
+| F2.3 | checkout snapshots and converts the cart in one transaction; a line the sellable stock cannot cover is refused per line and the cart stays; Farmer cancel only while PENDING_CONFIRMATION; isolation |
+| F2.4 | webhook idempotent (same payload twice = one PAID, also concurrently), bad signature 400, registration test and unknown code 200, amount mismatch and overpayment stay PENDING while the link is open and become FAILED after it expired (P2), an unpaid online order is cancelled after 24 hours but never one paid or paid at payOS (P3), fractional amount 422, expired link synced to FAILED, no new link for an unconfirmed online order whose stock ran out; adapter tested with a fake gateway, real payOS only opt-in |
 | F2.5 | planned quantity limit, lot change keeps history and moves the reservation, delivery-staff scope; an unpaid or part-paid FULL_PAYMENT order is not dispatched (D1); cancelling the last open note tells the store (D6) |
 | F2.6 | design example 20 → 18 + 2, proof required, one attempt in progress, failed attempt posts nothing, two trips complete the order |
 | F2.7 | Farmer sees only own deliveries without lots/costs; report counts per staff and failure reasons |

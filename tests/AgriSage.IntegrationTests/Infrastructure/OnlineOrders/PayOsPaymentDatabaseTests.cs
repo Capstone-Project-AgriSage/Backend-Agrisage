@@ -101,10 +101,44 @@ public class PayOsPaymentDatabaseTests
         var product = await data.NewProductAsync();
         var farmer = await data.ActAsNewFarmerAsync();
         var env = new Env(data, new FakePaymentGateway());
+        // Online checkout needs sellable stock (OrderStockCheck).
+        await data.NewLotAsync(product.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 100, DateOnly.FromDateTime(DateTime.UtcNow).AddYears(1));
         await env.Carts.AddItemAsync(new(product.StoreProductId, product.BoxId, 2), Token);
         var order = await env.MyOrders.CheckoutAsync(new("FARMER_WEB", "FULL_PAYMENT", "PICKUP"), Token);
 
         return (env, order, farmer);
+    }
+
+    // 2026-12-06: stock that ran out after checkout stops the payment of an order the store has not confirmed yet.
+    [RealDbFact]
+    public async Task A_payment_link_is_refused_when_the_stock_ran_out_after_checkout()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var data = await OnlineOrderTestData.PrepareAsync(session);
+        var product = await data.NewProductAsync();
+        await data.ActAsNewFarmerAsync();
+        var env = new Env(data, new FakePaymentGateway());
+        var lot = await data.NewLotAsync(product.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 12, DateOnly.FromDateTime(DateTime.UtcNow).AddYears(1));
+        await env.Carts.AddItemAsync(new(product.StoreProductId, product.BoxId, 2), Token);
+        var order = await env.MyOrders.CheckoutAsync(new("FARMER_WEB", "FULL_PAYMENT", "PICKUP"), Token);
+
+        await SetLotStatusAsync(data, lot.Id, AgriSage.Domain.Features.Inventory.Enums.InventoryLotStatus.Blocked);
+
+        var refused = await Assert.ThrowsAsync<BusinessRuleException>(() => env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id }, Token));
+        Assert.EndsWith(OrderStockCheck.PaymentAdvice, refused.Message);
+        Assert.EndsWith("Cửa hàng đã hết hàng.", Assert.Single(refused.Errors!["items[0]"]));
+        Assert.False(await data.Context.Payments.AnyAsync(p => p.OrderId == order.Id, Token));
+
+        await SetLotStatusAsync(data, lot.Id, AgriSage.Domain.Features.Inventory.Enums.InventoryLotStatus.Active);
+        var link = await env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id }, Token);
+        Assert.Equal(order.TotalAmount, link.Amount);
+    }
+
+    private static async Task SetLotStatusAsync(OnlineOrderTestData data, Guid lotId, AgriSage.Domain.Features.Inventory.Enums.InventoryLotStatus status)
+    {
+        var lot = await data.Context.InventoryLots.SingleAsync(l => l.Id == lotId, Token);
+        lot.ChangeStatus(status);
+        await data.Context.SaveChangesAsync(Token);
     }
 
     private static readonly PayOsPaymentRequest PayOrder = new("ORDER_PAYMENT");

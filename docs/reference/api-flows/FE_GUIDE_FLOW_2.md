@@ -181,7 +181,8 @@ Quy tắc FE cần biết:
     { "id": "uuid", "storeProductId": "uuid", "productPackagingId": "uuid",
       "sku": "NPK-16168", "productName": "NPK 16-16-8", "packagingName": "Thùng 10 gói", "imageUrl": null,
       "quantity": 2, "unitPrice": 115000.00, "lineTotalAmount": 230000.00,
-      "isAvailable": true, "unavailableReason": null }
+      "isAvailable": true, "unavailableReason": null,
+      "stockStatus": "ENOUGH", "stockNote": null }
   ],
   "subtotalAmount": 230000.00,
   "priceListId": "uuid"
@@ -194,7 +195,10 @@ Quy tắc FE cần biết:
 - **Thay `CartContext` bằng `CartResponse` server trả về** sau mỗi thao tác: giá, tổng tiền đều do server tính.
 - Dòng `isAvailable: false`: hiện mờ kèm lý do (`NOT_SELLABLE` "Sản phẩm ngừng bán", `NO_PRICE` "Chưa có giá"), `unitPrice` = `null`,
   không tính vào `subtotalAmount`; **nút Đặt hàng bị khoá** đến khi người dùng xoá dòng đó.
-- Giỏ **không giữ hàng**; còn hàng hay không chỉ biết khi cửa hàng xác nhận đơn.
+- Giỏ **không giữ hàng**, nhưng từ 2026-12-06 mỗi dòng còn bán có `stockStatus` (`ENOUGH`, `NOT_ENOUGH`, `OUT_OF_STOCK`) và
+  `stockNote` (câu tiếng Việt, ví dụ "Cửa hàng chỉ còn đủ 2 Hộp 6 chai."). Dòng không `ENOUGH`: hiện `stockNote` dưới dòng và
+  **khoá nút Đặt hàng** đến khi giảm số lượng hoặc xoá dòng; server cũng từ chối đặt (`422`, `errors["items[i]"]`).
+  Tạo link payOS cho đơn chưa xác nhận mà hàng đã hết cũng bị `422`: hiện `detail`.
 
 ### N4. Đặt hàng (checkout)
 
@@ -597,6 +601,7 @@ export interface CartItem {
   id: string; storeProductId: string; productPackagingId: string; sku: string; productName: string; packagingName: string
   imageUrl: string | null; quantity: number; unitPrice: number | null; lineTotalAmount: number | null
   isAvailable: boolean; unavailableReason: 'NOT_SELLABLE' | 'NO_PRICE' | null
+  stockStatus: 'ENOUGH' | 'NOT_ENOUGH' | 'OUT_OF_STOCK' | null; stockNote: string | null
 }
 export interface Cart { id: string | null; items: CartItem[]; subtotalAmount: number; priceListId: string | null }
 

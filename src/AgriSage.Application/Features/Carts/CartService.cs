@@ -159,20 +159,35 @@ public sealed class CartService(IAgriSageDbContext context, CurrentFarmer curren
                 items.Select(i => new PriceLine(i.StoreProductId, i.ProductPackagingId)).Distinct().ToList(), cancellationToken);
         }
 
-        var lines = items.Select(i =>
-        {
-            var reason = OrderBuilder.GetSellabilityProblem(i.StoreProduct, i.ProductPackaging) is not null
+        var reasons = items.Select(i => OrderBuilder.GetSellabilityProblem(i.StoreProduct, i.ProductPackaging) is not null
                 ? CartUnavailableReason.NotSellable
-                : suggested.ContainsKey(new PriceLine(i.StoreProductId, i.ProductPackagingId)) ? null : CartUnavailableReason.NoPrice;
+                : suggested.ContainsKey(new PriceLine(i.StoreProductId, i.ProductPackagingId)) ? null : CartUnavailableReason.NoPrice)
+            .ToList();
+
+        // Stock of the lines that can be ordered, with the same check as checkout (OrderStockCheck).
+        var orderable = items.Where((_, index) => reasons[index] is null).ToList();
+        var stock = await OrderStockCheck.CheckAsync(context,
+            orderable.Select(i => new OrderStockCheck.Demand(i.StoreProductId, i.Quantity * i.ProductPackaging.ConversionToBase,
+                i.ProductPackaging.ConversionToBase, i.StoreProduct.Product.Name, PackagingNameOf(i))).ToList(),
+            BusinessCalendar.Today(clock.UtcNow), cancellationToken);
+        var stockOf = orderable.Select((item, index) => (item.Id, Stock: stock[index])).ToDictionary(x => x.Id, x => x.Stock);
+
+        var lines = items.Select((i, index) =>
+        {
+            var reason = reasons[index];
             decimal? unitPrice = reason is null ? suggested[new PriceLine(i.StoreProductId, i.ProductPackagingId)] : null;
+            var lineStock = stockOf.GetValueOrDefault(i.Id);
 
             return new CartItemResponse(i.Id, i.StoreProductId, i.ProductPackagingId, i.StoreProduct.Product.Sku,
-                i.StoreProduct.Product.Name, i.ProductPackaging.PackagingName ?? i.ProductPackaging.Unit.Name,
-                i.StoreProduct.Product.ImageUrl, i.Quantity, unitPrice, unitPrice * i.Quantity, reason is null, reason);
+                i.StoreProduct.Product.Name, PackagingNameOf(i),
+                i.StoreProduct.Product.ImageUrl, i.Quantity, unitPrice, unitPrice * i.Quantity, reason is null, reason,
+                lineStock?.Status, lineStock?.Note);
         }).ToList();
 
         return new CartResponse(cart.Id, lines, lines.Sum(l => l.LineTotalAmount ?? 0m), priceListId);
     }
+
+    private static string PackagingNameOf(CartItem item) => item.ProductPackaging.PackagingName ?? item.ProductPackaging.Unit.Name;
 
     private async Task<(CurrentFarmer.Identity Farmer, Guid StoreId)> BeginAsync(CancellationToken cancellationToken) =>
         (await currentFarmer.GetAsync(cancellationToken), await ActiveStore.GetIdAsync(context, cancellationToken));
