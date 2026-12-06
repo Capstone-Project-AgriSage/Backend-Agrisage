@@ -129,6 +129,7 @@ public sealed class MyDiagnosisCaseService(
         var latest = await results.LatestAsync(rows.Select(r => r.Id).ToList(), cancellationToken);
         var diseases = (await context.Diseases.AsNoTracking().Select(d => new { d.Id, d.Code, d.Name }).ToListAsync(cancellationToken))
             .ToDictionary(d => d.Id);
+        var diseasesByCode = diseases.Values.GroupBy(d => d.Code).ToDictionary(g => g.Key, g => g.First());
 
         var items = rows.Select(r =>
         {
@@ -136,6 +137,7 @@ public sealed class MyDiagnosisCaseService(
             var certainty = DiagnosisResultPolicy.CertaintyOf(r.Status, inference?.PassedPolicy);
             string? code = null;
             string? name = null;
+            DiagnosisResultBuilder.Wording? wording = null;
 
             if (certainty == DiagnosisCertainty.Verified)
             {
@@ -147,11 +149,15 @@ public sealed class MyDiagnosisCaseService(
             {
                 code = disease.Code;
                 name = disease.Name;
+                wording = DiagnosisResultBuilder.WordingOf(certainty.Value, inference);
             }
+
+            var alternative = wording?.AlternativeLabel is { } label ? diseasesByCode.GetValueOrDefault(label) : null;
 
             return new MyDiagnosisCaseListItem(
                 r.Id, r.CaseNumber, EnumText.Format(r.Status), r.SubmittedAt, r.CompletedAt, code, name,
-                code is null || certainty is null ? null : EnumText.Format(certainty.Value), r.CropType, CropNameOf(r.CropType));
+                code is null || certainty is null ? null : EnumText.Format(certainty.Value), r.CropType, CropNameOf(r.CropType),
+                wording?.Hint, alternative?.Code, alternative?.Name);
         }).ToList();
 
         return new PagedResult<MyDiagnosisCaseListItem>(items, request.Page, request.PageSize, total);

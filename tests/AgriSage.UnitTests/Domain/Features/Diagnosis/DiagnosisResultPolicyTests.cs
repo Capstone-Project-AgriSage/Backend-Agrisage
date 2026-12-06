@@ -60,4 +60,30 @@ public class DiagnosisResultPolicyTests
         Assert.False(DiagnosisResultPolicy.CanRetry(DiagnosisCaseStatus.AiCompleted, Now, Now.AddHours(1)));
         Assert.False(DiagnosisResultPolicy.CanRetry(DiagnosisCaseStatus.Cancelled, Now, Now.AddHours(1)));
     }
+
+    // D20: an UNCERTAIN guess is named only when the AI leans to it; a confident or reviewed result is always named.
+    [Theory]
+    [InlineData(DiagnosisCertainty.Uncertain, 0.54, false)]
+    [InlineData(DiagnosisCertainty.Uncertain, 0.0, false)]
+    [InlineData(DiagnosisCertainty.Uncertain, 0.60, true)]
+    [InlineData(DiagnosisCertainty.Uncertain, 0.73, true)]
+    [InlineData(DiagnosisCertainty.Confident, 0.10, true)]
+    [InlineData(DiagnosisCertainty.Verified, 0.0, true)]
+    public void A_guess_is_named_only_when_the_ai_leans_to_it(DiagnosisCertainty certainty, double confidence, bool expected) =>
+        Assert.Equal(expected, DiagnosisResultPolicy.Recognizes(certainty, (decimal)confidence));
+
+    [Fact]
+    public void A_close_second_class_is_named_next_to_an_uncertain_guess()
+    {
+        (string, decimal)[] close = [("CANKER", 0.662m), ("ANTHRACNOSE", 0.337m), ("HEALTHY", 0.001m)];
+        (string, decimal)[] far = [("CANKER", 0.727m), ("HEALTHY", 0.234m), ("ANTHRACNOSE", 0.040m)];
+        (string, decimal)[] flat = [("ANTHRACNOSE", 0.541m), ("CANKER", 0.240m), ("HEALTHY", 0.220m)];
+
+        Assert.Equal("ANTHRACNOSE", DiagnosisResultPolicy.AlternativeOf(DiagnosisCertainty.Uncertain, 0.662m, "CANKER", close));
+        Assert.Null(DiagnosisResultPolicy.AlternativeOf(DiagnosisCertainty.Uncertain, 0.727m, "CANKER", far));
+        // Not recognised at all: nothing is named, not even a pair.
+        Assert.Null(DiagnosisResultPolicy.AlternativeOf(DiagnosisCertainty.Uncertain, 0.541m, "ANTHRACNOSE", flat));
+        // A confident result names one disease.
+        Assert.Null(DiagnosisResultPolicy.AlternativeOf(DiagnosisCertainty.Confident, 0.662m, "CANKER", close));
+    }
 }

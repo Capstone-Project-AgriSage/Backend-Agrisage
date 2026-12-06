@@ -29,6 +29,26 @@ public static class DiagnosisResultPolicy
     public static bool ShowsTreatment(DiagnosisCertainty certainty, TreatmentType type) =>
         certainty != DiagnosisCertainty.Uncertain || type != TreatmentType.Chemical;
 
+    // Below this, an UNCERTAIN guess is not named to the Farmer: the AI did not recognise the photo (D20).
+    public const decimal RecognizedFrom = 0.60m;
+
+    // A second class at least this likely is named next to an UNCERTAIN guess ("A or B", D20).
+    public const decimal AlternativeFrom = 0.25m;
+
+    // False when the AI barely leans to any class (an object, a blurred photo, a general model's NONE).
+    public static bool Recognizes(DiagnosisCertainty certainty, decimal confidence) =>
+        certainty != DiagnosisCertainty.Uncertain || confidence >= RecognizedFrom;
+
+    // The second class named with a recognised UNCERTAIN guess, or null. scores = the stored top predictions.
+    public static string? AlternativeOf(
+        DiagnosisCertainty certainty, decimal confidence, string predictedLabel,
+        IEnumerable<(string Label, decimal Confidence)> scores) =>
+        certainty == DiagnosisCertainty.Uncertain && Recognizes(certainty, confidence)
+            ? scores.Where(s => s.Label != predictedLabel && s.Confidence >= AlternativeFrom)
+                .OrderByDescending(s => s.Confidence).ThenBy(s => s.Label, StringComparer.Ordinal)
+                .Select(s => s.Label).FirstOrDefault()
+            : null;
+
     public static bool CanRetry(DiagnosisCaseStatus status, DateTimeOffset submittedAt, DateTimeOffset now) =>
         status == DiagnosisCaseStatus.Failed
         || (status == DiagnosisCaseStatus.Submitted && now - submittedAt >= StuckSubmittedAfter);

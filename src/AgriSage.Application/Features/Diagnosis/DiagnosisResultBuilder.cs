@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Advisory;
@@ -17,7 +18,50 @@ public sealed class DiagnosisResultBuilder(IAgriSageDbContext context, AdvisoryE
 {
     public const string UncertainHint = "RETAKE_PHOTO_OR_ASK_STORE";
 
-    public sealed record LatestInference(Guid? PredictedDiseaseId, bool PassedPolicy);
+    // An UNCERTAIN guess the AI barely leans to: the Farmer is asked to retake the photo, no disease is named (D20).
+    public const string NotRecognizedHint = "PHOTO_NOT_RECOGNIZED";
+
+    public sealed record LatestInference(
+        Guid? PredictedDiseaseId, bool PassedPolicy, string PredictedClassLabel, decimal Confidence,
+        IReadOnlyList<AiClassScore> Scores);
+
+    // How an AI result is worded for the Farmer (D20): whether the guess is named, and the second class named with it.
+    public sealed record Wording(bool Recognized, string? AlternativeLabel, string? Hint);
+
+    public static Wording WordingOf(DiagnosisCertainty certainty, LatestInference inference)
+    {
+        var recognized = DiagnosisResultPolicy.Recognizes(certainty, inference.Confidence);
+        var alternative = DiagnosisResultPolicy.AlternativeOf(
+            certainty, inference.Confidence, inference.PredictedClassLabel,
+            inference.Scores.Select(s => (s.ClassLabel, s.Confidence)));
+        var hint = certainty != DiagnosisCertainty.Uncertain ? null : recognized ? UncertainHint : NotRecognizedHint;
+
+        return new Wording(recognized, alternative, hint);
+    }
+
+    // The stored top predictions (ai_inferences.top_predictions), highest first; unreadable JSON reads as none.
+    public static List<AiClassScore> ParseScores(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+
+            return document.RootElement.EnumerateArray()
+                .Select(e => new AiClassScore(
+                    e.GetProperty("classLabel").GetString() ?? string.Empty, e.GetProperty("confidence").GetDecimal()))
+                .OrderByDescending(s => s.Confidence)
+                .ToList();
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return [];
+        }
+    }
 
     // The latest SUCCESS inference of each case; a case without one is absent.
     public async Task<IReadOnlyDictionary<Guid, LatestInference>> LatestAsync(
@@ -25,7 +69,11 @@ public sealed class DiagnosisResultBuilder(IAgriSageDbContext context, AdvisoryE
     {
         var rows = await context.AiInferences.AsNoTracking()
             .Where(i => caseIds.Contains(i.DiagnosisCaseId) && i.Status == AiInferenceStatus.Success)
-            .Select(i => new { i.Id, i.DiagnosisCaseId, i.PredictedDiseaseId, i.PassedPolicy, i.InferredAt })
+            .Select(i => new
+            {
+                i.Id, i.DiagnosisCaseId, i.PredictedDiseaseId, i.PassedPolicy, i.InferredAt, i.PredictedClassLabel, i.Confidence,
+                i.TopPredictions
+            })
             .ToListAsync(cancellationToken);
 
         return rows.GroupBy(r => r.DiagnosisCaseId).ToDictionary(
@@ -34,7 +82,9 @@ public sealed class DiagnosisResultBuilder(IAgriSageDbContext context, AdvisoryE
             {
                 var latest = g.OrderByDescending(r => r.InferredAt).ThenByDescending(r => r.Id).First();
 
-                return new LatestInference(latest.PredictedDiseaseId, latest.PassedPolicy);
+                return new LatestInference(
+                    latest.PredictedDiseaseId, latest.PassedPolicy, latest.PredictedClassLabel, latest.Confidence,
+                    ParseScores(latest.TopPredictions));
             });
     }
 
@@ -54,6 +104,8 @@ public sealed class DiagnosisResultBuilder(IAgriSageDbContext context, AdvisoryE
             return null;
         }
 
+        var wording = WordingOf(certainty, latest);
+
         var disease = await context.Diseases.AsNoTracking().FirstOrDefaultAsync(d => d.Id == diseaseId, cancellationToken);
         if (disease is null)
         {
@@ -69,7 +121,8 @@ public sealed class DiagnosisResultBuilder(IAgriSageDbContext context, AdvisoryE
                     Ingredient = t.ActiveIngredient != null ? t.ActiveIngredient.Name : null
                 })
                 .ToListAsync(cancellationToken))
-            .Where(t => DiagnosisResultPolicy.ShowsTreatment(certainty, t.TreatmentType))
+            // A guess the AI did not recognise gets no guidance at all: it would be about a disease no one named.
+            .Where(t => wording.Recognized && DiagnosisResultPolicy.ShowsTreatment(certainty, t.TreatmentType))
             .Select((t, index) => new TreatmentResponse(
                 t.Id, EnumText.Format(t.TreatmentType), t.Title, t.Instructions, t.Precautions, index + 1, null, t.Ingredient))
             .ToList();
@@ -78,9 +131,15 @@ public sealed class DiagnosisResultBuilder(IAgriSageDbContext context, AdvisoryE
             ? await SuggestAsync(disease, farmerProfileId, cancellationToken)
             : [];
 
+        var alternative = wording.AlternativeLabel is { } label
+            ? await context.Diseases.AsNoTracking()
+                .Where(d => d.Code == label)
+                .Select(d => new DiseaseNameResponse(d.Code, d.Name))
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
+
         return new DiagnosisResultResponse(
-            Summary(disease), null, treatments, products, EnumText.Format(certainty),
-            certainty == DiagnosisCertainty.Uncertain ? UncertainHint : null);
+            Summary(disease), null, treatments, products, EnumText.Format(certainty), wording.Hint, alternative);
     }
 
     // The approved crop-protection links of the disease, limited to what the Farmer can buy now (sellable, priced for the
@@ -150,7 +209,7 @@ public sealed class DiagnosisResultBuilder(IAgriSageDbContext context, AdvisoryE
             .ToList();
 
         return new DiagnosisResultResponse(
-            Summary(disease), review.Comment, treatments, products, EnumText.Format(DiagnosisCertainty.Verified), null);
+            Summary(disease), review.Comment, treatments, products, EnumText.Format(DiagnosisCertainty.Verified), null, null);
     }
 
     public static DiseaseSummary Summary(Disease disease) =>
