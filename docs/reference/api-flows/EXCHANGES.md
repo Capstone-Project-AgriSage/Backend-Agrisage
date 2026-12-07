@@ -224,3 +224,98 @@ pending with the right `remainingToPay`, a (simulated) payOS payment then confir
 < 0 cash creates a PENDING refund, an attempt without signature is refused, with it the refund and the return complete;
 < 0 transfer needs screenshot and reference and completes at once; replacement order cancel refused; repeated
 completion returns the completed result; `IN_STORE` and old clients unchanged.
+
+## Proposed change: settle by the original order's payment, exchange at home in one trip (2026-12-07)
+
+Status: **proposed** — decided by the user on 2026-12-07, waiting for team review. Contracts, schema and code follow in
+later PRs after this section is approved. Where this section conflicts with the sections above, this section wins once
+approved.
+
+### Why
+
+Today the money of an exchange depends only on the method: `IN_STORE` is always cash at the counter, `AT_HOME` is
+payOS / bank transfer / cash via the driver, and the replacement order is always `FULL_PAYMENT`. A Farmer who bought on
+credit therefore has to pay cash for a more expensive replacement, and an exchange at home needs two trips plus a wait
+for payment after the old goods are already at the store.
+
+### Terms
+
+- **Return value** = value of the old goods accepted for the exchange (snapshot prices, as today).
+- **Difference** = replacement value − return value. `> 0` the Farmer owes; `= 0` equal exchange; `< 0` the store owes.
+- **Original settlement** = how the original order was settled: `CREDIT`, `FULL_PAYMENT` paid by payOS (online), or
+  `FULL_PAYMENT` paid in cash at the counter (walk-in included).
+
+### Money rules (both methods)
+
+| Original settlement | Difference > 0 | Difference < 0 |
+|---|---|---|
+| `CREDIT`, debt outstanding | Added to the Farmer's debt | Reduces the debt; any part above the outstanding debt is refunded by bank transfer (screenshot + reference) |
+| `CREDIT`, debt fully paid | Added as new debt | Refunded by bank transfer (screenshot + reference) |
+| payOS (online) | Paid by payOS **before** the goods go out | Store transfers the money itself and records the screenshot + reference |
+| Cash at the counter | At home: payOS before the goods go out. At the counter: cash | At home: cash through the driver (recipient signs) or bank transfer, Farmer's choice. At the counter: cash |
+
+Difference = 0: the replacement is paid by exchange credit, for every settlement.
+
+For `CREDIT`, the replacement order is a `CREDIT` order: the return value is posted to the original debt first (existing
+rule), the leftover exchange credit pays the replacement (`EXCHANGE_CREDIT`), and the unpaid rest becomes debt on
+successful fulfillment (existing debt rule). Examples, return value 300k:
+
+| Debt before | Replacement | Result |
+|---|---|---|
+| 500k | 350k | debt 550k |
+| 500k | 200k | debt 400k |
+| 50k | 200k | debt 0, store transfers 50k |
+
+**Credit limit.** If the Farmer's credit exposure after the exchange (outstanding debt + active credit reservations −
+return value + replacement value) would exceed the credit limit, the exchange is **refused** (422). Checked at approval
+and again when the exchange completes.
+
+### Exchange at home in one trip (Farmer app)
+
+The Farmer app offers only exchange at home. The driver brings the new goods and takes the old ones in the same visit.
+
+1. **Request** (Farmer app): old lines, replacement lines, delivery address, and — only if the store may owe cash on a
+   cash-at-counter original — the refund choice (cash via driver or bank transfer + bank details).
+2. **Approve** (owner/admin): stock check and credit-limit check. The replacement DELIVERY order is created.
+3. **Pay first** if difference > 0 and the original is not `CREDIT`: the Farmer pays the difference by payOS from the
+   order. The order is confirmed (FEFO reservation) only once paid (rule D3). Unpaid after **3 days** → the exchange and
+   the replacement order are cancelled automatically; nothing has moved, so there is no refund.
+   `CREDIT` originals and difference ≤ 0 are confirmed at approval.
+4. **Delivery note** and assignment as for any delivery (FLOW_2 F2.5).
+5. **At the door** — the check happens **outside the system**: the driver video-calls a store staff member, who looks at
+   the old goods and decides on the spot. The driver then records one of:
+   - **Exchange done**: hands over the new goods, takes the old ones, proof photo; for a cash refund also the cash
+     handover + recipient's signature. In one transaction: SALE for the replacement, the exchange's return becomes
+     RECEIVED with every line accepted at the snapshot value, debt/payment/refund posted per the money rules, exchange
+     COMPLETED.
+   - **Not exchanged** (option A — all or nothing): any old item fails → no exchange this trip. Reason + photo required.
+     The driver brings the new goods back; the replacement order and the exchange are cancelled, the reservation is
+     released, and a payOS payment already made is refunded by bank transfer (screenshot + reference).
+6. **Back at the store**: staff receive the old goods into stock (RESTOCK as RESELLABLE). Goods accepted at the door are
+   accepted: the value is not changed afterwards. A defect found later is the store's loss and is handled as a stock
+   write-off, not by reopening the exchange.
+
+### At the counter (staff)
+
+The Farmer comes to the store without an app request: staff create the exchange on the management web and approve,
+inspect and complete it in one sitting (as `IN_STORE` today). Money per the table above; a refund is cash at the counter.
+Farmer-Web keeps its current `IN_STORE` / `AT_HOME` choice for now (focus on the mobile app).
+
+### What changes
+
+- Backend: settlement chosen from the original order; `CREDIT` replacement orders; credit-limit check; one-trip
+  `AT_HOME` (approve creates the replacement order, payOS before dispatch, "exchange done" / "not exchanged" on the
+  delivery attempt, auto-cancel of unpaid requests); payOS refund recorded on "not exchanged".
+- Schema (DATABASE_DESIGN, Exchange extension; one reviewed migration): door result, failure reason and photo, the staff
+  member who decided on the call, payment deadline. Exact columns in the schema PR.
+- Farmer app: remove the "bring to store" choice; show "pay the difference" before delivery and the door result.
+- Delivery app: on an exchange delivery, "Exchange done" / "Not exchanged" with reason and photo, cash handover +
+  signature when a cash refund is due.
+- Management web: counter exchange in one sitting; credit-limit message; exchange deliveries and their door results.
+- Two-trip `AT_HOME` exchanges already in progress finish on the old flow.
+
+### Decided details (user, 2026-12-07)
+
+1. The Farmer has **3 days** to pay the difference (N = 3), with a reminder after 1 day; then auto-cancel.
+2. The decision on the video call is made by the **store owner or a sales staff member**.
+3. The driver records who decided by picking that staff member from a list; this is the record of the decision.
