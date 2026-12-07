@@ -21,11 +21,13 @@ public sealed class OrderCanceller(
     IOrderPaymentCancellation paymentCancellation)
 {
     public async Task<IReadOnlyList<CancellationRefundInfo>> CancelAsync(
-        Order order, Guid actorId, DateTimeOffset at, string reason, CancellationToken cancellationToken)
+        Order order, Guid actorId, DateTimeOffset at, string reason, CancellationToken cancellationToken,
+        bool exchangeVoid = false)
     {
         // The replacement of an exchange holds exchange credit: it is never cancelled (EXCHANGES.md, exchange at home).
-        // A failed delivery is attempted again instead.
-        if (await context.SalesExchanges.AsNoTracking().AnyAsync(e => e.ReplacementOrderId == order.Id, cancellationToken))
+        // A failed delivery is attempted again instead. Only the exchange workflow voids it (`exchangeVoid`), when a one-trip
+        // exchange is cancelled, refused at the door or not paid in time: the exchange credit is given back as a noncash refund.
+        if (!exchangeVoid && await context.SalesExchanges.AsNoTracking().AnyAsync(e => e.ReplacementOrderId == order.Id, cancellationToken))
         {
             throw new AgriSage.Application.Common.Exceptions.BusinessRuleException(
                 "Đơn thay thế của đổi hàng không thể hủy; nếu giao không thành công, hãy giao lại.");

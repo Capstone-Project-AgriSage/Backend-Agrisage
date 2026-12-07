@@ -123,7 +123,17 @@ public sealed record DeliveryResponse(
     string? CancelReason,
     IReadOnlyList<DeliveryItemResponse> Items,
     IReadOnlyList<DeliveryAttemptResponse> Attempts,
-    DeliveryCashRefundResponse? CashRefund = null);
+    DeliveryCashRefundResponse? CashRefund = null,
+    DeliveryExchangeResponse? Exchange = null);
+
+// A one-trip exchange at home (EXCHANGES.md, 2026-12-07): the old goods the driver takes back, the cash to hand over (0 when
+// none), and who may decide on the video call (store owners and sales staff). Complete the attempt with every item
+// delivered + exchangeDecidedBy, or with nothing delivered, failureReasonCode EXCHANGE_REFUSED, a note, a photo and
+// exchangeDecidedBy.
+public sealed record DeliveryExchangeResponse(Guid ExchangeId, string ReturnNumber,
+    IReadOnlyList<DeliveryExchangeItemResponse> OldItems, decimal CashAtDoor, IReadOnlyList<DeliveryExchangeDeciderResponse> Deciders);
+public sealed record DeliveryExchangeItemResponse(string ProductName, string PackagingName, long Quantity);
+public sealed record DeliveryExchangeDeciderResponse(Guid UserId, string FullName, string Role);
 
 // The cash the driver hands over with the replacement of an AT_HOME exchange (EXCHANGES.md, exchange at home).
 public sealed record DeliveryCashRefundResponse(Guid RefundId, string RefundNumber, decimal Amount, string Status);
@@ -144,7 +154,9 @@ public sealed record CompleteAttemptRequest(
     string? Note = null,
     // Only for a delivery carrying a PENDING cash refund (DeliveryResponse.cashRefund): confirmed handover + signature.
     bool? CashHandedOver = null,
-    string? SignatureImageUrl = null);
+    string? SignatureImageUrl = null,
+    // One-trip exchange: the store owner or sales staff member who checked the old goods on the video call.
+    Guid? ExchangeDecidedBy = null);
 
 public sealed record CancelAttemptRequest(string Reason);
 

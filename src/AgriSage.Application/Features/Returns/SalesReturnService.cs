@@ -223,7 +223,10 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
     public Task<SalesReturnResponse> CompleteInspectionAsync(Guid id, CancellationToken token) =>
         MutateAsync(id, null, true, (r, order, actor) => CompleteInspectionCoreAsync(r, order, actor, token), token);
 
-    internal async Task CompleteInspectionCoreAsync(SalesReturn r, Order order, Guid actor, CancellationToken token)
+    // `debtCap`: an exchange posts to the original debt only the value its replacement does not use (EXCHANGES.md,
+    // 2026-12-07); a plain return posts its whole value (null).
+    internal async Task CompleteInspectionCoreAsync(SalesReturn r, Order order, Guid actor, CancellationToken token,
+        decimal? debtCap = null)
     {
         if (r.Status != SalesReturnStatus.Received)
             throw new BusinessRuleException("Only a RECEIVED return can complete inspection.");
@@ -264,7 +267,8 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         var sourceIds = items.Select(item => originalSources.SingleOrDefault(s => Matches(s, item.OrderItemId,
             item.DeliveryItemLotAllocationId, item.OriginalStockMovementItemId))?.MovementId).Distinct().ToList();
         var before = context.DebtTransactions.Local.Select(t => t.Id).ToHashSet();
-        var debt = await debtPosting.ApplyReturnAsync(r.OrderId, r.Id, r.TotalReturnAmount, actor,
+        var debt = await debtPosting.ApplyReturnAsync(r.OrderId, r.Id,
+            debtCap is { } cap ? Math.Min(Math.Max(0m, cap), r.TotalReturnAmount) : r.TotalReturnAmount, actor,
             sourceIds.Count == 1 ? sourceIds[0] : null, token);
         if (debt < 0 || debt > r.TotalReturnAmount) throw new BusinessRuleException("The debt posting returned an invalid adjustment amount.");
         var added = context.DebtTransactions.Local.FirstOrDefault(t => !before.Contains(t.Id) && t.SalesReturnId == r.Id);
