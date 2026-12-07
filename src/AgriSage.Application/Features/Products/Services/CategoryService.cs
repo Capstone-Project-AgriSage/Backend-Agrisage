@@ -14,11 +14,18 @@ public sealed class CategoryService(IAgriSageDbContext context, IDatabaseErrorCl
 {
     public async Task<CategoryResponse> CreateAsync(CreateCategoryRequest request, CancellationToken cancellationToken)
     {
-        var code = request.Code.Trim();
-        var lower = code.ToLower();
-        if (await context.Categories.AnyAsync(c => c.Code.ToLower() == lower, cancellationToken))
+        var code = Texts.Clean(request.Code);
+        if (code is null)
         {
-            throw new ConflictException($"A category with code '{code}' already exists.");
+            code = await NewCodeAsync(request.Name.Trim(), cancellationToken);
+        }
+        else
+        {
+            var lower = code.ToLower();
+            if (await context.Categories.AnyAsync(c => c.Code.ToLower() == lower, cancellationToken))
+            {
+                throw new ConflictException($"A category with code '{code}' already exists.");
+            }
         }
 
         await EnsureParentExistsAsync(request.ParentId, cancellationToken);
@@ -172,6 +179,16 @@ public sealed class CategoryService(IAgriSageDbContext context, IDatabaseErrorCl
         }
 
         return await query.OrderBy(c => c.DisplayOrder).ThenBy(c => c.Name).ThenBy(c => c.Id).ToListAsync(cancellationToken);
+    }
+
+    private async Task<string> NewCodeAsync(string name, CancellationToken cancellationToken)
+    {
+        var basis = CatalogCodes.Base(name, "DM", 50);
+        var lower = basis.ToLower();
+        var taken = await context.Categories.AsNoTracking()
+            .Where(c => c.Code.ToLower().StartsWith(lower)).Select(c => c.Code).ToListAsync(cancellationToken);
+
+        return CatalogCodes.FirstFree(basis, taken);
     }
 
     private static int ClampPosition(int? requested, int count) => Math.Clamp(requested ?? count, 0, count);

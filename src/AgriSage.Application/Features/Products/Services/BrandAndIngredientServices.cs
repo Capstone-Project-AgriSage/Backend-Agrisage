@@ -16,7 +16,8 @@ public sealed class BrandService(IAgriSageDbContext context, IDatabaseErrorClass
     {
         await EnsureNameIsFreeAsync(request.Name.Trim(), null, cancellationToken);
 
-        var brand = new Brand(request.Name.Trim(), Texts.Clean(request.Code), Texts.Clean(request.Description), Texts.Clean(request.LogoUrl));
+        var code = Texts.Clean(request.Code) ?? await NewCodeAsync(request.Name.Trim(), cancellationToken);
+        var brand = new Brand(request.Name.Trim(), code, Texts.Clean(request.Description), Texts.Clean(request.LogoUrl));
         context.Brands.Add(brand);
         await SaveAsync(cancellationToken);
 
@@ -28,7 +29,9 @@ public sealed class BrandService(IAgriSageDbContext context, IDatabaseErrorClass
         var brand = await FindAsync(id, cancellationToken);
         await EnsureNameIsFreeAsync(request.Name.Trim(), id, cancellationToken);
 
-        brand.Update(request.Name.Trim(), Texts.Clean(request.Code), Texts.Clean(request.Description), Texts.Clean(request.LogoUrl));
+        // A blank code keeps the current one; a brand that never had a code gets one made from its name.
+        var code = Texts.Clean(request.Code) ?? brand.Code ?? await NewCodeAsync(request.Name.Trim(), cancellationToken);
+        brand.Update(request.Name.Trim(), code, Texts.Clean(request.Description), Texts.Clean(request.LogoUrl));
         await SaveAsync(cancellationToken);
 
         return ToResponse(brand);
@@ -103,6 +106,16 @@ public sealed class BrandService(IAgriSageDbContext context, IDatabaseErrorClass
         {
             throw new ConflictException($"A brand named '{name}' already exists.");
         }
+    }
+
+    private async Task<string> NewCodeAsync(string name, CancellationToken cancellationToken)
+    {
+        var basis = CatalogCodes.Base(name, "TH", 50);
+        var lower = basis.ToLower();
+        var taken = await context.Brands.AsNoTracking()
+            .Where(b => b.Code != null && b.Code.ToLower().StartsWith(lower)).Select(b => b.Code!).ToListAsync(cancellationToken);
+
+        return CatalogCodes.FirstFree(basis, taken);
     }
 
     private async Task SaveAsync(CancellationToken cancellationToken)
@@ -221,8 +234,37 @@ public sealed class ActiveIngredientService(IAgriSageDbContext context, ICatalog
     private static ActiveIngredientResponse ToResponse(ActiveIngredient i) => new(i.Id, i.Code, i.Name, i.Description, i.IsActive);
 }
 
-public sealed class UnitService(IAgriSageDbContext context, ICatalogReadCache? cache = null) : IUnitService
+public sealed class UnitService(IAgriSageDbContext context, IDatabaseErrorClassifier databaseErrors, ICatalogReadCache? cache = null) : IUnitService
 {
+    // The first nine units are seeded; the store adds the others it sells in (the code is made from the name).
+    public async Task<UnitResponse> CreateAsync(CreateUnitRequest request, CancellationToken cancellationToken)
+    {
+        var name = request.Name.Trim();
+        var lower = name.ToLower();
+        if (await context.Units.AnyAsync(u => u.Name.ToLower() == lower, cancellationToken))
+        {
+            throw new ConflictException($"A unit named '{name}' already exists.");
+        }
+
+        // The unique index on the code counts soft-deleted rows too.
+        var basis = CatalogCodes.Base(name, "DV", 30);
+        var basisLower = basis.ToLower();
+        var taken = await context.Units.IgnoreQueryFilters().AsNoTracking()
+            .Where(u => u.Code.ToLower().StartsWith(basisLower)).Select(u => u.Code).ToListAsync(cancellationToken);
+        var unit = new Unit(CatalogCodes.FirstFree(basis, taken), name, Texts.Clean(request.Symbol));
+        context.Units.Add(unit);
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (databaseErrors.IsUniqueViolation(exception))
+        {
+            throw new ConflictException("A unit with the same code already exists; try again.");
+        }
+
+        return new UnitResponse(unit.Id, unit.Code, unit.Name, unit.Symbol, unit.IsActive);
+    }
+
     public Task<PagedResult<UnitResponse>> ListAsync(UnitListRequest request, CancellationToken cancellationToken) =>
         CatalogCache.ReadAsync(cache, "units", request, () => LoadListAsync(request, cancellationToken), cancellationToken);
 
