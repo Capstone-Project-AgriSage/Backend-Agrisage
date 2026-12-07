@@ -99,7 +99,7 @@ public sealed class GoodsReceiptConfirmer(
 
             var key = ReceiptImportChecks.DuplicateKey(new GoodsReceiptItemRequest(
                 item.StoreProductId, item.ProductPackagingId, item.ReceivedQuantity, item.PurchaseUnitCost,
-                item.SupplierLotNumber, item.ManufacturingDate, item.ExpiryDate));
+                item.SupplierLotNumber, item.ManufacturingDate, item.ExpiryDate, RejectedQuantity: item.RejectedQuantity));
             if (!importLines.Add(key))
                 throw new BusinessRuleException($"Line {index + 1}: Duplicate receipt line.");
         }
@@ -108,7 +108,7 @@ public sealed class GoodsReceiptConfirmer(
             .ToDictionary(group => group.Key, group => group.Sum(item => (decimal)item.BaseQuantity));
         if (quantities.Values.Any(quantity => quantity > long.MaxValue))
             throw new BusinessRuleException("The combined receipt quantity exceeds the supported limit.");
-        var amounts = quantities.ToDictionary(pair => pair.Key, pair => (long)pair.Value);
+        var amounts = quantities.Where(pair => pair.Value > 0).ToDictionary(pair => pair.Key, pair => (long)pair.Value);
         PurchasePlan? plan = receipt.PurchasePlanId is { } planId
             ? await PurchasePlanService.ForReceivingAsync(context, storeId, receipt.SupplierId, planId,
                 cancellationToken, existingReceipt: true)
@@ -133,7 +133,7 @@ public sealed class GoodsReceiptConfirmer(
             }
         }
 
-        if (plan is not null)
+        if (plan is not null && amounts.Count > 0)
         {
             plan.Receive(amounts, now);
             audit?.Record("PURCHASE_PLAN_RECEIVED", "PURCHASE_PLAN", plan.Id, storeId,
@@ -144,7 +144,8 @@ public sealed class GoodsReceiptConfirmer(
         var existingLotIds = await context.InventoryLots.AsNoTracking()
             .Where(l => productIds.Contains(l.StoreProductId)).Select(l => l.Id).ToListAsync(cancellationToken);
         await locks.LockLotBalancesAsync(existingLotIds, cancellationToken);
-        var lots = await ResolveLotsAsync(items, cancellationToken);
+        var acceptedItems = items.Where(item => item.AcceptedQuantity > 0).ToList();
+        var lots = await ResolveLotsAsync(acceptedItems, cancellationToken);
         var packagingModes = await LotPackagingPolicy.LoadAsync(context, productIds, cancellationToken);
 
         var movement = new StockMovement(
@@ -156,7 +157,7 @@ public sealed class GoodsReceiptConfirmer(
             goodsReceiptId: receipt.Id);
 
         var lotIdsByItem = new Dictionary<Guid, Guid>();
-        foreach (var item in items)
+        foreach (var item in acceptedItems)
         {
             var lot = lots[KeyOf(item)];
             var wholeReceipt = packagingModes.TryGetValue(item.StoreProductId, out var mode)
@@ -170,14 +171,19 @@ public sealed class GoodsReceiptConfirmer(
         }
 
         receipt.Confirm(actorId, now, lotIdsByItem);
-        movement.Post(actorId, now);
-        context.StockMovements.Add(movement);
+        await GoodsReceiptReturns.AutoLinkAsync(context, storeId, receipt, audit, cancellationToken);
+        if (acceptedItems.Count > 0)
+        {
+            movement.Post(actorId, now);
+            context.StockMovements.Add(movement);
+        }
         audit?.Record("GOODS_RECEIPT_CONFIRMED", "GOODS_RECEIPT", receipt.Id, storeId,
             new { receipt.ReceiptNumber, status = previousStatus },
-            new { receipt.ReceiptNumber, status = "CONFIRMED", receipt.TotalAmount, movementId = movement.Id,
+            new { receipt.ReceiptNumber, status = "CONFIRMED", receipt.TotalAmount, movementId = acceptedItems.Count > 0 ? (Guid?)movement.Id : null,
                 items = items.Select(i => new { i.Id, i.StoreProductId, i.ProductPackagingId, i.ReceivedQuantity,
+                    i.RejectedQuantity, i.AcceptedQuantity, i.QualityNote,
                     i.ConversionToBaseSnapshot, i.BaseQuantity, i.BaseUnitCost,
-                    inventoryLotId = lotIdsByItem[i.Id] }).ToArray() }, receipt.Note);
+                    inventoryLotId = lotIdsByItem.GetValueOrDefault(i.Id) }).ToArray() }, receipt.Note);
 
         try
         {

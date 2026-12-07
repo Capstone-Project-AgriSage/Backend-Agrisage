@@ -28,6 +28,65 @@ public class GoodsReceiptTests
         receipt.Items.Where(i => !i.IsDeleted).ToDictionary(i => i.Id, _ => Guid.NewGuid());
 
     [Fact]
+    public void Two_lots_record_100_received_95_accepted_and_5_rejected_but_value_only_accepted_goods()
+    {
+        var receipt = CreateReceipt();
+        var first = receipt.AddItem(_storeProduct, _bottle, 60, 100m, "A", rejectedQuantity: 2, qualityNote: "Rách bao");
+        var second = receipt.AddItem(_storeProduct, _bottle, 40, 100m, "B", rejectedQuantity: 3, qualityNote: "Ẩm mốc");
+        Assert.Equal(100, receipt.Items.Sum(item => item.ReceivedQuantity));
+        Assert.Equal(95, receipt.Items.Sum(item => item.AcceptedQuantity));
+        Assert.Equal(5, receipt.Items.Sum(item => item.RejectedQuantity));
+        Assert.Equal(58 * _bottle.ConversionToBase, first.BaseQuantity);
+        Assert.Equal(37 * _bottle.ConversionToBase, second.BaseQuantity);
+        Assert.Equal(9500m, receipt.TotalAmount);
+        receipt.SubmitForApproval();
+        receipt.Confirm(StaffId, Now, LotsFor(receipt));
+        Assert.Throws<DomainException>(() => receipt.UpdateItem(first.Id, 60, 100, "A", null, null, null, 1));
+    }
+
+    [Fact]
+    public void Handling_rejected_goods_never_changes_accepted_stock_or_value_and_cannot_repeat()
+    {
+        var receipt = CreateReceipt();
+        var item = receipt.AddItem(_storeProduct, _bottle, 60, 100, rejectedQuantity: 2);
+        Assert.Throws<DomainException>(() => receipt.ReturnRejected(item.Id, 1, false));
+        receipt.SubmitForApproval(); receipt.Confirm(StaffId, Now, LotsFor(receipt));
+        Assert.Throws<DomainException>(() => receipt.ReturnRejected(item.Id, 3, false));
+        Assert.Throws<DomainException>(() => receipt.ReturnRejected(item.Id, 0, false));
+        receipt.ReturnRejected(item.Id, 1, false);
+        Assert.Equal(1, item.PendingRejectedQuantity);
+        Assert.Equal(0, item.ReplacementRequestedQuantity);
+        receipt.ReturnRejected(item.Id, 1, true);
+        Assert.Equal(0, item.PendingRejectedQuantity);
+        Assert.Equal(2, item.ReturnedRejectedQuantity);
+        Assert.Equal(1, item.ReplacementRequestedQuantity);
+        Assert.Equal(58, item.AcceptedQuantity);
+        Assert.Equal(58 * _bottle.ConversionToBase, item.BaseQuantity);
+        Assert.Equal(5800m, receipt.TotalAmount);
+        Assert.Throws<DomainException>(() => receipt.ReturnRejected(item.Id, 1, true));
+    }
+
+    [Fact]
+    public void All_rejected_items_have_no_inventory_value_and_need_no_inventory_lot()
+    {
+        var receipt = CreateReceipt();
+        var line = receipt.AddItem(_storeProduct, _bottle, 5, 100m, rejectedQuantity: 5);
+        Assert.Equal(0, line.BaseQuantity);
+        Assert.Equal(0, receipt.TotalAmount);
+        receipt.SubmitForApproval();
+        receipt.Confirm(StaffId, Now, new Dictionary<Guid, Guid>());
+        Assert.Null(line.InventoryLotId);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(61)]
+    public void Rejected_quantity_cannot_be_negative_or_exceed_delivery(long rejected)
+    {
+        Assert.Throws<DomainException>(() => CreateReceipt().AddItem(_storeProduct, _bottle, 60, 100m, rejectedQuantity: rejected));
+    }
+
+    [Fact]
     public void Vietnam_received_time_keeps_its_instant_and_is_stored_as_utc_on_create_and_edit()
     {
         var local = new DateTimeOffset(2026, 12, 6, 9, 0, 0, TimeSpan.FromHours(7));

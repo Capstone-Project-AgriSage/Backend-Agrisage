@@ -12,6 +12,25 @@ public class ClosedXmlReceiptSpreadsheetTests
     private readonly ClosedXmlReceiptSpreadsheet _spreadsheet = new();
 
     [Fact]
+    public void Quality_columns_round_trip_and_total_only_accepted_goods()
+    {
+        var bytes = _spreadsheet.CreateTemplate([], new("Supplier"));
+        using var book = new XLWorkbook(new MemoryStream(bytes));
+        var sheet = book.Worksheet("Nhập hàng");
+        sheet.Cell("A6").Value = "SKU"; sheet.Cell("C6").Value = "Bao 20 kg";
+        sheet.Cell("H6").Value = 60; sheet.Cell("I6").Value = 100;
+        sheet.Cell("N6").Value = 2; sheet.Cell("O6").Value = "Rách bao";
+        Assert.Equal(58, sheet.Cell("P6").GetValue<long>());
+        Assert.Equal(5800m, sheet.Cell("M6").GetValue<decimal>());
+        Assert.False(sheet.Cell("N6").Style.Protection.Locked);
+        Assert.True(sheet.Cell("P6").Style.Protection.Locked);
+        using var saved = new MemoryStream(); book.SaveAs(saved); saved.Position = 0;
+        var row = Assert.Single(_spreadsheet.Read(saved, 500));
+        Assert.Equal("2", row.RejectedQuantity);
+        Assert.Equal("Rách bao", row.QualityNote);
+    }
+
+    [Fact]
     public void Receipt_header_round_trips_and_accepts_excel_dates_and_preserves_leading_zeroes()
     {
         var fields = new ReceiptTemplateFields(new DateTimeOffset(2026, 12, 6, 21, 28, 0, TimeSpan.FromHours(7)),

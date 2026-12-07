@@ -93,6 +93,8 @@ public static class DependencyInjection
         services.AddScoped<ISupplierService, SupplierService>();
         services.AddScoped<GoodsReceiptConfirmer>();
         services.AddScoped<GoodsReceiptCorrections>();
+        services.AddScoped<RejectedGoodsReturns>();
+        services.AddScoped<GoodsReceiptReturns>();
         services.AddScoped<GoodsReceiptService>();
         services.AddScoped<IGoodsReceiptService>(provider => provider.GetRequiredService<GoodsReceiptService>());
         services.AddScoped<IGoodsReceiptImportService, GoodsReceiptImportService>();

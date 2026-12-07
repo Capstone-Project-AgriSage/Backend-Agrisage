@@ -661,6 +661,388 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
     }
 
     [CreditDbFact]
+    public async Task Quality_excel_records_two_lots_posts_only_95_accepted_and_keeps_5_pending()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var fixture = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, fixture);
+        using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
+        var supplier = await Supplier(owner, token);
+        var today = DateOnly.FromDateTime(host.Clock.UtcNow.UtcDateTime.AddHours(7));
+        const string plans = "/api/inventory/purchase-plans";
+        const string receipts = "/api/goods-receipts";
+        var plan = await OkAsync(await owner.PostAsJsonAsync(plans,
+            new PurchasePlanInput(supplier, today, [new(fixture.StoreProductId, fixture.PackagingId, 100, 100)], Commit: true), token), token);
+        await OkAsync(await owner.PostAsJsonAsync(plans + "/" + Id(plan) + "/order", new PurchasePlanSchedule(today), token), token);
+        var bytes = await owner.GetByteArrayAsync(plans + "/" + Id(plan) + "/order-excel", token);
+        using var book = new ClosedXML.Excel.XLWorkbook(new MemoryStream(bytes));
+        var sheet = book.Worksheet("Nhập hàng");
+        for (var row = 6; row <= 7; row++)
+        {
+            sheet.Cell(row, 1).Value = "SKU"; sheet.Cell(row, 3).Value = "Bottle";
+            sheet.Cell(row, 8).Value = row == 6 ? 60 : 40;
+            sheet.Cell(row, 9).Value = 100; sheet.Cell(row, 10).Value = row == 6 ? "QUALITY-A" : "QUALITY-B";
+            sheet.Cell(row, 12).Value = today.AddYears(row == 6 ? 1 : 2).ToDateTime(TimeOnly.MinValue);
+            sheet.Cell(row, 14).Value = row == 6 ? 2 : 3;
+            sheet.Cell(row, 15).Value = "Damaged bags, pending handling";
+        }
+        var header = book.Worksheet("Thông tin đơn hàng");
+        header.Cell("B10").Value = today.ToString("yyyy-MM-dd"); header.Cell("B11").Value = "00:00";
+        header.Cell("B12").Value = "QUALITY-INVOICE"; header.Cell("B14").Value = "QUALITY-DELIVERY";
+        using var exportStream = new MemoryStream();
+        var preview = await OkAsync(await owner.PostAsync(receipts + "/import/preview", Form(), token), token);
+        Assert.Equal(9500m, preview.GetProperty("subtotalAmount").GetDecimal());
+        Assert.Equal(58, preview.GetProperty("rows")[0].GetProperty("acceptedQuantity").GetInt64());
+        Assert.Equal(3, preview.GetProperty("rows")[1].GetProperty("rejectedQuantity").GetInt64());
+        sheet.Cell("N6").Value = 61;
+        var invalid = await OkAsync(await owner.PostAsync(receipts + "/import/preview", Form(), token), token);
+        Assert.Equal(1, invalid.GetProperty("validRowCount").GetInt32());
+        using var blocked = await owner.PostAsync(receipts + "/import", Form(), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blocked.StatusCode);
+        sheet.Cell("N6").Value = 2;
+        var draft = await OkAsync(await owner.PostAsync(receipts + "/import", Form(), token), token);
+        var confirmed = await OkAsync(await owner.PostAsync(receipts + "/" + Id(draft) + "/submit", null, token), token);
+        Assert.Equal("CONFIRMED", confirmed.GetProperty("status").GetString());
+        Assert.Equal(9500m, confirmed.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(5, confirmed.GetProperty("items").EnumerateArray().Sum(item => item.GetProperty("rejectedQuantity").GetInt64()));
+        using var scope = fixture.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        Assert.Equal(1095, await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token));
+        var movementItems = await db.StockMovementItems.Where(item => item.GoodsReceiptItemId != null).ToListAsync(token);
+        Assert.Equal(95, movementItems.Sum(item => item.QuantityDeltaBase));
+        Assert.Equal(2, movementItems.Count);
+        var progress = await OkAsync(await owner.GetAsync(plans + "/" + Id(plan), token), token);
+        Assert.Equal("PARTIALLY_RECEIVED", progress.GetProperty("status").GetString());
+        Assert.Equal(5, progress.GetProperty("lines")[0].GetProperty("remainingBaseQuantity").GetInt64());
+
+        var rejectedItem = confirmed.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("supplierLotNumber").GetString() == "QUALITY-A");
+        var handlingPath = receipts + "/" + Id(draft) + "/rejected-returns";
+        var returnRequest = new RejectedGoodsReturnRequest("Return damaged bags", Guid.NewGuid(), "RETURN", [new(Id(rejectedItem), 1)]);
+        var handled = await OkAsync(await owner.PostAsJsonAsync(handlingPath, returnRequest, token), token);
+        var afterReturn = handled.GetProperty("items").EnumerateArray().Single(item => Id(item) == Id(rejectedItem));
+        Assert.Equal(1, afterReturn.GetProperty("pendingRejectedQuantity").GetInt64());
+        Assert.Equal(0, afterReturn.GetProperty("replacementRequestedQuantity").GetInt64());
+        var replayed = await OkAsync(await owner.PostAsJsonAsync(handlingPath, returnRequest, token), token);
+        Assert.Equal(1, replayed.GetProperty("items").EnumerateArray().Single(item => Id(item) == Id(rejectedItem)).GetProperty("returnedRejectedQuantity").GetInt64());
+        using var pastDate = await owner.PostAsJsonAsync(handlingPath,
+            returnRequest with { OperationKey = Guid.NewGuid(), Resolution = "REPLACEMENT", ExpectedOn = today.AddDays(-1) }, token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, pastDate.StatusCode);
+        using var dateWithoutReplacement = await owner.PostAsJsonAsync(handlingPath,
+            returnRequest with { OperationKey = Guid.NewGuid(), ExpectedOn = today.AddDays(2) }, token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, dateWithoutReplacement.StatusCode);
+        var replacement = returnRequest with { OperationKey = Guid.NewGuid(), Resolution = "REPLACEMENT", ExpectedOn = today.AddDays(2) };
+        var requested = await OkAsync(await owner.PostAsJsonAsync(handlingPath, replacement, token), token);
+        var resolvedItem = requested.GetProperty("items").EnumerateArray().Single(item => Id(item) == Id(rejectedItem));
+        Assert.Equal(0, resolvedItem.GetProperty("pendingRejectedQuantity").GetInt64());
+        Assert.Equal(1, resolvedItem.GetProperty("replacementRequestedQuantity").GetInt64());
+        var handlingAudit = await db.AuditLogs.Where(log => log.EntityId == Id(draft) && log.Action == "REJECTED_GOODS_RETURN")
+            .Select(log => log.NewValues).ToListAsync(token);
+        Assert.Contains(handlingAudit, payload =>
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(payload!);
+            return json.RootElement.TryGetProperty("expectedOn", out var date) && date.ValueKind == System.Text.Json.JsonValueKind.String &&
+                date.GetString() == today.AddDays(2).ToString("yyyy-MM-dd");
+        });
+        using var changedReplay = await owner.PostAsJsonAsync(handlingPath, replacement with { ExpectedOn = today.AddDays(3) }, token);
+        Assert.Equal(HttpStatusCode.Conflict, changedReplay.StatusCode);
+        using var overHandled = await owner.PostAsJsonAsync(handlingPath, replacement with { OperationKey = Guid.NewGuid() }, token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overHandled.StatusCode);
+        Assert.Equal(9500m, requested.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(1095, await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token));
+        Assert.Equal(1, await db.StockMovements.CountAsync(token));
+        progress = await OkAsync(await owner.GetAsync(plans + "/" + Id(plan), token), token);
+        Assert.Equal(5, progress.GetProperty("lines")[0].GetProperty("remainingBaseQuantity").GetInt64());
+        using var cannotReverse = await owner.PostAsJsonAsync(receipts + "/" + Id(draft) + "/reverse",
+            new GoodsReceiptCorrectionRequest("Reverse after handling", Guid.NewGuid()), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, cannotReverse.StatusCode);
+        var stockedItem = requested.GetProperty("items").EnumerateArray().Single(item => Id(item) == Id(rejectedItem));
+        var stockReturnPath = receipts + "/" + Id(draft) + "/supplier-returns";
+        var stockReturn = new GoodsReceiptCorrectionRequest("Return accepted stock", Guid.NewGuid(),
+            [new(Id(stockedItem), 1)], "REPLACEMENT", today.AddDays(2));
+        using var refundWithDate = await owner.PostAsJsonAsync(stockReturnPath,
+            stockReturn with { Resolution = "REFUND", OperationKey = Guid.NewGuid() }, token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, refundWithDate.StatusCode);
+        using var pastReplacementDate = await owner.PostAsJsonAsync(stockReturnPath,
+            stockReturn with { ExpectedOn = today.AddDays(-1), OperationKey = Guid.NewGuid() }, token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, pastReplacementDate.StatusCode);
+        await OkAsync(await owner.PostAsJsonAsync(stockReturnPath, stockReturn, token), token);
+        var stockReturnAudit = await db.AuditLogs.Where(log => log.EntityId == Id(draft) && log.Action == "SUPPLIER_RETURN")
+            .Select(log => log.NewValues).SingleAsync(token);
+        using var stockReturnJson = System.Text.Json.JsonDocument.Parse(stockReturnAudit!);
+        Assert.Equal(today.AddDays(2).ToString("yyyy-MM-dd"), stockReturnJson.RootElement.GetProperty("expectedOn").GetString());
+        Assert.Equal(1094, await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token));
+        Assert.Equal(2, await db.StockMovements.CountAsync(token));
+
+        var returnsPage = await OkAsync(await owner.GetAsync(receipts + "/returns", token), token);
+        progress = await OkAsync(await owner.GetAsync(plans + "/" + Id(plan), token), token);
+        Assert.Equal(6, progress.GetProperty("lines")[0].GetProperty("remainingBaseQuantity").GetInt64());
+        var rejectedReplacement = returnsPage.GetProperty("data").GetProperty("items").EnumerateArray()
+            .Single(row => row.GetProperty("source").GetString() == "REJECTED_GOODS" && row.GetProperty("resolution").GetString() == "REPLACEMENT");
+        var replacementDraft = await OkAsync(await owner.PostAsJsonAsync(receipts + "/returns/" + Id(rejectedReplacement) + "/receipts",
+            new CreateReplacementReceiptRequest(Guid.NewGuid()), token), token);
+        Assert.Equal(Id(plan), replacementDraft.GetProperty("purchasePlanId").GetGuid());
+        await OkAsync(await owner.PostAsJsonAsync(receipts + "/" + Id(replacementDraft) + "/items",
+            new GoodsReceiptItemRequest(fixture.StoreProductId, fixture.PackagingId, 1, 100, "QUALITY-REPLACEMENT", ExpiryDate: today.AddYears(1)), token), token);
+        var replacementSubmitted = await OkAsync(await owner.PostAsync(receipts + "/" + Id(replacementDraft) + "/submit", null, token), token);
+        if (replacementSubmitted.GetProperty("status").GetString() != "CONFIRMED")
+            await OkAsync(await owner.PostAsync(receipts + "/" + Id(replacementDraft) + "/confirm", null, token), token);
+        progress = await OkAsync(await owner.GetAsync(plans + "/" + Id(plan), token), token);
+        Assert.Equal(5, progress.GetProperty("lines")[0].GetProperty("remainingBaseQuantity").GetInt64());
+
+        MultipartFormDataContent Form()
+        {
+            book.SaveAs(exportStream);
+            var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(exportStream.ToArray()), "file", "Quality.xlsx");
+            return form;
+        }
+    }
+
+    [CreditDbFact]
+    public async Task Replacement_tracking_links_accepted_new_receipts_once_and_preserves_stock()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var fixture = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, fixture);
+        using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
+        var supplier = await Supplier(owner, token);
+        const string route = "/api/goods-receipts";
+        var today = DateOnly.FromDateTime(host.Clock.UtcNow.UtcDateTime.AddHours(7));
+        var original = await Receive(supplier, 12, 6, "ORIGINAL");
+        var originalItem = original.GetProperty("items")[0];
+        var handle = route + "/" + Id(original) + "/rejected-returns";
+        await OkAsync(await owner.PostAsJsonAsync(handle,
+            new RejectedGoodsReturnRequest("Damaged", Guid.NewGuid(), "REPLACEMENT", [new(Id(originalItem), 5)]), token), token);
+        await OkAsync(await owner.PostAsJsonAsync(handle,
+            new RejectedGoodsReturnRequest("Return only", Guid.NewGuid(), "RETURN", [new(Id(originalItem), 1)]), token), token);
+        await OkAsync(await owner.PostAsJsonAsync(route + "/" + Id(original) + "/supplier-returns",
+            new GoodsReceiptCorrectionRequest("Accepted goods return", Guid.NewGuid(), [new(Id(originalItem), 1)], "REPLACEMENT"), token), token);
+        var tracking = await OkAsync(await owner.GetAsync(route + "/returns", token), token);
+        Assert.Equal(3, tracking.GetProperty("data").GetProperty("totalCount").GetInt64());
+        Assert.Equal(2, tracking.GetProperty("summary").GetProperty("waiting").GetInt32());
+        var cases = tracking.GetProperty("data").GetProperty("items").EnumerateArray().ToArray();
+        var rejected = cases.Single(row => row.GetProperty("source").GetString() == "REJECTED_GOODS" && row.GetProperty("resolution").GetString() == "REPLACEMENT");
+        var stocked = cases.Single(row => row.GetProperty("source").GetString() == "STOCK");
+        Assert.Contains(cases, row => row.GetProperty("status").GetString() == "RETURNED");
+        var first = await Receive(supplier, 2, 0, "REPLACE-1");
+        var second = await Receive(supplier, 4, 1, "REPLACE-2");
+        var foreignSupplier = Id(await OkAsync(await owner.PostAsJsonAsync("/api/suppliers", new {name = "Other supplier", code = "OTHER-SUP"}, token), token));
+        var wrongSupplier = await Receive(foreignSupplier, 2, 0, "OTHER");
+        var linkPath = route + "/returns/" + Id(rejected) + "/link-receipt";
+        var request = new ReceiptReplacementRequest(Id(first), Guid.NewGuid(), [new(Id(originalItem), Id(first.GetProperty("items")[0]), 2)]);
+        using var wrong = await owner.PostAsJsonAsync(linkPath, new ReceiptReplacementRequest(Id(wrongSupplier), Guid.NewGuid(),
+            [new(Id(originalItem), Id(wrongSupplier.GetProperty("items")[0]), 1)]), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, wrong.StatusCode);
+        using var sameReceipt = await owner.PostAsJsonAsync(linkPath, request with {ReceiptId = Id(original), OperationKey = Guid.NewGuid()}, token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, sameReceipt.StatusCode);
+        using var scope = fixture.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        var stockBefore = await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token);
+        var movementsBefore = await db.StockMovements.CountAsync(token);
+        var partial = await OkAsync(await owner.PostAsJsonAsync(linkPath, request, token), token);
+        Assert.Equal("PARTIAL", partial.GetProperty("status").GetString());
+        Assert.Equal(2, partial.GetProperty("lines")[0].GetProperty("deliveredBaseQuantity").GetInt64());
+        Assert.Equal(3, partial.GetProperty("lines")[0].GetProperty("remainingBaseQuantity").GetInt64());
+        var replay = await OkAsync(await owner.PostAsJsonAsync(linkPath, request, token), token);
+        Assert.Equal(2, replay.GetProperty("lines")[0].GetProperty("deliveredBaseQuantity").GetInt64());
+        using var changed = await owner.PostAsJsonAsync(linkPath, request with {Lines = [new(Id(originalItem), Id(first.GetProperty("items")[0]), 1)]}, token);
+        Assert.Equal(HttpStatusCode.Conflict, changed.StatusCode);
+        using var doubleAllocation = await owner.PostAsJsonAsync(route + "/returns/" + Id(stocked) + "/link-receipt", request with {OperationKey = Guid.NewGuid()}, token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, doubleAllocation.StatusCode);
+        var secondItem = Id(second.GetProperty("items")[0]);
+        using var includesRejected = await owner.PostAsJsonAsync(linkPath, new ReceiptReplacementRequest(Id(second), Guid.NewGuid(), [new(Id(originalItem), secondItem, 4)]), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, includesRejected.StatusCode);
+        var completed = await OkAsync(await owner.PostAsJsonAsync(linkPath,
+            new ReceiptReplacementRequest(Id(second), Guid.NewGuid(), [new(Id(originalItem), secondItem, 3)]), token), token);
+        Assert.Equal("COMPLETED", completed.GetProperty("status").GetString());
+        Assert.Equal(5, completed.GetProperty("lines")[0].GetProperty("deliveredBaseQuantity").GetInt64());
+        Assert.Equal(2, completed.GetProperty("deliveries").GetArrayLength());
+        Assert.Equal(stockBefore, await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token));
+        Assert.Equal(movementsBefore, await db.StockMovements.CountAsync(token));
+        var firstRead = await OkAsync(await owner.GetAsync(route + "/" + Id(first), token), token);
+        Assert.Equal(2, firstRead.GetProperty("items")[0].GetProperty("replacementAllocatedBaseQuantity").GetInt64());
+        using var reversed = await owner.PostAsJsonAsync(route + "/" + Id(first) + "/reverse", new GoodsReceiptCorrectionRequest("Reverse linked", Guid.NewGuid()), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, reversed.StatusCode);
+        using var returnedAgain = await owner.PostAsJsonAsync(route + "/" + Id(first) + "/supplier-returns",
+            new GoodsReceiptCorrectionRequest("Return linked", Guid.NewGuid(), [new(Id(first.GetProperty("items")[0]), 1)], "REFUND"), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, returnedAgain.StatusCode);
+        var filtered = await OkAsync(await owner.GetAsync(route + "/returns?status=COMPLETED&pageSize=1", token), token);
+        Assert.Equal(1, filtered.GetProperty("data").GetProperty("totalCount").GetInt64());
+        Assert.Equal(1, filtered.GetProperty("summary").GetProperty("waiting").GetInt32());
+        Assert.Equal(1, filtered.GetProperty("summary").GetProperty("completed").GetInt32());
+        var list = await OkAsync(await owner.GetAsync(route + "?search=" + original.GetProperty("receiptNumber").GetString(), token), token);
+        var listed = Assert.Single(list.GetProperty("items").EnumerateArray());
+        Assert.Equal("CONFIRMED", listed.GetProperty("status").GetString());
+        Assert.Equal("PARTIAL", listed.GetProperty("replacementStatus").GetString());
+        Assert.Empty(listed.GetProperty("pendingRejected").EnumerateArray());
+
+        async Task<System.Text.Json.JsonElement> Receive(Guid supplierId, long received, long rejected, string lot)
+        {
+            var draft = await OkAsync(await owner.PostAsJsonAsync(route, new CreateGoodsReceiptRequest(supplierId,
+                Items: [new(fixture.StoreProductId, fixture.PackagingId, received, 100, lot,
+                    ExpiryDate: today.AddYears(1), RejectedQuantity: rejected, QualityNote: rejected > 0 ? "Damaged" : null)]), token), token);
+            var path = route + "/" + Id(draft);
+            var submitted = await OkAsync(await owner.PostAsync(path + "/submit", null, token), token);
+            return submitted.GetProperty("status").GetString() == "CONFIRMED" ? submitted :
+                await OkAsync(await owner.PostAsync(path + "/confirm", null, token), token);
+        }
+    }
+
+    [CreditDbFact]
+    public async Task Replacement_receipts_are_created_from_request_and_automatically_link_only_accepted_stock()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var fixture = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, fixture);
+        using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
+        var supplier = await Supplier(owner, token);
+        const string route = "/api/goods-receipts";
+        var today = DateOnly.FromDateTime(host.Clock.UtcNow.UtcDateTime.AddHours(7));
+        var original = await OkAsync(await owner.PostAsJsonAsync(route, new CreateGoodsReceiptRequest(supplier, Items:
+            [new(fixture.StoreProductId, fixture.PackagingId, 6, 100, "AUTO-A", ExpiryDate: today.AddYears(1), RejectedQuantity: 2),
+             new(fixture.StoreProductId, fixture.PackagingId, 6, 100, "AUTO-B", ExpiryDate: today.AddYears(1), RejectedQuantity: 3)]), token), token);
+        original = await Confirm(Id(original));
+        await OkAsync(await owner.PostAsJsonAsync(route + "/" + Id(original) + "/rejected-returns",
+            new RejectedGoodsReturnRequest("Replace defects", Guid.NewGuid(), "REPLACEMENT", original.GetProperty("items").EnumerateArray()
+                .Select(item => new RejectedGoodsReturnLine(Id(item), item.GetProperty("rejectedQuantity").GetInt64())).ToArray()), token), token);
+        var tracking = await OkAsync(await owner.GetAsync(route + "/returns", token), token);
+        var requestId = Id(Assert.Single(tracking.GetProperty("data").GetProperty("items").EnumerateArray()));
+        var createPath = route + "/returns/" + requestId + "/receipts";
+        var key = new CreateReplacementReceiptRequest(Guid.NewGuid());
+        var first = await OkAsync(await owner.PostAsJsonAsync(createPath, key, token), token);
+        Assert.Equal("DRAFT", first.GetProperty("status").GetString());
+        Assert.Empty(first.GetProperty("items").EnumerateArray());
+        Assert.Equal(Id(original), first.GetProperty("originalReceiptId").GetGuid());
+        Assert.Equal(requestId, first.GetProperty("replacementReturnId").GetGuid());
+        Assert.Equal(5, Assert.Single(first.GetProperty("plannedItems").EnumerateArray()).GetProperty("suggestedPurchaseQuantity").GetInt64());
+        Assert.Equal(Id(first), Id(await OkAsync(await owner.PostAsJsonAsync(createPath, key, token), token)));
+        Assert.Equal(Id(first), Id(await OkAsync(await owner.PostAsJsonAsync(createPath, new CreateReplacementReceiptRequest(Guid.NewGuid()), token), token)));
+        using var scope = fixture.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        var stockBefore = await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token);
+        var movementCount = await db.StockMovements.CountAsync(token);
+        await Add(Id(first), 3, 1, "NEW-A");
+        await Confirm(Id(first));
+        var partial = await Case();
+        Assert.Equal("PARTIAL", partial.GetProperty("status").GetString());
+        Assert.Equal(2, partial.GetProperty("lines").EnumerateArray().Sum(line => line.GetProperty("deliveredBaseQuantity").GetInt64()));
+        Assert.Equal(stockBefore + 2, await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token));
+        var second = await OkAsync(await owner.PostAsJsonAsync(createPath, new CreateReplacementReceiptRequest(Guid.NewGuid()), token), token);
+        Assert.NotEqual(Id(first), Id(second));
+        await Add(Id(second), 3, 0, "NEW-B");
+        await Confirm(Id(second));
+        Assert.Equal("COMPLETED", (await Case()).GetProperty("status").GetString());
+        Assert.Equal(stockBefore + 5, await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token));
+        Assert.Equal(movementCount + 2, await db.StockMovements.CountAsync(token));
+        await OkAsync(await owner.PostAsync(route + "/" + Id(second) + "/confirm", null, token), token);
+        Assert.Equal(stockBefore + 5, await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token));
+        using var completed = await owner.PostAsJsonAsync(createPath, new CreateReplacementReceiptRequest(Guid.NewGuid()), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, completed.StatusCode);
+
+        async Task Add(Guid id, long received, long rejected, string lot) =>
+            await OkAsync(await owner.PostAsJsonAsync(route + "/" + id + "/items", new GoodsReceiptItemRequest(fixture.StoreProductId,
+                fixture.PackagingId, received, 100, lot, ExpiryDate: today.AddYears(1), RejectedQuantity: rejected), token), token);
+        async Task<System.Text.Json.JsonElement> Confirm(Guid id)
+        {
+            var submitted = await OkAsync(await owner.PostAsync(route + "/" + id + "/submit", null, token), token);
+            return submitted.GetProperty("status").GetString() == "CONFIRMED" ? submitted :
+                await OkAsync(await owner.PostAsync(route + "/" + id + "/confirm", null, token), token);
+        }
+        async Task<System.Text.Json.JsonElement> Case() => Assert.Single((await OkAsync(await owner.GetAsync(route + "/returns", token), token))
+            .GetProperty("data").GetProperty("items").EnumerateArray());
+    }
+
+    [CreditDbFact]
+    public async Task Replacement_excel_uses_shared_template_imports_new_receipts_and_auto_links_partial_deliveries()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var fixture = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, fixture);
+        using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
+        var supplier = await Supplier(owner, token);
+        const string route = "/api/goods-receipts";
+        var today = DateOnly.FromDateTime(host.Clock.UtcNow.UtcDateTime.AddHours(7));
+        var original = await OkAsync(await owner.PostAsJsonAsync(route, new CreateGoodsReceiptRequest(supplier, Items:
+            [new(fixture.StoreProductId, fixture.PackagingId, 10, 100, "EXCEL-ORIGINAL", ExpiryDate: today.AddYears(1), RejectedQuantity: 5)]), token), token);
+        await Confirm(Id(original));
+        await OkAsync(await owner.PostAsJsonAsync(route + "/" + Id(original) + "/rejected-returns",
+            new RejectedGoodsReturnRequest("Excel replacement", Guid.NewGuid(), "REPLACEMENT", [new(Id(original.GetProperty("items")[0]), 5)]), token), token);
+        var returned = Assert.Single((await OkAsync(await owner.GetAsync(route + "/returns", token), token)).GetProperty("data").GetProperty("items").EnumerateArray());
+        var returnId = Id(returned);
+        var exportPath = route + "/returns/" + returnId + "/order-excel";
+        var firstBytes = await owner.GetByteArrayAsync(exportPath, token);
+        using var exportBuffer = new MemoryStream();
+        using var nextExportBuffer = new MemoryStream();
+        using var book = new ClosedXML.Excel.XLWorkbook(new MemoryStream(firstBytes));
+        Assert.Equal(new[] {"Thông tin đơn hàng", "Nhập hàng", "Sản phẩm", "Hướng dẫn"}, book.Worksheets.Select(sheet => sheet.Name).ToArray());
+        Assert.Equal(16, book.Worksheet("Nhập hàng").Row(5).CellsUsed().Count());
+        Assert.Equal("Giao bù", book.Worksheet("Thông tin đơn hàng").Cell("B8").GetString());
+        Assert.Equal(returnId.ToString(), book.Worksheet("Thông tin đơn hàng").Cell("B19").GetString());
+        Assert.Equal(5m, book.Worksheet("Nhập hàng").Cell("G6").GetValue<decimal>());
+        Assert.True(book.Worksheet("Thông tin đơn hàng").Cell("B19").Style.Protection.Locked);
+        using var scope = fixture.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        Assert.Equal(1, await db.GoodsReceipts.CountAsync(token));
+        Fill(book, 3, 1, "DELIVERY-1");
+        var preview = await OkAsync(await owner.PostAsync(route + "/import/preview", Form(book), token), token);
+        Assert.Equal(1, preview.GetProperty("validRowCount").GetInt32());
+        Assert.Equal(returnId, preview.GetProperty("header").GetProperty("replacementReturnId").GetGuid());
+        using (var invalidForm = Form(book))
+        {
+            invalidForm.Add(new StringContent(Guid.NewGuid().ToString()), "replacementReturnId");
+            using var mismatch = await owner.PostAsync(route + "/import/preview", invalidForm, token);
+            Assert.Equal(HttpStatusCode.BadRequest, mismatch.StatusCode);
+        }
+        var first = await OkAsync(await owner.PostAsync(route + "/import", Form(book), token), token);
+        Assert.NotEqual(Id(original), Id(first));
+        Assert.Equal(Id(original), first.GetProperty("originalReceiptId").GetGuid());
+        Assert.Equal(Id(first), Id(await OkAsync(await owner.PostAsync(route + "/import", Form(book), token), token)));
+        await Confirm(Id(first));
+        var partial = Assert.Single((await OkAsync(await owner.GetAsync(route + "/returns", token), token)).GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal("PARTIAL", partial.GetProperty("status").GetString());
+        Assert.Equal(2, partial.GetProperty("lines")[0].GetProperty("deliveredBaseQuantity").GetInt64());
+        using var next = new ClosedXML.Excel.XLWorkbook(new MemoryStream(await owner.GetByteArrayAsync(exportPath, token)));
+        Assert.Equal(2m, next.Worksheet("Nhập hàng").Cell("F6").GetValue<decimal>());
+        Assert.Equal(3m, next.Worksheet("Nhập hàng").Cell("G6").GetValue<decimal>());
+        Fill(next, 4, 0, "DELIVERY-2");
+        var tooMany = await OkAsync(await owner.PostAsync(route + "/import/preview", Form(next), token), token);
+        Assert.Equal(0, tooMany.GetProperty("validRowCount").GetInt32());
+        using var blocked = await owner.PostAsync(route + "/import", Form(next), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blocked.StatusCode);
+        Fill(next, 3, 0, "DELIVERY-2");
+        var second = await OkAsync(await owner.PostAsync(route + "/import", Form(next), token), token);
+        await Confirm(Id(second));
+        var completed = Assert.Single((await OkAsync(await owner.GetAsync(route + "/returns", token), token)).GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal("COMPLETED", completed.GetProperty("status").GetString());
+        Assert.Equal(2, completed.GetProperty("deliveries").GetArrayLength());
+        Assert.Equal(Id(second), Id(await OkAsync(await owner.PostAsync(route + "/import", Form(next), token), token)));
+        Assert.Equal(1010, await db.InventoryLotBalances.SumAsync(balance => balance.QuantityOnHand, token));
+        Assert.Equal(3, await db.StockMovements.CountAsync(token));
+
+        void Fill(ClosedXML.Excel.XLWorkbook workbook, long received, long rejected, string reference)
+        {
+            var header = workbook.Worksheet("Thông tin đơn hàng");
+            header.Cell("B10").Value = today.ToString("yyyy-MM-dd");
+            header.Cell("B12").Value = reference; header.Cell("B14").Value = reference;
+            var sheet = workbook.Worksheet("Nhập hàng");
+            sheet.Cell("H6").Value = received; sheet.Cell("I6").Value = 100; sheet.Cell("J6").Value = reference;
+            sheet.Cell("L6").Value = today.AddYears(1).ToDateTime(TimeOnly.MinValue); sheet.Cell("N6").Value = rejected;
+        }
+        MultipartFormDataContent Form(ClosedXML.Excel.XLWorkbook workbook)
+        {
+            var buffer = ReferenceEquals(workbook, book) ? exportBuffer : nextExportBuffer;
+            buffer.Position = 0; workbook.SaveAs(buffer);
+            var form = new MultipartFormDataContent(); form.Add(new ByteArrayContent(buffer.ToArray()), "file", "GiaoBu.xlsx"); return form;
+        }
+        async Task Confirm(Guid id)
+        {
+            var submitted = await OkAsync(await owner.PostAsync(route + "/" + id + "/submit", null, token), token);
+            if (submitted.GetProperty("status").GetString() != "CONFIRMED")
+                await OkAsync(await owner.PostAsync(route + "/" + id + "/confirm", null, token), token);
+        }
+    }
+
+    [CreditDbFact]
     public async Task Manual_receiving_rejects_manufacture_after_receipt_and_duplicate_lines()
     {
         var token = TestContext.Current.CancellationToken;

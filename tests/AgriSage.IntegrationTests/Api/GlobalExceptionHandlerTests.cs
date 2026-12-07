@@ -79,6 +79,22 @@ public class GlobalExceptionHandlerTests
     }
 
     [Fact]
+    public async Task Import_header_validation_returns_400_with_actionable_field_errors()
+    {
+        var validator = new AgriSage.Application.Features.GoodsReceipts.Import.ReceiptImportRequestValidator();
+        var request = new AgriSage.Application.Features.GoodsReceipts.Import.ReceiptImportRequest(
+            SupplierDeliveryReference: "GH-0001", Note: new string('x', 1001));
+        var exception = await Assert.ThrowsAsync<ValidationException>(() => validator.ValidateForImportAsync(request, Token));
+        var (_, context) = await HandleAsync(exception, uniqueViolation: false);
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        var errors = ReadBody(context).GetProperty("errors");
+        Assert.Contains("nhà cung cấp", errors.GetProperty("supplierId")[0].GetString());
+        Assert.Contains("số hóa đơn", errors.GetProperty("supplierInvoiceNumber")[0].GetString());
+        Assert.True(errors.TryGetProperty("note", out _));
+        await validator.ValidateForImportAsync(new(SupplierId: Guid.NewGuid()), Token);
+    }
+
+    [Fact]
     public async Task Cancelled_requests_are_not_handled()
     {
         var (handled, _) = await HandleAsync(new OperationCanceledException(), uniqueViolation: false);

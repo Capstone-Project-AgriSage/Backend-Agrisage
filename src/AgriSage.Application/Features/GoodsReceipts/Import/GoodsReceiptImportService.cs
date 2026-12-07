@@ -9,7 +9,6 @@ using AgriSage.Domain.Features.GoodsReceipts.Enums;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Products.Enums;
 using Microsoft.EntityFrameworkCore;
-using FluentValidation;
 using ValidationException = AgriSage.Application.Common.Exceptions.ValidationException;
 
 namespace AgriSage.Application.Features.GoodsReceipts.Import;
@@ -23,11 +22,11 @@ public sealed class GoodsReceiptImportService(
     IDateTimeProvider clock,
     IReceiptSpreadsheet spreadsheet,
     GoodsReceiptService receipts,
-    ICurrentUserService? currentUser = null, IPermissionEvaluator? permissions = null) : IGoodsReceiptImportService
+    ICurrentUserService? currentUser = null, IPermissionEvaluator? permissions = null, AuditTrail? audit = null) : IGoodsReceiptImportService
 {
     private const int MaxTemplateProducts = 5000;
 
-    public async Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null, ReceiptTemplateFields? fields = null)
+    public async Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null, ReceiptTemplateFields? fields = null, Guid? replacementReturnId = null)
     {
         if (purchasePlanId.HasValue && permissions is not null && !await permissions.HasAsync("REPLENISHMENT.READ", cancellationToken))
             throw new ForbiddenException("You do not have permission to read purchase plans.");
@@ -57,7 +56,32 @@ public sealed class GoodsReceiptImportService(
             r.RequiresLotTracking, r.RequiresExpiryDate)).ToList();
 
         ReceiptTemplateHeader? header = null;
-        if (purchasePlanId is { } id)
+        if (replacementReturnId is { } returnId)
+        {
+            var replacement = await ReplacementAsync(returnId, storeId, cancellationToken);
+            if (replacement.Resolution != "REPLACEMENT" || replacement.Lines.All(line => line.RemainingBaseQuantity == 0))
+                throw FileError("Yêu cầu không còn số lượng cần giao bù.");
+            var itemIds = replacement.Lines.Select(line => line.ReceiptItemId).ToArray();
+            var originals = await context.GoodsReceiptItems.AsNoTracking().Where(item => itemIds.Contains(item.Id))
+                .Include(item => item.StoreProduct).ThenInclude(product => product.Product)
+                .Include(item => item.ProductPackaging).ThenInclude(pack => pack.Unit).ToListAsync(cancellationToken);
+            var lines = originals.GroupBy(item => new {item.StoreProductId, item.ProductPackagingId}).Select(group =>
+            {
+                var first = group.First();
+                var demand = replacement.Lines.Where(line => group.Any(item => item.Id == line.ReceiptItemId)).ToArray();
+                var conversion = first.ProductPackaging.ConversionToBase;
+                return new ReceiptTemplatePlanLine(first.StoreProduct.StoreSku ?? first.StoreProduct.Product.Sku,
+                    first.ProductPackaging.PackagingName ?? first.ProductPackaging.Unit.Name,
+                    demand.Sum(line => (decimal)line.RequestedBaseQuantity) / conversion,
+                    demand.Sum(line => (decimal)line.DeliveredBaseQuantity) / conversion,
+                    demand.Sum(line => (decimal)line.RemainingBaseQuantity) / conversion, first.StoreProduct.Product.Name, first.PurchaseUnitCost);
+            }).Where(line => line.Remaining > 0).ToArray();
+            header = new(await SupplierNameAsync(replacement.SupplierId), PlanLines: lines,
+                Fields: new(Note: $"Giao bù {replacement.ReturnNumber} · Phiếu nhập gốc {replacement.ReceiptNumber}"),
+                ExpectedOn: replacement.ExpectedOn, ReplacementReturnId: returnId,
+                ReplacementReturnNumber: replacement.ReturnNumber, OriginalReceiptNumber: replacement.ReceiptNumber);
+        }
+        else if (purchasePlanId is { } id)
         {
             var ownerSupplier = await context.PurchasePlans.AsNoTracking().Where(plan => plan.Id == id && plan.StoreId == storeId)
                 .Select(plan => (Guid?)plan.SupplierId).SingleOrDefaultAsync(cancellationToken)
@@ -92,7 +116,7 @@ public sealed class GoodsReceiptImportService(
         await snapshot.CommitAsync(cancellationToken);
         return new DownloadFile(
             spreadsheet.CreateTemplate(products, (header ?? new ReceiptTemplateHeader(null)) with { Fields = fields ?? header?.Fields, StoreName = storeName }),
-            header?.PlanNumber is { } number ? $"AgriSage-{number}.xlsx" : ReceiptImportRules.TemplateFileName,
+            header?.ReplacementReturnNumber is { } returnNumber ? $"Giao-bu-{returnNumber}.xlsx" : header?.PlanNumber is { } number ? $"AgriSage-{number}.xlsx" : ReceiptImportRules.TemplateFileName,
             ReceiptImportRules.ContentType);
     }
 
@@ -104,14 +128,14 @@ public sealed class GoodsReceiptImportService(
         await using var snapshot = await context.BeginSnapshotReadAsync(cancellationToken);
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         request = await ResolveIdentityAsync(request, fields, storeId, cancellationToken);
-        await new ReceiptImportRequestValidator().ValidateAndThrowAsync(request, cancellationToken);
+        await new ReceiptImportRequestValidator().ValidateForImportAsync(request, cancellationToken);
         var plan = request.PurchasePlanId is { } planId
             ? await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, planId, cancellationToken)
             : null;
         var rows = await AnalyseAsync(request, sheetRows, storeId, cancellationToken);
         var valid = rows.Where(row => row.Item is not null).ToList();
         var reasons = ReceiptApprovalRules.Classify(plan, valid.Select(row => new ReceiptApprovalLine(
-            row.Item!.StoreProductId, row.Item.ReceivedQuantity * row.Conversion, row.Item.PurchaseUnitCost, row.Conversion)).ToList(),
+            row.Item!.StoreProductId, (row.Item.ReceivedQuantity - row.Item.RejectedQuantity) * row.Conversion, row.Item.PurchaseUnitCost, row.Conversion)).ToList(),
             currentUser?.Role == "STORE_OWNER");
         var direct = currentUser?.Role is ("STORE_OWNER" or "SALES_STAFF") &&
             (permissions is null || await permissions.HasAsync("GOODS_RECEIPTS.CONFIRM", cancellationToken));
@@ -123,10 +147,12 @@ public sealed class GoodsReceiptImportService(
 
         var supplierName = await context.Suppliers.AsNoTracking().Where(s => s.Id == request.SupplierId && s.StoreId == storeId)
             .Select(s => s.Name).SingleAsync(cancellationToken);
+        var replacementInfo = request.ReplacementReturnId is { } returnId ? await ReplacementAsync(returnId, storeId, cancellationToken) : null;
         await snapshot.CommitAsync(cancellationToken);
         return new ReceiptImportPreviewResponse(
             ReceiptImportValues.FileName(file!.FileName), rows.Count, valid.Count,
-            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row with { ApprovalReasons = reasonsByRow.GetValueOrDefault(r.Row.RowNumber) ?? [] }).ToList(), duplicateInvoice, request, supplierName, plan?.PlanNumber);
+            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row with { ApprovalReasons = reasonsByRow.GetValueOrDefault(r.Row.RowNumber) ?? [] }).ToList(), duplicateInvoice, request, supplierName, plan?.PlanNumber,
+            replacementInfo?.ReturnNumber, replacementInfo?.ReceiptNumber);
     }
 
     public async Task<GoodsReceiptResponse> ImportAsync(
@@ -138,7 +164,7 @@ public sealed class GoodsReceiptImportService(
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         await locks.LockStoreAsync(storeId, cancellationToken);
         request = await ResolveIdentityAsync(request, fields, storeId, cancellationToken);
-        await new ReceiptImportRequestValidator().ValidateAndThrowAsync(request, cancellationToken);
+        await new ReceiptImportRequestValidator().ValidateForImportAsync(request, cancellationToken);
 
         var submission = new
         {
@@ -154,6 +180,8 @@ public sealed class GoodsReceiptImportService(
         var receiptId = deliveryReference is null && request.PurchasePlanId is null
             ? SubmissionId(JsonSerializer.SerializeToUtf8Bytes(submission))
             : SubmissionId(JsonSerializer.SerializeToUtf8Bytes(new { submission, Delivery = deliveryReference?.ToUpperInvariant(), request.PurchasePlanId }));
+        if (request.ReplacementReturnId is { } replacementIdentity)
+            receiptId = SubmissionId(JsonSerializer.SerializeToUtf8Bytes(new {submission, Delivery = deliveryReference?.ToUpperInvariant(), ReplacementReturnId = replacementIdentity}));
         while (true)
         {
             var previous = await context.GoodsReceipts.IgnoreQueryFilters().AsNoTracking()
@@ -200,6 +228,15 @@ public sealed class GoodsReceiptImportService(
 
         var created = await receipts.CreateAsync(draft, GoodsReceiptSourceType.ExcelTemplate,
             ReceiptImportValues.FileName(file!.FileName), cancellationToken, receiptId);
+        if (request.ReplacementReturnId is { } returnId)
+        {
+            var replacement = await ReplacementAsync(returnId, storeId, cancellationToken);
+            if (audit is null) throw FileError("Không thể lưu liên kết giao bù.");
+            audit.Record("REPLACEMENT_RECEIPT_CREATED", "GOODS_RECEIPT", created.Id, storeId,
+                newValues: new ReplacementReceiptOrigin(returnId, replacement.ReceiptId, replacement.ReceiptNumber));
+            await context.SaveChangesAsync(cancellationToken);
+            created = await receipts.GetAsync(created.Id, cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
         return created;
     }
@@ -207,6 +244,24 @@ public sealed class GoodsReceiptImportService(
     private async Task<ReceiptImportRequest> ResolveIdentityAsync(ReceiptImportRequest request, ReceiptTemplateFields? fields,
         Guid storeId, CancellationToken cancellationToken)
     {
+        var replacementId = fields?.ReplacementReturnId ?? request.ReplacementReturnId;
+        if (replacementId is { } returnId)
+        {
+            if (request.ReplacementReturnId is { } selectedReturn && selectedReturn != returnId)
+                throw FileError("Yêu cầu giao bù đã chọn không khớp với file Excel.");
+            var replacement = await ReplacementAsync(returnId, storeId, cancellationToken);
+            if (replacement.Resolution != "REPLACEMENT" || (request.SupplierId != Guid.Empty && request.SupplierId != replacement.SupplierId) ||
+                (fields?.ReplacementReturnNumber is { } returnNumber && returnNumber != replacement.ReturnNumber) ||
+                (fields?.OriginalReceiptNumber is { } originalNumber && originalNumber != replacement.ReceiptNumber))
+                throw FileError("Thông tin giao bù hoặc phiếu nhập gốc không khớp với yêu cầu tại cửa hàng.");
+            var originalPlan = await context.GoodsReceipts.AsNoTracking().Where(receipt => receipt.Id == replacement.ReceiptId && receipt.StoreId == storeId)
+                .Select(receipt => receipt.PurchasePlanId).SingleAsync(cancellationToken);
+            var receivingPlan = originalPlan is { } planId && await context.PurchasePlans.AsNoTracking().AnyAsync(plan => plan.Id == planId && plan.StoreId == storeId &&
+                (plan.Status == "ORDERED" || plan.Status == "PARTIALLY_RECEIVED"), cancellationToken) ? originalPlan : null;
+            if (request.PurchasePlanId is { } pinnedPlan && pinnedPlan != receivingPlan)
+                throw FileError("Kế hoạch đã chọn không khớp với yêu cầu giao bù.");
+            request = request with {ReplacementReturnId = returnId, SupplierId = replacement.SupplierId, PurchasePlanId = receivingPlan};
+        }
         if (fields?.PlanNumber is { } number)
         {
             if (permissions is not null && !await permissions.HasAsync("REPLENISHMENT.READ", cancellationToken))
@@ -217,6 +272,8 @@ public sealed class GoodsReceiptImportService(
                 ?? throw FileError("Mã kế hoạch trong file không tồn tại tại cửa hàng.");
             if (request.PurchasePlanId is { } selected && selected != plan.Id)
                 throw FileError("Kế hoạch đã chọn không khớp với file Excel.");
+            if (request.ReplacementReturnId is not null && request.PurchasePlanId != plan.Id)
+                throw FileError("Kế hoạch trong file không thuộc yêu cầu giao bù gốc.");
             if (request.SupplierId != Guid.Empty && request.SupplierId != plan.SupplierId)
                 throw FileError("Nhà cung cấp đã chọn không khớp với kế hoạch trong file.");
             request = request with { PurchasePlanId = plan.Id, SupplierId = plan.SupplierId };
@@ -235,6 +292,10 @@ public sealed class GoodsReceiptImportService(
         }
         return request;
     }
+
+    private async Task<ReceiptReturnView> ReplacementAsync(Guid id, Guid store, CancellationToken token) =>
+        (await GoodsReceiptReturns.ReadAsync(context, store, token)).SingleOrDefault(row => row.Id == id)
+        ?? throw FileError("Yêu cầu giao bù trong file không tồn tại tại cửa hàng.");
 
     private static ReceiptImportRequest ApplyFields(ReceiptImportRequest request, ReceiptTemplateFields? fields) => fields is null ? request : request with
     {
@@ -310,6 +371,19 @@ public sealed class GoodsReceiptImportService(
             }
         }
 
+        if (request.ReplacementReturnId is { } returnId)
+        {
+            var replacement = await ReplacementAsync(returnId, storeId, cancellationToken);
+            var limits = replacement.Lines.GroupBy(line => line.StoreProductId).ToDictionary(group => group.Key, group => group.Sum(line => (decimal)line.RemainingBaseQuantity));
+            var accepted = rows.Where(row => row.Item is not null).GroupBy(row => row.Item!.StoreProductId)
+                .ToDictionary(group => group.Key, group => group.Sum(row => (decimal)(row.Item!.ReceivedQuantity - row.Item.RejectedQuantity) * row.Conversion));
+            for (var index = 0; index < rows.Count; index++)
+            {
+                var row = rows[index];
+                if (row.Item is not null && (!limits.ContainsKey(row.Item.StoreProductId) || accepted[row.Item.StoreProductId] > limits[row.Item.StoreProductId]))
+                    rows[index] = new(row.Row with {Errors = [new(ReceiptSheetColumns.Quantity, "Số lượng hàng đạt vượt số còn cần giao bù hoặc sản phẩm không thuộc yêu cầu gốc.")]}, null);
+            }
+        }
         return rows;
     }
 
@@ -384,6 +458,21 @@ public sealed class GoodsReceiptImportService(
             Error(ReceiptSheetColumns.Quantity, "Must be a whole number of packages, at least 1.");
         }
 
+        long? rejectedQuantity = 0;
+        if (!string.IsNullOrWhiteSpace(row.RejectedQuantity))
+        {
+            if (row.RejectedQuantity.Trim() == "0") rejectedQuantity = 0;
+            else if (ReceiptImportValues.TryParseQuantity(row.RejectedQuantity, out var rejected)) rejectedQuantity = rejected;
+            else { rejectedQuantity = null; Error(ReceiptSheetColumns.RejectedQuantity, "Số lượng lỗi phải là số nguyên không âm."); }
+        }
+        if (quantity.HasValue && rejectedQuantity > quantity)
+        {
+            Error(ReceiptSheetColumns.RejectedQuantity, "Số lượng lỗi không được vượt số lượng thực nhận.");
+            rejectedQuantity = null;
+        }
+        var qualityNote = Texts.Clean(row.QualityNote);
+        if (qualityNote?.Length > 500) Error(ReceiptSheetColumns.QualityNote, "Ghi chú chất lượng tối đa 500 ký tự.");
+
         decimal? unitCost = null;
         if (string.IsNullOrWhiteSpace(row.UnitCost))
         {
@@ -428,7 +517,7 @@ public sealed class GoodsReceiptImportService(
             }
             else
             {
-                lineTotal = count * cost;
+                lineTotal = rejectedQuantity.HasValue ? (count - rejectedQuantity.Value) * cost : null;
             }
         }
 
@@ -445,11 +534,13 @@ public sealed class GoodsReceiptImportService(
         var result = new ReceiptImportRow(
             row.RowNumber, Texts.Clean(row.Sku), Texts.Clean(row.Packaging), storeProduct?.Id, packaging?.Id,
             storeProduct?.Product.Name, quantity, unitCost, lotNumber, expiryDate, manufactureDate,
-            lineTotal, errors);
+            lineTotal, errors, RejectedQuantity: rejectedQuantity,
+            AcceptedQuantity: quantity.HasValue && rejectedQuantity.HasValue ? quantity - rejectedQuantity : null, QualityNote: qualityNote);
 
         var item = errors.Count == 0
             ? new GoodsReceiptItemRequest(
-                storeProduct!.Id, packaging!.Id, quantity!.Value, unitCost!.Value, lotNumber, manufactureDate, expiryDate)
+                storeProduct!.Id, packaging!.Id, quantity!.Value, unitCost!.Value, lotNumber, manufactureDate, expiryDate,
+                RejectedQuantity: rejectedQuantity!.Value, QualityNote: qualityNote)
             : null;
 
         return new AnalysedRow(result, item, packaging?.ConversionToBase ?? 0);

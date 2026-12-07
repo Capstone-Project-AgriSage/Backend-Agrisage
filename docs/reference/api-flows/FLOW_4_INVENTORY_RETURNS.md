@@ -344,6 +344,65 @@ differenceCostValue, reasonCode, note, countedBy, countedAt, isStale}]`.
 
 ## 5. F4.3 — Goods receipt import from Excel (`Operate`) — done
 
+Return/replacement tracking (user-approved, 2026-12-07):
+- Unified Excel: `GET /api/goods-receipts/returns/{returnId}/order-excel` (GOODS_RECEIPTS.READ) exports outstanding
+  replacement quantities using the same workbook writer/sheets/16 receiving columns as purchase orders and
+  receipt templates. Read-only source fields: replacement request UUID/number and original receipt number.
+  `ReceiptImportRequest.replacementReturnId` is an optional constraint; the workbook resolves it automatically.
+  Preview/import validate supplier, original identity, outstanding accepted quantities and active-store ownership.
+  Imported deliveries create a new Excel receipt with the same immutable origin as manual replacement receipts;
+  confirmation automatically fulfils the request once. Export/preview do not create receipts or update stock.
+- Updated receiving flow: `POST /api/goods-receipts/returns/{returnId}/receipts` (GOODS_RECEIPTS.CREATE)
+  accepts `{operationKey}` and creates/reuses an editable new receipt for the outstanding request, with the
+  original supplier and immutable REPLACEMENT_RECEIPT_CREATED origin. Detail exposes `replacementReturnId`,
+  `originalReceiptId`, `originalReceiptNumber` and grouped outstanding product suggestions. Staff enter actual
+  lots/quality on this new receipt. Confirmation automatically allocates only accepted quantities to the original
+  request in the same stock transaction; excess/wrong supplier/product fails atomically. Partial deliveries can
+  create further receipts. No manual search/link step is required. Existing explicit links remain readable.
+- `GET /api/goods-receipts/returns` (Operate, GOODS_RECEIPTS.READ) lists actual supplier stock returns and
+  rejected-goods handling events, with supplier/original receipt, per-line returned/requested/delivered/remaining
+  base quantities and purchase-unit snapshots. Filter `search`, `status`, `supplierId`, `page`, `pageSize`;
+  summary counts WAITING, PARTIAL, COMPLETED use the search/supplier scope before status/paging. RETURNED means
+  a return without replacement. Stock status remains independent from replacement progress.
+- `POST /api/goods-receipts/returns/{returnId}/link-receipt` (Manage, GOODS_RECEIPTS.CONFIRM) accepts
+  `{receiptId, operationKey, lines:[{returnReceiptItemId, receiptItemId, baseQuantity}]}`. It links already
+  confirmed accepted goods of the same supplier/product, confirmed on/after the return, to outstanding demand.
+  The server bounds each return line and source accepted quantity across all allocations, excluding supplier
+  returns. Store + receipt locks, append-only REPLACEMENT_RECEIPT_LINKED audit and replay marker are atomic.
+  Linking creates no stock movement/value/plan change; the new receipt already posted these once. Allocated
+  source goods cannot subsequently be returned/reversed. No automatic inference from unrelated receipts.
+  Tracking uses existing immutable return/handling audits and movements; no schema migration.
+- Receipt list adds `pendingRejected` purchase-unit quantities, `replacementStatus`, `replacementRemaining`.
+  Receipt detail items add `replacementAllocatedBaseQuantity` so subsequent stock corrections respect linked
+  accepted quantities. The receipt stays CONFIRMED while replacement progress changes independently.
+
+Stocked-goods supplier returns (`POST /api/goods-receipts/{id}/supplier-returns`) accept optional
+`expectedOn` (ISO date) only with `resolution: REPLACEMENT`, not before today. It is recorded in the
+immutable correction audit and replay identity. Quantities remain base units; the UI converts purchase
+packages before posting. The date does not itself create a receipt or change stock. Full receipt reversal
+accepts no replacement date and retains the existing stock/dependency checks under the transaction locks.
+
+Receiving quality (2026-12-07): each lot is one line. `receivedQuantity` is physical delivery,
+`rejectedQuantity` (default 0 for existing clients/files) is pending supplier handling, and
+`acceptedQuantity = receivedQuantity - rejectedQuantity`. Require 0 <= rejected <= received.
+`qualityNote` records the defect. Only accepted quantities post stock, contribute receipt value,
+and advance the purchase plan. Rejected goods are recorded on the receipt outside sellable stock.
+Excel appends `SL lỗi / hỏng`, `Ghi chú chất lượng`, `SL đạt` after existing columns; the accepted
+column is advisory and recalculated by the server. Legacy files treat omitted rejected quantities as zero.
+New templates label the physical count `Thực nhận (gồm hàng lỗi)` so earlier servers reject the
+new format rather than silently importing defective quantities. Deploy the quality migration and backend first.
+
+`POST /api/goods-receipts/{id}/rejected-returns` (`GOODS_RECEIPTS.CONFIRM`, Manage roles) handles
+only rejected goods from a confirmed receipt. Body: `{operationKey, reason, resolution: RETURN|REPLACEMENT,
+lines: [{receiptItemId, quantity}]}`. Quantity is in the original purchase packaging (e.g. bags), not base units.
+Optional `expectedOn` (yyyy-MM-dd) schedules replacement delivery, only for REPLACEMENT and not before today.
+It is persisted with the resolution and lines in the immutable handling audit event and in replay identity.
+Bound each quantity by `pendingRejectedQuantity = rejectedQuantity - returnedRejectedQuantity`.
+RETURN returns defects without replacement; REPLACEMENT additionally increments replacementRequestedQuantity.
+Both increment returnedRejectedQuantity. This explicit post-confirmation resolution preserves quality facts,
+accepted quantity/value, stock and purchase-plan progress, creates no stock movement and changes no debt.
+It holds the store/receipt locks, records an audit event and replay marker atomically and returns GoodsReceiptResponse.
+
 Approved purchase orders can be downloaded via `GET /api/inventory/purchase-plans/{id}/order-excel`
 (`REPLENISHMENT.READ`, active store only). Allowed statuses: COMMITTED, ORDERED, PARTIALLY_RECEIVED,
 COMPLETED, CLOSED_SHORT; other statuses return 409. The workbook includes the plan number, supplier,

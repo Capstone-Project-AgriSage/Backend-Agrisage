@@ -1025,6 +1025,10 @@ store_product_id                uuid NOT NULL FK store_products.id
 product_packaging_id            uuid NOT NULL FK product_packagings.id
 
 received_quantity               bigint NOT NULL
+rejected_quantity               bigint NOT NULL DEFAULT 0
+quality_note                    varchar(500) NULL
+returned_rejected_quantity      bigint NOT NULL DEFAULT 0
+replacement_requested_quantity  bigint NOT NULL DEFAULT 0
 
 conversion_to_base_snapshot     bigint NOT NULL
 base_quantity                   bigint NOT NULL
@@ -1051,6 +1055,9 @@ Constraints:
 
 ```text
 received_quantity > 0
+rejected_quantity >= 0 AND rejected_quantity <= received_quantity
+returned_rejected_quantity >= 0 AND returned_rejected_quantity <= rejected_quantity
+replacement_requested_quantity >= 0 AND replacement_requested_quantity <= returned_rejected_quantity
 conversion_to_base_snapshot > 0
 purchase_unit_cost >= 0
 base_unit_cost >= 0
@@ -1062,8 +1069,12 @@ Calculations:
 ```text
 base_quantity
 =
-received_quantity × conversion_to_base_snapshot
+(received_quantity - rejected_quantity) × conversion_to_base_snapshot
 ```
+
+`received_quantity` is physical delivery; `rejected_quantity` is kept separately for pending supplier
+handling. Accepted quantity is their difference. Only accepted goods contribute stock, plan progress,
+and `line_total_amount = accepted_quantity × purchase_unit_cost`. Existing rows default to zero rejected.
 
 ```text
 base_unit_cost

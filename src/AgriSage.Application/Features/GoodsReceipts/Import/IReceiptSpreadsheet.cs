@@ -24,11 +24,13 @@ public static class ReceiptSheetColumns
     public const string LotNumber = "LotNumber";
     public const string ExpiryDate = "ExpiryDate";
     public const string ManufactureDate = "ManufactureDate";
+    public const string RejectedQuantity = "RejectedQuantity";
+    public const string QualityNote = "QualityNote";
 
     // Pseudo-column of errors about the whole row.
     public const string Row = "Row";
 
-    public static readonly IReadOnlyList<string> All = [Sku, Packaging, Quantity, UnitCost, LotNumber, ExpiryDate, ManufactureDate];
+    public static readonly IReadOnlyList<string> All = [Sku, Packaging, Quantity, UnitCost, LotNumber, ExpiryDate, ManufactureDate, RejectedQuantity, QualityNote];
 
     public static readonly IReadOnlyList<string> Required = [Sku, Packaging, Quantity, UnitCost];
 }
@@ -43,7 +45,7 @@ public sealed record ReceiptSheetRow(
     string? UnitCost,
     string? LotNumber,
     string? ExpiryDate,
-    string? ManufactureDate);
+    string? ManufactureDate, string? RejectedQuantity = null, string? QualityNote = null);
 
 // A purchasable packaging of a store product, listed in the template so staff can copy SKU and Packaging.
 public sealed record ReceiptTemplateProduct(
@@ -58,11 +60,13 @@ public sealed record ReceiptTemplateProduct(
 
 public sealed record ReceiptTemplateHeader(string? SupplierName, string? PlanNumber = null,
     IReadOnlyList<ReceiptTemplatePlanLine>? PlanLines = null, ReceiptTemplateFields? Fields = null,
-    string? StoreName = null, DateOnly? OrderedOn = null, DateOnly? ExpectedOn = null);
+    string? StoreName = null, DateOnly? OrderedOn = null, DateOnly? ExpectedOn = null,
+    Guid? ReplacementReturnId = null, string? ReplacementReturnNumber = null, string? OriginalReceiptNumber = null);
 
 public sealed record ReceiptTemplateFields(DateTimeOffset? ReceivedAt = null, string? SupplierInvoiceNumber = null,
     DateOnly? SupplierInvoiceDate = null, string? SupplierDeliveryReference = null, string? Note = null,
-    string? PlanNumber = null, string? SupplierName = null);
+    string? PlanNumber = null, string? SupplierName = null,
+    Guid? ReplacementReturnId = null, string? ReplacementReturnNumber = null, string? OriginalReceiptNumber = null);
 
 public sealed record ReceiptTemplatePlanLine(string Sku, string Packaging, decimal Ordered, decimal Received, decimal Remaining,
     string? ProductName = null, decimal? EstimatedUnitCost = null);

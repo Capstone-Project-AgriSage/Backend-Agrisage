@@ -9,7 +9,7 @@ public sealed record ReceiptImportRequest(
     DateOnly? SupplierInvoiceDate = null,
     string? Note = null,
     string? SupplierDeliveryReference = null,
-    Guid? PurchasePlanId = null);
+    Guid? PurchasePlanId = null, Guid? ReplacementReturnId = null);
 
 // The uploaded workbook. Content is read once; the service never stores the file (only its name).
 public sealed record ReceiptImportFile(Stream Content, string FileName, long Length);
@@ -31,7 +31,7 @@ public sealed record ReceiptImportRow(
     DateOnly? ManufactureDate,
     decimal? LineTotalAmount,
     IReadOnlyList<ReceiptImportError> Errors,
-    IReadOnlyList<string>? ApprovalReasons = null);
+    IReadOnlyList<string>? ApprovalReasons = null, long? RejectedQuantity = null, long? AcceptedQuantity = null, string? QualityNote = null);
 
 public sealed record ReceiptImportPreviewResponse(
     string FileName,
@@ -40,14 +40,14 @@ public sealed record ReceiptImportPreviewResponse(
     decimal SubtotalAmount,
     IReadOnlyList<ReceiptImportRow> Rows,
     string? DuplicateInvoiceReceiptNumber = null, ReceiptImportRequest? Header = null,
-    string? SupplierName = null, string? PlanNumber = null);
+    string? SupplierName = null, string? PlanNumber = null, string? ReplacementReturnNumber = null, string? OriginalReceiptNumber = null);
 
 public sealed record DownloadFile(byte[] Content, string FileName, string ContentType);
 
 public interface IGoodsReceiptImportService
 {
     // The template with the store's purchasable products on a reference sheet.
-    Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null, ReceiptTemplateFields? fields = null);
+    Task<DownloadFile> GetTemplateAsync(CancellationToken cancellationToken, Guid? purchasePlanId = null, Guid? supplierId = null, ReceiptTemplateFields? fields = null, Guid? replacementReturnId = null);
 
     // Validates every row exactly like manual entry and saves nothing.
     Task<ReceiptImportPreviewResponse> PreviewAsync(

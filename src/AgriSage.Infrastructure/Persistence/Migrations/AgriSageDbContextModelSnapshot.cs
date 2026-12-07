@@ -3993,9 +3993,32 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("purchase_unit_cost");
 
+                    b.Property<string>("QualityNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("quality_note");
+
                     b.Property<long>("ReceivedQuantity")
                         .HasColumnType("bigint")
                         .HasColumnName("received_quantity");
+
+                    b.Property<long>("RejectedQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("rejected_quantity");
+
+                    b.Property<long>("ReplacementRequestedQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("replacement_requested_quantity");
+
+                    b.Property<long>("ReturnedRejectedQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("returned_rejected_quantity");
 
                     b.Property<Guid>("StoreProductId")
                         .HasColumnType("uuid")
@@ -4036,6 +4059,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_goods_receipt_items_purchase_unit_cost", "purchase_unit_cost >= 0");
 
                             t.HasCheckConstraint("ck_goods_receipt_items_received_quantity", "received_quantity > 0");
+
+                            t.HasCheckConstraint("ck_goods_receipt_items_rejected_quantity", "rejected_quantity >= 0 AND rejected_quantity <= received_quantity");
+
+                            t.HasCheckConstraint("ck_goods_receipt_items_replacement_requested_quantity", "replacement_requested_quantity >= 0 AND replacement_requested_quantity <= returned_rejected_quantity");
+
+                            t.HasCheckConstraint("ck_goods_receipt_items_returned_rejected_quantity", "returned_rejected_quantity >= 0 AND returned_rejected_quantity <= rejected_quantity");
                         });
                 });
 

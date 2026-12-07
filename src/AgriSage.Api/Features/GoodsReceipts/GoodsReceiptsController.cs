@@ -72,6 +72,26 @@ public sealed class GoodsReceiptsController(IGoodsReceiptService service, IGoods
     public async Task<ActionResult<GoodsReceiptResponse>> Get(Guid id, CancellationToken cancellationToken) =>
         await service.GetAsync(id, cancellationToken);
 
+    [HttpGet("returns")]
+    public Task<ReceiptReturnPage> Returns([FromQuery] ReceiptReturnListRequest request,
+        [FromServices] GoodsReceiptReturns returns, CancellationToken token) => returns.ListAsync(request, token);
+
+    [HttpPost("returns/{returnId:guid}/receipts")]
+    public Task<GoodsReceiptResponse> CreateReplacement(Guid returnId, CreateReplacementReceiptRequest request, CancellationToken token) =>
+        service.CreateReplacementAsync(returnId, request, token);
+
+    [HttpGet("returns/{returnId:guid}/order-excel")]
+    public async Task<IActionResult> ReplacementExcel(Guid returnId, CancellationToken token)
+    {
+        var file = await import.GetTemplateAsync(token, replacementReturnId: returnId);
+        return File(file.Content, file.ContentType, file.FileName);
+    }
+
+    [Authorize(Roles = ApiRoles.Manage)]
+    [HttpPost("returns/{returnId:guid}/link-receipt")]
+    public Task<ReceiptReturnView> LinkReplacement(Guid returnId, ReceiptReplacementRequest request,
+        [FromServices] GoodsReceiptReturns returns, CancellationToken token) => returns.LinkAsync(returnId, request, token);
+
     [HttpPost]
     [ProducesResponseType<GoodsReceiptResponse>(StatusCodes.Status201Created)]
     public async Task<IActionResult> Create(CreateGoodsReceiptRequest request, CancellationToken cancellationToken)
@@ -134,6 +154,10 @@ public sealed class GoodsReceiptsController(IGoodsReceiptService service, IGoods
     public Task<StockMovementResponse> ReturnToSupplier(Guid id, GoodsReceiptCorrectionRequest request,
         [FromServices] GoodsReceiptCorrections corrections, CancellationToken token) =>
         corrections.PostAsync(id, request, reverse: false, token);
+
+    [HttpPost("{id:guid}/rejected-returns"), Authorize(Roles = ApiRoles.Manage)]
+    public Task<GoodsReceiptResponse> ReturnRejected(Guid id, RejectedGoodsReturnRequest request,
+        [FromServices] RejectedGoodsReturns returns, CancellationToken token) => returns.PostAsync(id, request, token);
 
     [HttpPost("{id:guid}/reverse"), Authorize(Roles = ApiRoles.Manage)]
     public Task<StockMovementResponse> Reverse(Guid id, GoodsReceiptCorrectionRequest request,

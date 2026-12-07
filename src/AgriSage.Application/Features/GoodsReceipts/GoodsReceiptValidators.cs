@@ -12,6 +12,8 @@ public sealed class GoodsReceiptItemRequestValidator : AbstractValidator<GoodsRe
         RuleFor(r => r.StoreProductId).NotEmpty();
         RuleFor(r => r.ProductPackagingId).NotEmpty();
         RuleFor(r => r.ReceivedQuantity).GreaterThan(0);
+        RuleFor(r => r.RejectedQuantity).GreaterThanOrEqualTo(0).LessThanOrEqualTo(r => r.ReceivedQuantity);
+        RuleFor(r => r.QualityNote).MaximumLength(500);
         RuleFor(r => r.PurchaseUnitCost).MustBeMoney();
         RuleFor(r => r.SupplierLotNumber).MaximumLength(100);
         RuleFor(r => r.Note).MaximumLength(500);
@@ -23,6 +25,8 @@ public sealed class UpdateGoodsReceiptItemRequestValidator : AbstractValidator<U
     public UpdateGoodsReceiptItemRequestValidator()
     {
         RuleFor(r => r.ReceivedQuantity).GreaterThan(0);
+        RuleFor(r => r.RejectedQuantity).GreaterThanOrEqualTo(0).LessThanOrEqualTo(r => r.ReceivedQuantity);
+        RuleFor(r => r.QualityNote).MaximumLength(500);
         RuleFor(r => r.PurchaseUnitCost).MustBeMoney();
         RuleFor(r => r.SupplierLotNumber).MaximumLength(100);
         RuleFor(r => r.Note).MaximumLength(500);

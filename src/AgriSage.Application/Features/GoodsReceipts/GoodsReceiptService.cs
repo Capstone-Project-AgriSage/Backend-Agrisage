@@ -22,6 +22,54 @@ public sealed class GoodsReceiptService(
     AuditTrail? audit = null) : IGoodsReceiptService
 {
     private static readonly TimeSpan ClockTolerance = TimeSpan.FromMinutes(5);
+    private sealed record ReplacementCreateIdentity(Guid ReturnId);
+
+    public async Task<GoodsReceiptResponse> CreateReplacementAsync(Guid returnId, CreateReplacementReceiptRequest request, CancellationToken token)
+    {
+        var actor = ActorId();
+        var store = await ActiveStore.GetIdAsync(context, token);
+        await using var transaction = await context.BeginTransactionAsync(token);
+        await locks.LockStoreAsync(store, token);
+        var replay = new InventoryWriteReplay<ReplacementCreateIdentity>(context, store, actor, "REPLACEMENT_RECEIPT_CREATED", request.OperationKey, new(returnId));
+        if (await replay.FindAsync(token) is { } previous)
+        {
+            var response = await GetAsync(previous.ResultId, token);
+            await transaction.CommitAsync(token);
+            return response;
+        }
+        var original = (await GoodsReceiptReturns.ReadAsync(context, store, token)).SingleOrDefault(row => row.Id == returnId)
+            ?? throw new NotFoundException("Supplier return", returnId);
+        if (original.Resolution != "REPLACEMENT" || original.Lines.All(line => line.RemainingBaseQuantity == 0))
+            throw new BusinessRuleException("Yêu cầu không còn số lượng cần giao bù.");
+        var drafts = await context.AuditLogs.AsNoTracking().Where(log => log.StoreId == store && log.Action == "REPLACEMENT_RECEIPT_CREATED")
+            .Select(log => new {log.EntityId, log.NewValues}).ToListAsync(token);
+        var linkedIds = drafts.Where(log => System.Text.Json.JsonSerializer.Deserialize<ReplacementReceiptOrigin>(log.NewValues!,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!.ReturnId == returnId).Select(log => log.EntityId).ToArray();
+        var existing = await context.GoodsReceipts.AsNoTracking().Where(receipt => receipt.StoreId == store && linkedIds.Contains(receipt.Id) &&
+            (receipt.Status == GoodsReceiptStatus.Draft || receipt.Status == GoodsReceiptStatus.Rejected || receipt.Status == GoodsReceiptStatus.PendingApproval))
+            .Select(receipt => (Guid?)receipt.Id).FirstOrDefaultAsync(token);
+        Guid id;
+        if (existing is { } draftId) id = draftId;
+        else
+        {
+            var originalPlanId = await context.GoodsReceipts.AsNoTracking().Where(receipt => receipt.Id == original.ReceiptId && receipt.StoreId == store)
+                .Select(receipt => receipt.PurchasePlanId).SingleAsync(token);
+            var receivingPlanId = originalPlanId is { } planId &&
+                await context.PurchasePlans.AsNoTracking().AnyAsync(plan => plan.Id == planId && plan.StoreId == store &&
+                    (plan.Status == "ORDERED" || plan.Status == "PARTIALLY_RECEIVED"), token) ? originalPlanId : null;
+            var created = await CreateAsync(new CreateGoodsReceiptRequest(original.SupplierId,
+                Note: $"Giao bù cho {original.ReturnNumber} · Phiếu nhập gốc {original.ReceiptNumber}", PurchasePlanId: receivingPlanId), GoodsReceiptSourceType.Manual, null, token);
+            id = created.Id;
+            if (audit is null) throw new BusinessRuleException("Không thể lưu nguồn phiếu giao bù.");
+            audit.Record("REPLACEMENT_RECEIPT_CREATED", "GOODS_RECEIPT", id, store,
+                newValues: new ReplacementReceiptOrigin(returnId, original.ReceiptId, original.ReceiptNumber));
+        }
+        replay.Record(id, clock.UtcNow);
+        await context.SaveChangesAsync(token);
+        var result = await GetAsync(id, token);
+        await transaction.CommitAsync(token);
+        return result;
+    }
 
     public async Task<GoodsReceiptResponse> CreateAsync(CreateGoodsReceiptRequest request, CancellationToken cancellationToken)
     {
@@ -137,6 +185,8 @@ public sealed class GoodsReceiptService(
             .Select(p => new { p.Id, Unit = p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "" })
             .ToDictionaryAsync(p => p.Id, p => p.Unit, cancellationToken);
         var packagingMetadata = await InventoryQuantityReadModel.LoadAsync(context, itemProducts, BusinessCalendar.Today(clock.UtcNow), cancellationToken);
+        var allocated = (await GoodsReceiptReturns.LinksAsync(context, storeId, cancellationToken)).SelectMany(link => link.Lines)
+            .GroupBy(line => line.ReceiptItemId).ToDictionary(group => group.Key, group => group.Sum(line => line.BaseQuantity));
         var items = receipt.Items.OrderBy(i => i.Id).Select(i => new GoodsReceiptItemResponse(
             i.Id, i.StoreProductId, i.StoreProduct.Product.Sku, i.StoreProduct.Product.Name, i.ProductPackagingId,
             i.ProductPackaging.Unit.Name,
@@ -145,7 +195,9 @@ public sealed class GoodsReceiptService(
             i.BaseQuantity, i.PurchaseUnitCost, i.BaseUnitCost, i.LineTotalAmount, i.SupplierLotNumber, i.ManufacturingDate,
             i.ExpiryDate, i.InventoryLotId, i.Note, returned.GetValueOrDefault(i.Id), baseUnits.GetValueOrDefault(i.StoreProductId) ?? "",
             i.ProductPackaging.Unit.Code, InventoryPackagingSnapshots.ForTransaction(
-                packagingMetadata.GetValueOrDefault(i.StoreProductId)?.DisplayPackaging, i.ProductPackaging.Unit.Code, i.ConversionToBaseSnapshot))).ToList();
+                packagingMetadata.GetValueOrDefault(i.StoreProductId)?.DisplayPackaging, i.ProductPackaging.Unit.Code, i.ConversionToBaseSnapshot),
+            i.RejectedQuantity, i.AcceptedQuantity, i.QualityNote,
+            i.ReturnedRejectedQuantity, i.ReplacementRequestedQuantity, i.PendingRejectedQuantity, allocated.GetValueOrDefault(i.Id))).ToList();
 
         List<PlannedReceiptItem> plannedItems = [];
         if (receipt.PurchasePlanId is { } planId && receipt.Status is (GoodsReceiptStatus.Draft or GoodsReceiptStatus.Rejected))
@@ -168,6 +220,23 @@ public sealed class GoodsReceiptService(
                                       line.EstimatedUnitCost)).ToListAsync(cancellationToken);
         }
 
+        var replacementOrigin = await GoodsReceiptReturns.OriginAsync(context, storeId, receipt.Id, cancellationToken);
+        if (replacementOrigin is not null && receipt.Status is (GoodsReceiptStatus.Draft or GoodsReceiptStatus.Rejected))
+        {
+            var demand = (await GoodsReceiptReturns.ReadAsync(context, storeId, cancellationToken)).Single(row => row.Id == replacementOrigin.ReturnId);
+            var demandIds = demand.Lines.Where(line => line.RemainingBaseQuantity > 0).Select(line => line.ReceiptItemId).ToArray();
+            var originals = await context.GoodsReceiptItems.AsNoTracking().Where(item => demandIds.Contains(item.Id))
+                .Include(item => item.StoreProduct).ThenInclude(product => product.Product)
+                .Include(item => item.ProductPackaging).ThenInclude(pack => pack.Unit).ToListAsync(cancellationToken);
+            plannedItems = originals.GroupBy(item => new {item.StoreProductId, item.ProductPackagingId}).Where(group => !items.Any(item => item.StoreProductId == group.Key.StoreProductId))
+                .Select(group => {
+                    var first = group.First();
+                    var quantity = demand.Lines.Where(line => group.Any(item => item.Id == line.ReceiptItemId)).Sum(line => line.RemainingBaseQuantity);
+                    return new PlannedReceiptItem(first.StoreProductId, first.StoreProduct.ProductId, first.ProductPackagingId,
+                        first.StoreProduct.Product.Name, first.StoreProduct.Product.Sku, first.ProductPackaging.PackagingName ?? first.ProductPackaging.Unit.Name,
+                        "", quantity, quantity / first.ConversionToBaseSnapshot, first.PurchaseUnitCost);
+                }).ToList();
+        }
         var approvalHistory = await ApprovalEvent.ReadAsync(context, receipt.StoreId, receipt.Id, "GOODS_RECEIPT",
             cancellationToken, "GOODS_RECEIPT_SUBMITTED", "GOODS_RECEIPT_REJECTED",
             "GOODS_RECEIPT_CONFIRMED");
@@ -177,7 +246,8 @@ public sealed class GoodsReceiptService(
             receipt.SupplierInvoiceDate, receipt.ReceivedAt, receipt.ReceivedBy, EnumText.Format(receipt.SourceType),
             EnumText.Format(receipt.Status), receipt.SubtotalAmount, receipt.TotalAmount, receipt.Note, receipt.ConfirmedAt,
             receipt.ConfirmedBy, receipt.CancelledAt, receipt.CancelledBy, receipt.CancelReason, movementId, items,
-            receipt.SupplierDeliveryReference, receipt.PurchasePlanId, corrections, receipt.RejectionReason, approvalHistory, receipt.CreatedBy, plannedItems);
+            receipt.SupplierDeliveryReference, receipt.PurchasePlanId, corrections, receipt.RejectionReason, approvalHistory, receipt.CreatedBy, plannedItems,
+            replacementOrigin?.ReturnId, replacementOrigin?.OriginalReceiptId, replacementOrigin?.OriginalReceiptNumber);
     }
 
     public async Task<PagedResult<GoodsReceiptListItem>> ListAsync(GoodsReceiptListRequest request, CancellationToken cancellationToken)
@@ -224,9 +294,24 @@ public sealed class GoodsReceiptService(
             })
             .ToListAsync(cancellationToken);
 
-        var items = rows.Select(r => new GoodsReceiptListItem(
+        var rowIds = rows.Select(row => row.Id).ToArray();
+        var pending = await context.GoodsReceiptItems.AsNoTracking().Where(item => rowIds.Contains(item.GoodsReceiptId) && item.RejectedQuantity > item.ReturnedRejectedQuantity)
+            .Select(item => new { item.GoodsReceiptId, item.ProductPackaging.Unit.Code, Quantity = item.RejectedQuantity - item.ReturnedRejectedQuantity })
+            .ToListAsync(cancellationToken);
+        var returns = await GoodsReceiptReturns.ReadAsync(context, storeId, cancellationToken);
+        var items = rows.Select(r =>
+        {
+            var replacements = returns.Where(row => row.ReceiptId == r.Id && row.Resolution == "REPLACEMENT").SelectMany(row => row.Lines).ToArray();
+            var remaining = replacements.GroupBy(line => line.UnitCode).Select(group => new ReceiptPendingQuantity(group.Key,
+                group.Sum(line => (decimal)line.RemainingBaseQuantity / line.ConversionToBase))).Where(line => line.Quantity > 0).ToArray();
+            var replacementStatus = replacements.Length == 0 ? null : remaining.Length == 0 ? "COMPLETED" :
+                replacements.Any(line => line.DeliveredBaseQuantity > 0) ? "PARTIAL" : "WAITING";
+            return new GoodsReceiptListItem(
             r.Id, r.ReceiptNumber, r.SupplierId, r.SupplierName, r.SupplierInvoiceNumber, r.ReceivedAt,
-            EnumText.Format(r.Status), r.TotalAmount, r.ItemCount)).ToList();
+            EnumText.Format(r.Status), r.TotalAmount, r.ItemCount,
+            pending.Where(line => line.GoodsReceiptId == r.Id).GroupBy(line => line.Code)
+                .Select(group => new ReceiptPendingQuantity(group.Key, group.Sum(line => line.Quantity))).ToArray(), replacementStatus, remaining);
+        }).ToList();
 
         return new PagedResult<GoodsReceiptListItem>(items, request.Page, request.PageSize, total);
     }
@@ -258,11 +343,12 @@ public sealed class GoodsReceiptService(
                 ?? throw new NotFoundException("Goods receipt item", itemId);
 
             var line = new GoodsReceiptItemRequest(item.StoreProductId, item.ProductPackagingId, request.ReceivedQuantity,
-                request.PurchaseUnitCost, request.SupplierLotNumber, request.ManufacturingDate, request.ExpiryDate, request.Note);
+                request.PurchaseUnitCost, request.SupplierLotNumber, request.ManufacturingDate, request.ExpiryDate, request.Note,
+                request.RejectedQuantity, request.QualityNote);
             Check(receipt, item.StoreProduct, item.ProductPackaging, line, BusinessCalendar.Today(clock.UtcNow), itemId);
             receipt.UpdateItem(
                 itemId, request.ReceivedQuantity, request.PurchaseUnitCost, Texts.Clean(request.SupplierLotNumber),
-                request.ManufacturingDate, request.ExpiryDate, Texts.Clean(request.Note));
+                request.ManufacturingDate, request.ExpiryDate, Texts.Clean(request.Note), request.RejectedQuantity, Texts.Clean(request.QualityNote));
             return Task.CompletedTask;
         }, cancellationToken);
 
@@ -368,7 +454,7 @@ public sealed class GoodsReceiptService(
         Check(receipt, storeProduct, packaging, request, today);
         receipt.AddItem(
             storeProduct, packaging, request.ReceivedQuantity, request.PurchaseUnitCost, Texts.Clean(request.SupplierLotNumber),
-            request.ManufacturingDate, request.ExpiryDate, Texts.Clean(request.Note));
+            request.ManufacturingDate, request.ExpiryDate, Texts.Clean(request.Note), request.RejectedQuantity, Texts.Clean(request.QualityNote));
     }
 
     private static void Check(
@@ -387,6 +473,10 @@ public sealed class GoodsReceiptService(
         }
         if (item.ReceivedQuantity <= 0 || item.ReceivedQuantity > long.MaxValue / packaging.ConversionToBase)
             throw new BusinessRuleException("The quantity exceeds the allowed limit for this packaging.");
+        if (item.RejectedQuantity < 0 || item.RejectedQuantity > item.ReceivedQuantity)
+            throw new BusinessRuleException("Số lượng lỗi phải từ 0 đến số lượng thực nhận.");
+        if (item.QualityNote?.Length > 500)
+            throw new BusinessRuleException("Ghi chú chất lượng tối đa 500 ký tự.");
         var previousAmount = receipt.Items.FirstOrDefault(existing => existing.Id == exceptItem)?.LineTotalAmount ?? 0m;
         var availableAmount = ReceiptImportChecks.MaxAmount - (receipt.SubtotalAmount - previousAmount);
         if (item.PurchaseUnitCost < 0 || item.PurchaseUnitCost > availableAmount / item.ReceivedQuantity)
@@ -394,7 +484,8 @@ public sealed class GoodsReceiptService(
         var duplicate = ReceiptImportChecks.DuplicateKey(item);
         if (receipt.Items.Any(existing => existing.Id != exceptItem && ReceiptImportChecks.DuplicateKey(
             new GoodsReceiptItemRequest(existing.StoreProductId, existing.ProductPackagingId, existing.ReceivedQuantity,
-                existing.PurchaseUnitCost, existing.SupplierLotNumber, existing.ManufacturingDate, existing.ExpiryDate)) == duplicate))
+                existing.PurchaseUnitCost, existing.SupplierLotNumber, existing.ManufacturingDate, existing.ExpiryDate,
+                RejectedQuantity: existing.RejectedQuantity)) == duplicate))
             throw new BusinessRuleException("Duplicate receipt line.");
     }
 

@@ -68,7 +68,9 @@ public class InitialCreateMigrationTests
                 "20261205150929_AutomaticSafetyStock",
                 "20261205181203_SharedCropSeasonCalendar",
                 "20261206050926_ReturnInspectionCompensationPolicy",
-                "20261207073829_StoreInformationPermissions"
+                "20261207072947_GoodsReceiptQualityInspection",
+                "20261207073829_StoreInformationPermissions",
+                "20261207081432_RejectedGoodsSupplierHandling"
             ],
             context.Database.GetMigrations());
     }
@@ -86,6 +88,29 @@ public class InitialCreateMigrationTests
                 Assert.Equal("condition_status IN ('PENDING_INSPECTION', 'RESELLABLE', 'DAMAGED', 'EXPIRED', 'UNUSABLE', 'STORE_FAULT')", check.Sql);
             });
         Assert.DoesNotContain(migration.UpOperations, operation => operation is SqlOperation or AddColumnOperation or DropColumnOperation);
+    }
+
+    [Fact]
+    public void Receipt_quality_migration_preserves_history_and_bounds_rejected_quantities()
+    {
+        var migration = new GoodsReceiptQualityInspection();
+        var columns = migration.UpOperations.OfType<AddColumnOperation>().ToDictionary(column => column.Name);
+        Assert.Equal(0L, columns["rejected_quantity"].DefaultValue);
+        Assert.True(columns["quality_note"].IsNullable);
+        Assert.Contains(migration.UpOperations.OfType<AddCheckConstraintOperation>(), check =>
+            check.Sql.Contains("rejected_quantity >= 0") && check.Sql.Contains("rejected_quantity <= received_quantity"));
+        Assert.DoesNotContain(migration.UpOperations, operation => operation is DropColumnOperation or DropTableOperation or UpdateDataOperation);
+    }
+
+    [Fact]
+    public void Rejected_goods_handling_migration_defaults_counters_to_zero_and_bounds_them()
+    {
+        var ops = new RejectedGoodsSupplierHandling().UpOperations;
+        Assert.Equal(2, ops.OfType<AddColumnOperation>().Count());
+        Assert.All(ops.OfType<AddColumnOperation>(), column => Assert.Equal(0L, column.DefaultValue));
+        Assert.Contains(ops.OfType<AddCheckConstraintOperation>(), check => check.Sql.Contains("returned_rejected_quantity <= rejected_quantity"));
+        Assert.Contains(ops.OfType<AddCheckConstraintOperation>(), check => check.Sql.Contains("replacement_requested_quantity <= returned_rejected_quantity"));
+        Assert.DoesNotContain(ops, operation => operation is DropColumnOperation or DropTableOperation or UpdateDataOperation);
     }
 
     [Fact]

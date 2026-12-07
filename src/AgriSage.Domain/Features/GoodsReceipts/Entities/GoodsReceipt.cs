@@ -128,7 +128,7 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         string? supplierLotNumber = null,
         DateOnly? manufacturingDate = null,
         DateOnly? expiryDate = null,
-        string? note = null)
+        string? note = null, long rejectedQuantity = 0, string? qualityNote = null)
     {
         EnsureEditable();
 
@@ -149,7 +149,7 @@ public sealed class GoodsReceipt : SoftDeletableEntity
             supplierLotNumber,
             manufacturingDate,
             expiryDate,
-            note);
+            note, rejectedQuantity, qualityNote);
 
         _items.Add(item);
         RecalculateTotals();
@@ -164,12 +164,12 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         string? supplierLotNumber,
         DateOnly? manufacturingDate,
         DateOnly? expiryDate,
-        string? note)
+        string? note, long rejectedQuantity = 0, string? qualityNote = null)
     {
         EnsureEditable();
 
         GetActiveItem(itemId)
-            .Update(receivedQuantity, purchaseUnitCost, supplierLotNumber, manufacturingDate, expiryDate, note);
+            .Update(receivedQuantity, purchaseUnitCost, supplierLotNumber, manufacturingDate, expiryDate, note, rejectedQuantity, qualityNote);
 
         RecalculateTotals();
     }
@@ -202,6 +202,13 @@ public sealed class GoodsReceipt : SoftDeletableEntity
         Status = GoodsReceiptStatus.Rejected;
     }
 
+    public void ReturnRejected(Guid itemId, long quantity, bool requestReplacement)
+    {
+        if (Status != GoodsReceiptStatus.Confirmed)
+            throw new DomainException("Chỉ xử lý hàng lỗi trên phiếu đã xác nhận.");
+        GetActiveItem(itemId).ReturnRejected(quantity, requestReplacement);
+    }
+
     // The Inventory Lot of every active item is resolved by the confirmation workflow and passed in (item id → lot id);
     // an item without a lot, or an unknown item id, is rejected before anything changes.
     public void Confirm(Guid confirmedBy, DateTimeOffset confirmedAt, IReadOnlyDictionary<Guid, Guid> inventoryLotIdsByItemId)
@@ -219,12 +226,12 @@ public sealed class GoodsReceipt : SoftDeletableEntity
             throw new DomainException($"Goods receipt '{ReceiptNumber}': a lot was supplied for an unknown item.");
         }
 
-        if (activeItems.Any(i => !inventoryLotIdsByItemId.ContainsKey(i.Id)))
+        if (activeItems.Any(i => i.AcceptedQuantity > 0 && !inventoryLotIdsByItemId.ContainsKey(i.Id)))
         {
             throw new DomainException($"Goods receipt '{ReceiptNumber}': every item needs an inventory lot to be confirmed.");
         }
 
-        foreach (var item in activeItems)
+        foreach (var item in activeItems.Where(i => i.AcceptedQuantity > 0))
         {
             item.AssignLot(inventoryLotIdsByItemId[item.Id]);
         }

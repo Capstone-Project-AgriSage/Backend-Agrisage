@@ -12,7 +12,8 @@ namespace AgriSage.Application.Features.GoodsReceipts;
 
 public sealed record SupplierReturnLine(Guid ReceiptItemId, long BaseQuantity);
 public sealed record GoodsReceiptCorrectionRequest(string Reason, Guid OperationKey, IReadOnlyList<SupplierReturnLine>? Lines = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Resolution = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Resolution = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? ExpectedOn = null);
 public sealed record ReceiptCorrectionView(Guid Id, string MovementNumber, string ReasonCode, DateTimeOffset? PostedAt);
 
 public sealed class GoodsReceiptCorrections(IAgriSageDbContext context, IRowLockService locks,
@@ -29,6 +30,8 @@ public sealed class GoodsReceiptCorrections(IAgriSageDbContext context, IRowLock
             throw new BusinessRuleException("Select return lines, or reverse the entire receipt.");
         var actor = InventoryActors.Require(user, manage: true);
         var store = await ActiveStore.GetIdAsync(context, token);
+        if (request.ExpectedOn.HasValue && (reverse || request.Resolution != "REPLACEMENT" || request.ExpectedOn < BusinessCalendar.Today(clock.UtcNow)))
+            throw new BusinessRuleException("Ngày dự kiến chỉ áp dụng cho giao bù và không được trước hôm nay.");
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockStoreAsync(store, token);
         await locks.LockGoodsReceiptAsync(receiptId, token);
@@ -46,11 +49,18 @@ public sealed class GoodsReceiptCorrections(IAgriSageDbContext context, IRowLock
             ?? throw new NotFoundException("Goods receipt", receiptId);
         if (receipt.Status != GoodsReceiptStatus.Confirmed)
             throw new BusinessRuleException("Only confirmed receipts can be returned or reversed.");
+        if (reverse && receipt.Items.Any(item => item.ReturnedRejectedQuantity > 0))
+            throw new BusinessRuleException("Phiếu đã xử lý hàng lỗi, không thể đảo phiếu nhập.");
+        var replacementLinks = await GoodsReceiptReturns.LinksAsync(context, store, token);
+        var allocated = replacementLinks.SelectMany(link => link.Lines).GroupBy(line => line.ReceiptItemId)
+            .ToDictionary(group => group.Key, group => group.Sum(line => line.BaseQuantity));
+        if (reverse && receipt.Items.Any(item => allocated.ContainsKey(item.Id)))
+            throw new BusinessRuleException("Phiếu đã liên kết giao bù, không thể đảo phiếu nhập.");
         var source = await context.StockMovements.SingleOrDefaultAsync(m =>
             m.GoodsReceiptId == receiptId && m.MovementType == StockMovementType.StockIn && m.Status == StockMovementStatus.Posted, token)
             ?? throw new BusinessRuleException("The receipt has no posted stock entry.");
 
-        var lines = reverse ? receipt.Items.Select(i => new SupplierReturnLine(i.Id, i.BaseQuantity)).ToArray()
+        var lines = reverse ? receipt.Items.Where(i => i.BaseQuantity > 0).Select(i => new SupplierReturnLine(i.Id, i.BaseQuantity)).ToArray()
             : request.Lines!.ToArray();
         if (lines.Any(line => line.BaseQuantity <= 0) || lines.Select(line => line.ReceiptItemId).Distinct().Count() != lines.Length)
             throw new BusinessRuleException("Each receipt line must appear once, with a positive quantity.");
@@ -75,7 +85,7 @@ public sealed class GoodsReceiptCorrections(IAgriSageDbContext context, IRowLock
             select item.Id).AnyAsync(token)))
             throw new BusinessRuleException("This receipt cannot be reversed after a subsequent lot movement. Review the ledger and use a supplier return where appropriate.");
         if (lines.Any(line => line.BaseQuantity > receiptItems[line.ReceiptItemId].BaseQuantity -
-            previousReturns.GetValueOrDefault(line.ReceiptItemId)))
+            previousReturns.GetValueOrDefault(line.ReceiptItemId) - allocated.GetValueOrDefault(line.ReceiptItemId)))
             throw new BusinessRuleException("A return exceeds the remaining quantity of its receipt line.");
 
         var lots = await context.InventoryLots.Include(lot => lot.Balance).Where(lot => ids.Contains(lot.Id))
@@ -109,7 +119,7 @@ public sealed class GoodsReceiptCorrections(IAgriSageDbContext context, IRowLock
         movement.Post(actor, now);
         context.StockMovements.Add(movement);
         replay.Record(movement.Id, now);
-        audit.Record(kind, "GOODS_RECEIPT", receiptId, store, newValues: new { movement.Id, receipt.PurchasePlanId, lines, request.Resolution }, reason: reason);
+        audit.Record(kind, "GOODS_RECEIPT", receiptId, store, newValues: new { movement.Id, receipt.PurchasePlanId, lines, request.Resolution, request.ExpectedOn }, reason: reason);
         await context.SaveChangesAsync(token);
         var response = await inventory.GetMovementAsync(movement.Id, token);
         await transaction.CommitAsync(token);
