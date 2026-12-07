@@ -7298,6 +7298,13 @@ refund_method = 'BANK_TRANSFER'. Existing rows stay IN_STORE. AT_HOME keeps its 
 return (sales_returns collection columns, sales_return_pickups), its delivery on the replacement order (orders,
 deliveries) and its money on payments / refunds; no other table changes. Bank details are personal data: returned only
 in exchange detail to the owning Farmer and staff with EXCHANGES.READ, never logged.
+One-trip exchange and settlement by the original payment (2026-12-07, api-flows/EXCHANGES.md), migration
+`ExchangeOneTrip`, appends to sales_exchanges: `one_trip` boolean NOT NULL DEFAULT false; `original_settlement`
+varchar(20) NULL (CHECK IN ('CREDIT','ONLINE','CASH')); `payment_due_at` / `payment_reminded_at` timestamptz NULL;
+`door_decided_by` uuid NULL FK users (NoAction); `door_failure_reason` varchar(1000) NULL; `door_proof_url` varchar(1000)
+NULL. CHECKs: one_trip ⇒ method = 'AT_HOME'; door_failure_reason / door_proof_url set only on a REJECTED one-trip exchange
+with door_decided_by; the completion CHECK lets a not-yet-completed one-trip exchange hold replacement_order_id. Existing
+rows stay two-trip with original_settlement NULL (earlier rules). No other table changes.
 
 ## Automatic debt SMS extension (2026-11-25)
 

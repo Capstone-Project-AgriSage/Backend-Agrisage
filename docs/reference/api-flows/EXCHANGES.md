@@ -225,11 +225,11 @@ pending with the right `remainingToPay`, a (simulated) payOS payment then confir
 < 0 transfer needs screenshot and reference and completes at once; replacement order cancel refused; repeated
 completion returns the completed result; `IN_STORE` and old clients unchanged.
 
-## Proposed change: settle by the original order's payment, exchange at home in one trip (2026-12-07)
+## Approved extension: settle by the original order's payment, exchange at home in one trip (2026-12-07)
 
-Status: **proposed** — decided by the user on 2026-12-07, waiting for team review. Contracts, schema and code follow in
-later PRs after this section is approved. Where this section conflicts with the sections above, this section wins once
-approved.
+Decided by the user on 2026-12-07 (docs PR #78); implemented in the backend with migration `ExchangeOneTrip`. Where this
+section conflicts with the sections above, this section wins. Exchanges created before it (`originalSettlement` null)
+keep the earlier rules; two-trip `AT_HOME` exchanges already in progress finish on the old flow.
 
 ### Why
 
@@ -254,11 +254,16 @@ for payment after the old goods are already at the store.
 | payOS (online) | Paid by payOS **before** the goods go out | Store transfers the money itself and records the screenshot + reference |
 | Cash at the counter | At home: payOS before the goods go out. At the counter: cash | At home: cash through the driver (recipient signs) or bank transfer, Farmer's choice. At the counter: cash |
 
+At the counter every non-debt difference is cash, whatever the original (the Farmer is there).
+
 Difference = 0: the replacement is paid by exchange credit, for every settlement.
 
-For `CREDIT`, the replacement order is a `CREDIT` order: the return value is posted to the original debt first (existing
-rule), the leftover exchange credit pays the replacement (`EXCHANGE_CREDIT`), and the unpaid rest becomes debt on
-successful fulfillment (existing debt rule). Examples, return value 300k:
+For every exchange under these rules the **exchange credit pays the replacement first** (`EXCHANGE_CREDIT`, up to the
+return value); only the return value the replacement does not use is posted to the original order's debt
+(`DebtReturnPosting`, capped), and what that debt cannot take is refunded. This replaces "debt first" for exchanges; plain
+returns keep it. For a `CREDIT` original with difference > 0 the replacement is a `CREDIT` order and the unpaid rest
+becomes a new debt on successful fulfillment (existing debt rule); otherwise the replacement is `FULL_PAYMENT`.
+Examples, return value 300k:
 
 | Debt before | Replacement | Result |
 |---|---|---|
@@ -266,16 +271,18 @@ successful fulfillment (existing debt rule). Examples, return value 300k:
 | 500k | 200k | debt 400k |
 | 50k | 200k | debt 0, store transfers 50k |
 
-**Credit limit.** If the Farmer's credit exposure after the exchange (outstanding debt + active credit reservations −
-return value + replacement value) would exceed the credit limit, the exchange is **refused** (422). Checked at approval
-and again when the exchange completes.
+**Credit limit.** A difference added to debt must fit the available credit (limit − outstanding debt − active credit
+reservations); otherwise the exchange is **refused** (422, `errors.credit`). Checked on create and approval, and again
+under the customer lock when the `CREDIT` replacement is confirmed (credit reservation).
 
 ### Exchange at home in one trip (Farmer app)
 
 The Farmer app offers only exchange at home. The driver brings the new goods and takes the old ones in the same visit.
 
-1. **Request** (Farmer app): old lines, replacement lines, delivery address, and — only if the store may owe cash on a
-   cash-at-counter original — the refund choice (cash via driver or bank transfer + bank details).
+1. **Request** (Farmer app): old lines (all of them go back: all or nothing), replacement lines, the address, and the
+   refund choice. The difference is known now and returned as `difference`. When the store will owe money on an
+   `ONLINE` original, or on a `CREDIT` original whose outstanding debt cannot take it, the refund must be
+   `BANK_TRANSFER` with the bank details (422 `errors.refundMethod` otherwise).
 2. **Approve** (owner/admin): stock check and credit-limit check. The replacement DELIVERY order is created.
 3. **Pay first** if difference > 0 and the original is not `CREDIT`: the Farmer pays the difference by payOS from the
    order. The order is confirmed (FEFO reservation) only once paid (rule D3). Unpaid after **3 days** → the exchange and
@@ -291,9 +298,11 @@ The Farmer app offers only exchange at home. The driver brings the new goods and
    - **Not exchanged** (option A — all or nothing): any old item fails → no exchange this trip. Reason + photo required.
      The driver brings the new goods back; the replacement order and the exchange are cancelled, the reservation is
      released, and a payOS payment already made is refunded by bank transfer (screenshot + reference).
-6. **Back at the store**: staff receive the old goods into stock (RESTOCK as RESELLABLE). Goods accepted at the door are
-   accepted: the value is not changed afterwards. A defect found later is the store's loss and is handled as a stock
-   write-off, not by reopening the exchange.
+6. **Old goods into stock**: on "exchange done" the old goods are restocked (RETURN_IN, RESELLABLE at the original cost)
+   in the same transaction. Goods accepted at the door are accepted: the value is not changed afterwards. A defect found
+   back at the store is the store's loss and is handled as a stock write-off, not by reopening the exchange.
+7. **Transfer owed by the store** (`ONLINE`, or `CREDIT` above the debt): a PENDING bank-transfer refund; staff transfer
+   it and record the reference and screenshot with `POST /api/exchanges/{id}/complete-refund`. The return completes then.
 
 ### At the counter (staff)
 
@@ -301,18 +310,43 @@ The Farmer comes to the store without an app request: staff create the exchange 
 inspect and complete it in one sitting (as `IN_STORE` today). Money per the table above; a refund is cash at the counter.
 Farmer-Web keeps its current `IN_STORE` / `AT_HOME` choice for now (focus on the mobile app).
 
-### What changes
+### Contract
 
-- Backend: settlement chosen from the original order; `CREDIT` replacement orders; credit-limit check; one-trip
-  `AT_HOME` (approve creates the replacement order, payOS before dispatch, "exchange done" / "not exchanged" on the
-  delivery attempt, auto-cancel of unpaid requests); payOS refund recorded on "not exchanged".
-- Schema (DATABASE_DESIGN, Exchange extension; one reviewed migration): door result, failure reason and photo, the staff
-  member who decided on the call, payment deadline. Exact columns in the schema PR.
+- **Exchange create / method change**: unchanged fields; `AT_HOME` now means one trip. Pickup routes
+  (`assign-pickup`, `cancel-pickup`), `receive`, inspection and `complete` are refused for a one-trip exchange (422).
+- **Approve** (one trip): creates the replacement DELIVERY order (`replacement` in the response): `CONFIRMED`, or
+  `PENDING_CONFIRMATION` with `remainingToPay` = difference and `settlement.paymentDueAt` (payOS from the order; staff
+  confirm it once paid, as before). `EXCHANGE_PAYMENT_REQUIRED` tells the Farmer, again after 1 day.
+- **Cancel** (staff, approved one trip): voids the replacement order first; refused while a delivery note of it is open.
+- `ExchangeResponse.settlement`: `{ oneTrip, originalSettlement (CREDIT | ONLINE | CASH | null), paymentDueAt,
+  doorDecidedByName, doorFailureReason, doorProofUrl (staff only), transferDue, cashAtDoor }`.
+- `POST /api/exchanges/{id}/complete-refund` (`EXCHANGES.COMPLETE`): `{ settlementReference, refundProofUrl }` → completes
+  the pending bank-transfer refund of a completed exchange.
+- **Delivery** (FLOW_2 F2.6): `DeliveryResponse.exchange` = `{ exchangeId, returnNumber, oldItems: [{ productName,
+  packagingName, quantity }], cashAtDoor, deciders: [{ userId, fullName, role }] }` on the delivery of a one-trip
+  replacement, null otherwise. `CompleteAttemptRequest.exchangeDecidedBy` (a STORE_OWNER / SALES_STAFF user of the
+  store) is required for both outcomes:
+  - exchange done: every allocation delivered in full (422 otherwise), receiver + proof photo as usual, and
+    `cashHandedOver` + `signatureImageUrl` when `cashAtDoor` > 0;
+  - not exchanged: nothing delivered, `failureReasonCode` `EXCHANGE_REFUSED` (new code, only for these deliveries),
+    `note` (why) and `proofImageUrl` (photo of the old goods). The attempt fails, the delivery note, the replacement order
+    (stock and credit reservations released, exchange credit given back noncash, a payOS payment → a PENDING
+    bank-transfer cancellation refund) and the exchange (`REJECTED`, its return `CANCELLED`) end in the same transaction.
+- **Auto-cancel**: background task `ExpireUnpaidExchanges` (hourly; `BackgroundJobs:ExpireUnpaidExchanges`, default on)
+  cancels a one-trip exchange whose replacement is still unpaid 3 days after approval (`ORDER_CANCELLED` automatic).
+
+### Schema
+
+Migration `ExchangeOneTrip` (additive): `sales_exchanges.one_trip` (bool, default false), `original_settlement`
+(varchar 20, CHECK CREDIT/ONLINE/CASH), `payment_due_at`, `payment_reminded_at`, `door_decided_by` (FK users),
+`door_failure_reason`, `door_proof_url`; CHECKs `one_trip_method` and `door_refusal`; the `completion` CHECK lets a
+one-trip exchange hold its replacement before completion. The downgrade refuses once such exchanges exist.
+
+### Still to do in the clients
 - Farmer app: remove the "bring to store" choice; show "pay the difference" before delivery and the door result.
 - Delivery app: on an exchange delivery, "Exchange done" / "Not exchanged" with reason and photo, cash handover +
   signature when a cash refund is due.
 - Management web: counter exchange in one sitting; credit-limit message; exchange deliveries and their door results.
-- Two-trip `AT_HOME` exchanges already in progress finish on the old flow.
 
 ### Decided details (user, 2026-12-07)
 

@@ -612,6 +612,14 @@ that delivers goods while that refund is `PENDING` needs `cashHandedOver = true`
 refund (reference = delivery number, proof = the signature) and, when its refunds are complete, the return complete in
 the attempt's transaction (locks: order → return). Other deliveries ignore both fields.
 
+**One-trip exchange at home (2026-12-07, EXCHANGES.md "settle by the original order's payment").** `DeliveryResponse`
+appends `exchange` (old goods to take back, `cashAtDoor`, `deciders`) on the delivery of a one-trip replacement.
+`CompleteAttemptRequest` appends `exchangeDecidedBy` (STORE_OWNER / SALES_STAFF user who checked the old goods on a video
+call). Exchange done = every allocation delivered in full; then the exchange's return is received, accepted, restocked
+and settled in the attempt's transaction. `failureReasonCode` gains `EXCHANGE_REFUSED` (only for these deliveries, with a
+note and a photo): the attempt fails and the delivery note, the replacement order and the exchange are cancelled in the
+same transaction (no incident is opened). Locks: replacement order → delivery → original order → return.
+
 ---
 
 ## 9. F2.7 — Delivery tracking and delivery report (new) — done
