@@ -16,6 +16,13 @@ internal static class GeneralModelPrompt
     // The label a model gives when the photo is not a leaf of the chosen crop, or cannot be read.
     public const string NoneLabel = "NONE";
 
+    // What the model says about the photo before it chooses a label (D21). Anything but OK makes the answer NONE, whatever
+    // label the model gave, so an unrelated or unreadable photo never names a disease.
+    public const string PhotoOk = "OK";
+
+    public static readonly IReadOnlyList<string> PhotoChecks =
+        [PhotoOk, "NOT_THIS_CROP", "NOT_A_PLANT", "BLURRED", "TOO_DARK", "TOO_FAR"];
+
     // Kept identical across calls (no case data), so a provider can cache it.
     public const string SystemPrompt = """
         You identify plant diseases from one photo for a farm-supply store in Vietnam.
@@ -23,6 +30,10 @@ internal static class GeneralModelPrompt
         crop from the store's knowledge base (code, Vietnamese name, symptoms) and HEALTHY.
 
         Rules:
+        - First check the photo itself and set "photoCheck": OK when it clearly shows a leaf, stem, fruit or root of the
+          chosen crop, close and sharp enough to judge; NOT_THIS_CROP when it shows another plant; NOT_A_PLANT when it shows
+          no plant (a hand, an object, a screen, a document); BLURRED, TOO_DARK or TOO_FAR when the crop is there but the
+          signs cannot be read. Judge this before choosing a label. When it is not OK, answer NONE.
         - Answer only with a code from the list, or NONE when the photo is not a leaf, stem or fruit of the chosen crop, is too
           dark, blurred or far away to judge, or shows a problem that is not in the list.
         - "confidence" is your honest probability (0 to 1) that "label" is right. Give a low value when symptoms are faint or
@@ -95,15 +106,21 @@ internal static class GeneralModelPrompt
         JsonObject Label() => new() { ["type"] = "string", ["enum"] = new JsonArray(labels.Select(l => (JsonNode?)JsonValue.Create(l)).ToArray()) };
 
         var score = Object(new JsonObject { ["label"] = Label(), ["confidence"] = new JsonObject { ["type"] = "number" } }, ["label", "confidence"]);
+        // photoCheck comes first: the model judges the photo before it picks a label.
         return Object(
             new JsonObject
             {
+                ["photoCheck"] = new JsonObject
+                {
+                    ["type"] = "string",
+                    ["enum"] = new JsonArray(PhotoChecks.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
+                },
                 ["label"] = Label(),
                 ["confidence"] = new JsonObject { ["type"] = "number" },
                 ["alternatives"] = new JsonObject { ["type"] = "array", ["items"] = score },
                 ["reason"] = new JsonObject { ["type"] = "string" },
             },
-            ["label", "confidence", "alternatives", "reason"]);
+            ["photoCheck", "label", "confidence", "alternatives", "reason"]);
     }
 
     public static async Task<byte[]> ReadPhotoAsync(Stream image, CancellationToken cancellationToken)
@@ -113,7 +130,10 @@ internal static class GeneralModelPrompt
         return buffer.ToArray();
     }
 
-    public sealed record Answer(string Label, decimal Confidence, IReadOnlyList<(string Label, decimal Confidence)> Alternatives, string? Reason);
+    // PhotoCheck: one of PhotoChecks; an answer without it (an older cached reply) reads as OK.
+    public sealed record Answer(
+        string Label, decimal Confidence, IReadOnlyList<(string Label, decimal Confidence)> Alternatives, string? Reason,
+        string PhotoCheck = PhotoOk);
 
     // Null when the text is not the JSON the schema asks for, or names a code outside the list.
     public static Answer? ParseAnswer(string text, IReadOnlyCollection<string> labels)
@@ -135,8 +155,15 @@ internal static class GeneralModelPrompt
                 }
             }
 
+            var photoCheck = PhotoOk;
+            if (root.TryGetProperty("photoCheck", out var check))
+            {
+                photoCheck = check.GetString() ?? "";
+                if (!PhotoChecks.Contains(photoCheck)) return null;
+            }
+
             return new Answer(label, Probability(root.GetProperty("confidence")), alternatives,
-                root.TryGetProperty("reason", out var reason) ? reason.GetString() : null);
+                root.TryGetProperty("reason", out var reason) ? reason.GetString() : null, photoCheck);
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
         {
@@ -148,7 +175,7 @@ internal static class GeneralModelPrompt
         Math.Clamp(Math.Round(value.GetDecimal(), 4, MidpointRounding.AwayFromZero), 0m, 1m);
 
     // NONE is not a class: the result names the most likely listed code with no confidence, so the policy shows UNCERTAIN
-    // ("chụp lại") and never a treatment. modelName is kept as evidence, e.g. "anthropic:claude-opus-5-5".
+    // and D20 does not name it ("chưa nhận ra ảnh"), never with a treatment. modelName is kept as evidence, e.g. "anthropic:claude-opus-5-5".
     public static AiPredictionResult ToResult(
         Answer answer, IReadOnlyList<AiCandidate> candidates, int topK, string modelVersion, int durationMs, string modelName)
     {
@@ -161,6 +188,13 @@ internal static class GeneralModelPrompt
 
         var predicted = answer.Label;
         var confidence = answer.Confidence;
+        // A photo the model itself judged unfit is NONE, even if it still gave a disease (D21).
+        if (answer.PhotoCheck != PhotoOk && predicted != NoneLabel)
+        {
+            answer = answer with { Alternatives = [(predicted, answer.Confidence), .. answer.Alternatives] };
+            predicted = NoneLabel;
+        }
+
         if (predicted == NoneLabel)
         {
             var best = answer.Alternatives.Where(a => a.Label != NoneLabel).OrderByDescending(a => a.Confidence).FirstOrDefault();
@@ -184,7 +218,8 @@ internal static class GeneralModelPrompt
             top.Insert(0, new AiClassScore(predicted, confidence));
         }
 
-        return new AiPredictionResult(predicted, confidence, top, modelVersion, durationMs, answer.Confidence, modelName, IsStub: false);
+        return new AiPredictionResult(predicted, confidence, top, modelVersion, durationMs, answer.Confidence, modelName, IsStub: false,
+            PhotoCheck: answer.PhotoCheck, Reason: answer.Reason);
     }
 }
 

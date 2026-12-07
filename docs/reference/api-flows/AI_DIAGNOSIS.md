@@ -1,5 +1,7 @@
 # AI diagnosis — crop leaf disease, AI result shown to the Farmer, suggestions
 
+Version 2.6 — 2026-12-07: a general model **judges the photo first** (`photoCheck`, D21); anything but OK reads as NONE.
+`DiagnosisEvaluator` + the opt-in `DiagnosisEvaluationTool` measure a model on labelled photos (§15).
 Version 2.5 — 2026-12-06: how an **UNCERTAIN** result is worded (D20). Below 0.60 the guess is not named
 (`hint = PHOTO_NOT_RECOGNIZED`, no treatment); a second class at 0.25 or more is named with the guess (`alternative`).
 Version 2.4 — 2026-11-28: a **crop model** next to the general model (D19). Dragon fruit (`DRAGON_FRUIT`, stem photos)
@@ -85,6 +87,7 @@ a migration) and are hidden from the permission screens (§11).
 | D18 | **The admin owns the providers and their keys (2.2, 2.3).** One `ai_provider_settings` row per provider (`ANTHROPIC` = Claude, `GOOGLE` = Gemini) holds the model id, timeout, on/off, and the API key encrypted with AES-256-GCM under a master key from configuration (`SecretEncryption:Key`, never in the database). No response and no audit entry carries the key (the audit redacts any field named like a key); the admin sees only that a key is stored. Clearing the key turns the provider off; it cannot be turned on without one. Which provider diagnoses is decided by the ACTIVE model's framework, not by this setting. |
 | D19 | **A crop model next to the general model (2.4, 2026-11-28, user's decision).** A model of fixed classes (any framework but `ANTHROPIC`/`GOOGLE`, served by the AI service at `AiService:BaseUrl`) is a *crop model*: its labels are `HEALTHY` plus active `DISEASE` codes of **one** crop, and that crop is its crop (derived from the labels, nothing stored; `AiModelResponse.cropType`, null for a general model). A case is answered by the ACTIVE crop model when its crop is the case's crop, otherwise by the ACTIVE general model; the policy is the chosen model's. One AI service URL serves the crop model, so only one crop model is ACTIVE at a time (D5). Today: dragon fruit → the team's stem model (`agrisage-dragonfruit-stem-classifier`), every other crop → Gemini. |
 | D20 | **Wording of an UNCERTAIN result (2.5, 2026-12-06, user's decision).** Phone tests of the dragon fruit model showed an object photo read as "có thể là thán thư" (top 0.54, scores spread over the three classes) and anthracnose stems read as "có thể là đốm nâu" (0.66 against 0.34). So, for an UNCERTAIN result only (`DiagnosisResultPolicy`): a top confidence below **0.60** is *not recognised*: `hint = PHOTO_NOT_RECOGNIZED`, the clients do not name the disease and ask for a closer stem/leaf photo, and no treatment is sent; otherwise the hint stays `RETAKE_PHOTO_OR_ASK_STORE` and the most likely *other* class with **0.25** or more is sent as `alternative` {code, name} (list: `hint`, `alternativeDiseaseCode`, `alternativeDiseaseName`), shown as "A hoặc B". The rule is the same for every model (a general model's NONE has confidence 0, so it is not recognised). CONFIDENT and VERIFIED results are unchanged. `disease` stays filled so older clients keep working. |
+| D21 | **A general model judges the photo before the disease (2.6, 2026-12-07, user's decision).** A photo of a hand sent as rice was read as "có thể là Bạc lá". The answer schema now starts with `photoCheck` ∈ `OK`, `NOT_THIS_CROP`, `NOT_A_PLANT`, `BLURRED`, `TOO_DARK`, `TOO_FAR`; anything but `OK` turns the answer into NONE (confidence 0, alternatives at most 0.05) even if the model also gave a disease, so D20 shows "chưa nhận ra ảnh" and no treatment. An answer without the field reads as `OK`. `photoCheck` and the model's `reason` are kept as evidence in `raw_output` only; the Farmer response is unchanged. The thresholds of a general model's policy are chosen with `DiagnosisEvaluationTool` (§15), not guessed. |
 | D15 | **Cases decided under 1.0 stay readable.** `VERIFIED` shows the reviewer's final disease and the stored recommendations of the current review (`certainty = VERIFIED`); `INCONCLUSIVE` keeps its comment and retake hint; an old `UNDER_REVIEW` case reads like `AI_COMPLETED`. No status is added or removed (the status check constraint stays). |
 
 ---
@@ -421,7 +424,7 @@ AiProviderSettingsResponse { "provider": "ANTHROPIC", "modelId": "claude-opus-5-
   The note (`AiPredictionRequest.FarmerNote`, from the case's `farmer_note`) is sent as one framed line of at most 500
   characters, marked as context only and never an instruction; the photo decides. It goes to the external provider
   together with the photo. The FastAPI model does not use it. The answer is constrained by a JSON schema
-  (`label` ∈ candidates + NONE, `confidence`, `alternatives`, `reason`). `model_version` = the configured model id, so the
+  (`photoCheck` first (D21), `label` ∈ candidates + NONE, `confidence`, `alternatives`, `reason`). `model_version` = the configured model id, so the
   ACTIVE model's `version` must equal it (D10). Any failure (no key, provider off, network, rate limit, refusal or block,
   answer outside the schema) is `AiServiceUnavailableException`: the case is FAILED and the Farmer retries (D14). The key is
   never logged.
@@ -451,6 +454,14 @@ AiProviderSettingsResponse { "provider": "ANTHROPIC", "modelId": "claude-opus-5-
 
 ---
 
+- **Measuring a general model (2.6).** `DiagnosisEvaluator` (Application) runs one photo through the same ACTIVE model,
+  candidates, policy and D20 wording as a real case of that crop and writes nothing. The opt-in
+  `tests/AgriSage.IntegrationTests/Tools/DiagnosisEvaluationTool.cs` runs a folder `<dir>/<CROP_TYPE>/<EXPECTED>/*.jpg`
+  (`EXPECTED` = a disease code, `HEALTHY` or `NOT_RECOGNIZED`) when `AGRISAGE_AI_EVAL_DIR` is set, with the local API's
+  configuration (it calls the real provider and costs API calls), and writes `report-<time>.csv` (one row per photo) and
+  `.md` (per crop: confident right / confident WRONG / uncertain / not recognised / junk rejected, plus a confidence
+  threshold sweep). First run 2026-12-07, `gemini-3.5-flash-lite`, 18 rice demo photos + 3 junk: 8 confident right,
+  9 confident WRONG (confidence stuck at 0.85 whether right or wrong), all 3 junk photos rejected by `photoCheck`.
 ## 16. Version 2.4 — dragon fruit through the team's own model (2026-11-28)
 
 The general model answers every crop except the one that has its own crop model (D19). The first crop model is the

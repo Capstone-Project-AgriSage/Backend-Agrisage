@@ -440,6 +440,41 @@ public sealed class DiagnosisDatabaseTests
         Assert.Empty((await env.Farmer(s => s.ListAsync(new MyDiagnosisCaseListRequest(), Token), env.OtherFarmerUserId)).Items);
     }
 
+    // D21: the evaluator reads a photo as a real rice case would be read (model, candidates, policy, D20 wording) and
+    // writes nothing.
+    [RealDbFact]
+    public async Task The_evaluator_reads_a_photo_like_a_case_and_writes_nothing()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await PrepareAsync(session);
+        await using var db = session.NewContext();
+        var evaluator = new DiagnosisEvaluator(db, env.Ai, new Clock());
+        var before = await db.DiagnosisCases.CountAsync(Token);
+        var inferences = await db.AiInferences.CountAsync(Token);
+
+        AiPredictionRequest? sent = null;
+        env.Ai.Answer = request => { sent = request; return Answer("LEAF_BLAST", 0.912345m, others: [("BROWN_SPOT", 0.06m)]); };
+        var confident = await evaluator.EvaluateAsync("RICE", Photo(), "image/jpeg", "a.jpg", null, Token);
+        env.Ai.Answer = _ => Answer("LEAF_BLAST", 0.66m, others: [("BROWN_SPOT", 0.33m)]);
+        var pair = await evaluator.EvaluateAsync("RICE", Photo(), "image/jpeg", "b.jpg", null, Token);
+        env.Ai.Answer = _ => Answer("LEAF_BLAST", 0m, others: [("BROWN_SPOT", 0.05m)]) with { PhotoCheck = "NOT_A_PLANT" };
+        var hand = await evaluator.EvaluateAsync("RICE", Photo(), "image/jpeg", "hand.jpg", null, Token);
+        env.Ai.Answer = _ => Answer("DURIAN_PHYTOPHTHORA", 0.9m);
+        var wrongCrop = await evaluator.EvaluateAsync("RICE", Photo(), "image/jpeg", "c.jpg", null, Token);
+        env.Ai.Answer = null;
+        var down = await evaluator.EvaluateAsync("RICE", Photo(), "image/jpeg", "d.jpg", null, Token);
+
+        Assert.Equal("RICE", sent!.CropType);
+        Assert.Contains(sent.Candidates!, c => c.Code == "LEAF_BLAST");
+        Assert.Equal(("CONFIDENT", "LEAF_BLAST", 0.912345m), (confident.Certainty, confident.Shown, confident.Confidence));
+        Assert.Equal(("UNCERTAIN", "LEAF_BLAST", "BROWN_SPOT"), (pair.Certainty, pair.Shown, pair.Alternative));
+        Assert.Equal(("UNCERTAIN", null, "NOT_A_PLANT"), (hand.Certainty, hand.Shown, hand.PhotoCheck));
+        Assert.Equal("CLASS_NOT_FOR_CROP", wrongCrop.Error);
+        Assert.Equal("AI_SERVICE_UNAVAILABLE", down.Error);
+        Assert.Equal(before, await db.DiagnosisCases.CountAsync(Token));
+        Assert.Equal(inferences, await db.AiInferences.CountAsync(Token));
+    }
+
     [RealDbFact]
     public async Task Below_the_policy_the_result_is_uncertain_without_chemical_treatment_or_products()
     {
