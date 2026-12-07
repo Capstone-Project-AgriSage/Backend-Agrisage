@@ -198,6 +198,7 @@ public static class PermissionEndpointMap
         ["StoreProducts.Deactivate"] = "STORE_PRODUCTS.DEACTIVATE",
         ["StoreProducts.Delete"] = "STORE_PRODUCTS.DELETE",
         ["Units.List"] = "UNITS.READ",
+        ["Units.Create"] = "PRODUCTS.CREATE",
         ["PriceLists.List"] = "PRICING.READ",
         ["PriceLists.Get"] = "PRICING.READ",
         ["PriceLists.Create"] = "PRICING.CREATE",

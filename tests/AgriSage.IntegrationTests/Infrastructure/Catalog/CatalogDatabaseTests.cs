@@ -34,6 +34,7 @@ public class CatalogDatabaseTests
             Categories = new CategoryService(context, errors);
             Brands = new BrandService(context, errors);
             Ingredients = new ActiveIngredientService(context);
+            Units = new UnitService(context, errors);
             Products = new ProductService(context, errors);
             StoreProducts = new StoreProductService(context, errors);
             Catalog = new CatalogService(context, new DateTimeProvider());
@@ -46,6 +47,8 @@ public class CatalogDatabaseTests
         public BrandService Brands { get; }
 
         public ActiveIngredientService Ingredients { get; }
+
+        public UnitService Units { get; }
 
         public ProductService Products { get; }
 
@@ -245,6 +248,78 @@ public class CatalogDatabaseTests
         await Assert.ThrowsAsync<NotFoundException>(() => env.Brands.GetAsync(other.Id, Token));
         await env.Brands.SetActiveAsync(brand.Id, false, Token);
         Assert.False((await env.Brands.GetAsync(brand.Id, Token)).IsActive);
+    }
+
+    [RealDbFact]
+    public async Task Category_and_brand_codes_are_made_from_the_name_when_none_is_sent()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var env = await PrepareAsync(session);
+        var tag = Tag().ToUpperInvariant();
+
+        var first = await env.Categories.CreateAsync(new CreateCategoryRequest(null, $"Phân bón {tag}", null, null, null), Token);
+        var second = await env.Categories.CreateAsync(new CreateCategoryRequest("  ", $"PHÂN BÓN {tag}", null, null, null), Token);
+        Assert.Equal($"PHAN-BON-{tag}", first.Code);
+        Assert.Equal($"PHAN-BON-{tag}-2", second.Code);
+        // A code the caller sends is still kept, and still has to be free.
+        var typed = await env.Categories.CreateAsync(new CreateCategoryRequest($"Own-{tag}", "Typed", null, null, null), Token);
+        Assert.Equal($"Own-{tag}", typed.Code);
+        await Assert.ThrowsAsync<ConflictException>(() => env.Categories.CreateAsync(
+            new CreateCategoryRequest($"own-{tag}", "Typed again", null, null, null), Token));
+
+        var brand = await env.Brands.CreateAsync(new BrandRequest($"Công ty {tag}", null, null, null), Token);
+        var sameStart = await env.Brands.CreateAsync(new BrandRequest($"Công ty {tag}-B", "", null, null), Token);
+        Assert.Equal($"CONG-TY-{tag}", brand.Code);
+        Assert.Equal($"CONG-TY-{tag}-B", sameStart.Code);
+        // Editing with a blank code keeps the code; the typed one wins when sent.
+        var renamed = await env.Brands.UpdateAsync(brand.Id, new BrandRequest($"Công ty mới {tag}", null, "Updated", null), Token);
+        Assert.Equal(brand.Code, renamed.Code);
+        var recoded = await env.Brands.UpdateAsync(brand.Id, new BrandRequest($"Công ty mới {tag}", $"B-{tag}", null, null), Token);
+        Assert.Equal($"B-{tag}", recoded.Code);
+    }
+
+    [RealDbFact]
+    public async Task Brand_without_a_code_gets_one_when_it_is_edited()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var env = await PrepareAsync(session);
+        var tag = Tag().ToUpperInvariant();
+        var legacy = new Brand($"Old {tag}", null);
+        env.Context.Brands.Add(legacy);
+        await env.Context.SaveChangesAsync(Token);
+
+        var edited = await env.Brands.UpdateAsync(legacy.Id, new BrandRequest($"Old {tag}", null, "Now has a code", null), Token);
+
+        Assert.Equal($"OLD-{tag}", edited.Code);
+    }
+
+    [RealDbFact]
+    public async Task Units_can_be_added_with_a_generated_code_and_unique_name()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var env = await PrepareAsync(session);
+        var tag = Tag().ToUpperInvariant();
+
+        var can = await env.Units.CreateAsync(new CreateUnitRequest($"Lon {tag}", " lon "), Token);
+        Assert.Equal($"LON-{tag}", can.Code);
+        Assert.Equal("lon", can.Symbol);
+        Assert.True(can.IsActive);
+        var noSymbol = await env.Units.CreateAsync(new CreateUnitRequest($"Lon {tag} Lớn", null), Token);
+        Assert.Equal($"LON-{tag}-LON", noSymbol.Code);
+        Assert.Null(noSymbol.Symbol);
+
+        await Assert.ThrowsAsync<ConflictException>(() => env.Units.CreateAsync(new CreateUnitRequest($"LON {tag}".ToLowerInvariant(), null), Token));
+
+        // A soft-deleted unit keeps its code reserved (the unique index counts it), so the same name gets the next one.
+        var gone = await env.Context.Units.SingleAsync(u => u.Id == noSymbol.Id, Token);
+        env.Context.Units.Remove(gone);
+        await env.Context.SaveChangesAsync(Token);
+        var again = await env.Units.CreateAsync(new CreateUnitRequest($"Lon {tag} Lớn", null), Token);
+        Assert.Equal($"LON-{tag}-LON-2", again.Code);
+
+        var listed = await env.Units.ListAsync(new UnitListRequest { PageSize = 100 }, Token);
+        Assert.Contains(listed.Items, u => u.Id == can.Id);
+        Assert.DoesNotContain(listed.Items, u => u.Id == noSymbol.Id);
     }
 
     [RealDbFact]
