@@ -102,8 +102,8 @@ public sealed class InventoryOperationsPhaseThreeTests(StaffHttpTests.StaffApiFa
         Assert.Equal(0, reopened.GetProperty("lines")[0].GetProperty("receivedBaseQuantity").GetInt64());
 
         var replacement = await Receive(12);
-        await OkAsync(await client.PostAsync(planPath + "/cancel", null, token), token);
-        await OkAsync(await client.PostAsync(planPath + "/cancel", null, token), token);
+        await OkAsync(await client.PostAsJsonAsync(planPath + "/cancel", new PurchasePlanDecision("Nhà cung cấp ngừng giao hàng"), token), token);
+        await OkAsync(await client.PostAsJsonAsync(planPath + "/cancel", new PurchasePlanDecision("Nhà cung cấp ngừng giao hàng"), token), token);
         var lineId = Id(replacement.GetProperty("items")[0]);
         var returnPath = $"/api/goods-receipts/{Id(replacement)}/supplier-returns";
         var returned = new GoodsReceiptCorrectionRequest("Damaged delivery", Guid.NewGuid(), [new(lineId, 4)], "REPLACEMENT");
