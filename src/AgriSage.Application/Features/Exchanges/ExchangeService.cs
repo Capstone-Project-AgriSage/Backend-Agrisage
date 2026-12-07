@@ -260,7 +260,9 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (difference > 0)
             audit.Record("EXCHANGE_PAYMENT_REQUIRED", "ORDER", replacement.Id, e.StoreId,
                 newValues: new { amount = difference, orderNumber = replacement.OrderNumber });
-        if (r.Refunds.Where(f => !f.IsDeleted && f.Status == RefundStatus.Completed).Sum(f => f.Amount) == r.TotalRefundAmount)
+        // A debt-only return is already completed by inspection; settlement still creates its replacement order.
+        if (r.Status != SalesReturnStatus.Completed
+            && r.Refunds.Where(f => !f.IsDeleted && f.Status == RefundStatus.Completed).Sum(f => f.Amount) == r.TotalRefundAmount)
             r.Complete(clock.UtcNow);
         e.Complete(replacement, request.ConfirmedDifference, reference, clock.UtcNow);
     }
