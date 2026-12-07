@@ -67,7 +67,8 @@ public class InitialCreateMigrationTests
                 "20261204162253_LotPackagingInventory",
                 "20261205150929_AutomaticSafetyStock",
                 "20261205181203_SharedCropSeasonCalendar",
-                "20261206050926_ReturnInspectionCompensationPolicy"
+                "20261206050926_ReturnInspectionCompensationPolicy",
+                "20261207073829_StoreInformationPermissions"
             ],
             context.Database.GetMigrations());
     }

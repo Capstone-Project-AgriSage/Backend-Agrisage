@@ -119,6 +119,7 @@ public static class DependencyInjection
 
         services.AddScoped<OrderBuilder>();
         services.AddScoped<AgriSage.Application.Features.Invoices.IInvoiceService, AgriSage.Application.Features.Invoices.InvoiceService>();
+        services.AddScoped<AgriSage.Application.Features.Stores.IStoreService, AgriSage.Application.Features.Stores.StoreService>();
         services.AddScoped<OrderQueries>();
         services.AddScoped<IOrderService, OrderService>();
         services.AddScoped<OrderConfirmer>();

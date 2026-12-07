@@ -4480,6 +4480,24 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         },
                         new
                         {
+                            Id = new Guid("61c8349f-9fa9-4472-9bb8-b5b96aa849b6"),
+                            Code = "STORE.READ",
+                            IsActive = true,
+                            IsDelegable = true,
+                            Module = "STORE",
+                            Name = "Xem thông tin cửa hàng"
+                        },
+                        new
+                        {
+                            Id = new Guid("16e8d5aa-c3d9-4e62-9944-d8c4d6b8f81b"),
+                            Code = "STORE.UPDATE",
+                            IsActive = true,
+                            IsDelegable = false,
+                            Module = "STORE",
+                            Name = "Sửa thông tin cửa hàng"
+                        },
+                        new
+                        {
                             Id = new Guid("f02cca7a-535e-1c66-cf85-d55480285eef"),
                             Code = "BANK_PAYMENTS.CONFIRM",
                             IsActive = true,
