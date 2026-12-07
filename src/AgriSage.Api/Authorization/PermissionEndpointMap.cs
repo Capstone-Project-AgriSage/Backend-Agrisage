@@ -108,6 +108,7 @@ public static class PermissionEndpointMap
         ["MySalesReturns.Get"] = "MY_RETURNS.READ",
         ["MySalesReturns.Cancel"] = "MY_RETURNS.CANCEL",
         ["Refunds.CreateReturn"] = "REFUNDS.CREATE_RETURN",
+        ["Refunds.ListReturnPayments"] = "REFUNDS.CREATE_RETURN",
         ["Refunds.CompleteReturn"] = "REFUNDS.COMPLETE_RETURN",
         ["Refunds.FailReturn"] = "REFUNDS.FAIL_RETURN",
         ["Refunds.CancelReturn"] = "REFUNDS.CANCEL_RETURN",
