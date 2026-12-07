@@ -49,13 +49,7 @@ public sealed class DiagnosisAiRunner(
         var now = clock.UtcNow;
         // The crop's own model when it has one (e.g. dragon fruit), otherwise the general model (D19).
         var model = CropModels.ForCrop(await CropModels.ActiveAsync(context, cancellationToken), caseInfo.CropType)?.Model;
-        var policy = model is null
-            ? null
-            : await context.AiPolicyConfigs.AsNoTracking()
-                .Where(p => p.AiModelId == model.Id && p.Status == AiPolicyConfigStatus.Active
-                    && p.EffectiveFrom <= now && (p.EffectiveTo == null || p.EffectiveTo > now))
-                .OrderByDescending(p => p.EffectiveFrom)
-                .FirstOrDefaultAsync(cancellationToken);
+        var policy = model is null ? null : await ActivePolicyAsync(context, model, now, cancellationToken);
 
         if (model is null || policy is null)
         {
@@ -72,7 +66,7 @@ public sealed class DiagnosisAiRunner(
         AiPredictionResult? result = null;
         string? error = null;
         // The model may only answer a disease of the crop the Farmer chose, or healthy (AI_DIAGNOSIS.md 2.2).
-        var candidates = await CandidatesAsync(model, caseInfo.CropType, cancellationToken);
+        var candidates = await CandidatesAsync(context, model, caseInfo.CropType, cancellationToken);
         if (!candidates.Any(c => !c.IsHealthy))
         {
             // The active model cannot name any disease of this crop: asking it would only return a wrong crop's disease.
@@ -121,14 +115,7 @@ public sealed class DiagnosisAiRunner(
         }
         else
         {
-            var scores = result.TopPredictions
-                .Select(t => new AiClassScore(t.ClassLabel, CostRounding.RoundUnitCost(t.Confidence)))
-                .OrderByDescending(t => t.Confidence)
-                .ToList();
-            var confidence = CostRounding.RoundUnitCost(result.Confidence);
-            var margin = CostRounding.RoundUnitCost(confidence - (scores.Count > 1 ? scores[1].Confidence : 0m));
-            var passed = confidence >= policy.MinimumConfidence
-                && (policy.MinimumMargin is null || margin >= policy.MinimumMargin);
+            var (scores, confidence, margin, passed) = Score(policy, result);
 
             diagnosisCase.RecordInference(
                 image.Id, model, policy, result.PredictedClassLabel, confidence, passed, AiInferenceStatus.Success, inferredAt,
@@ -140,6 +127,8 @@ public sealed class DiagnosisAiRunner(
                     modelName = result.ModelName,
                     modelVersion = result.ModelVersion,
                     stub = result.IsStub,
+                    photoCheck = result.PhotoCheck,
+                    reason = result.Reason,
                     margin,
                     error = (string?)null
                 }, Json),
@@ -218,10 +207,37 @@ public sealed class DiagnosisAiRunner(
             newValues: new { Certainty = EnumText.Format(certainty), DiseaseCode = classLabel, SuggestedStoreProductIds = suggested });
     }
 
+    // The model's effective ACTIVE policy at this instant, or null.
+    internal static Task<Domain.Features.Diagnosis.Entities.AiPolicyConfig?> ActivePolicyAsync(
+        IAgriSageDbContext context, Domain.Features.Diagnosis.Entities.AiModel model, DateTimeOffset now,
+        CancellationToken cancellationToken) =>
+        context.AiPolicyConfigs.AsNoTracking()
+            .Where(p => p.AiModelId == model.Id && p.Status == AiPolicyConfigStatus.Active
+                && p.EffectiveFrom <= now && (p.EffectiveTo == null || p.EffectiveTo > now))
+            .OrderByDescending(p => p.EffectiveFrom)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    // D1: the stored scores (highest first, rounded), the confidence, the margin p1 - p2 and whether the policy is passed.
+    internal static (List<AiClassScore> Scores, decimal Confidence, decimal Margin, bool Passed) Score(
+        Domain.Features.Diagnosis.Entities.AiPolicyConfig policy, AiPredictionResult result)
+    {
+        var scores = result.TopPredictions
+            .Select(t => new AiClassScore(t.ClassLabel, CostRounding.RoundUnitCost(t.Confidence)))
+            .OrderByDescending(t => t.Confidence)
+            .ToList();
+        var confidence = CostRounding.RoundUnitCost(result.Confidence);
+        var margin = CostRounding.RoundUnitCost(confidence - (scores.Count > 1 ? scores[1].Confidence : 0m));
+        var passed = confidence >= policy.MinimumConfidence
+            && (policy.MinimumMargin is null || margin >= policy.MinimumMargin);
+
+        return (scores, confidence, margin, passed);
+    }
+
     // The classes this case may be answered with: the active diseases of its crop that the model knows, plus the healthy
     // class. A crop model (fixed classes, FastAPI) only knows its own crop's diseases (D19).
-    private async Task<IReadOnlyList<AiCandidate>> CandidatesAsync(
-        Domain.Features.Diagnosis.Entities.AiModel model, string cropType, CancellationToken cancellationToken)
+    internal static async Task<IReadOnlyList<AiCandidate>> CandidatesAsync(
+        IAgriSageDbContext context, Domain.Features.Diagnosis.Entities.AiModel model, string cropType,
+        CancellationToken cancellationToken)
     {
         HashSet<string> modelLabels;
         try

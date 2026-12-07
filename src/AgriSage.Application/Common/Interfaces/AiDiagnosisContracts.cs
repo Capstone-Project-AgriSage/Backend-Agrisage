@@ -24,7 +24,8 @@ public sealed record AiCandidate(string Code, string Name, string? Symptoms, boo
 // Confidence is the probability of the predicted class: calibrated for the FastAPI model, the model's own estimate for a
 // general vision model (its policy thresholds are chosen from an evaluation, AI_DIAGNOSIS.md 2.2). The policy (minimum
 // confidence / margin) is applied by the backend, never by the AI service. RawConfidence, ModelName and IsStub are evidence
-// kept in raw_output.
+// kept in raw_output. PhotoCheck / Reason: a general model's own judgement of the photo (OK, NOT_THIS_CROP, NOT_A_PLANT,
+// BLURRED, TOO_DARK, TOO_FAR; D21) and its one-line reason, also evidence only; null for a model of fixed classes.
 public sealed record AiPredictionResult(
     string PredictedClassLabel,
     decimal Confidence,
@@ -33,7 +34,9 @@ public sealed record AiPredictionResult(
     int? InferenceDurationMs,
     decimal? RawConfidence = null,
     string? ModelName = null,
-    bool IsStub = false);
+    bool IsStub = false,
+    string? PhotoCheck = null,
+    string? Reason = null);
 
 public sealed record AiClassScore(string ClassLabel, decimal Confidence);
 

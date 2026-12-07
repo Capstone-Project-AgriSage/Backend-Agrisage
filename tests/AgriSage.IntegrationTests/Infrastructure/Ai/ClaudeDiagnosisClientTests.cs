@@ -89,6 +89,49 @@ public class ClaudeDiagnosisClientTests
         Assert.Equal(0m, result.Confidence);
     }
 
+    // D21: the model judges the photo first; anything but OK reads as NONE, so the result is not recognised (D20).
+    [Theory]
+    [InlineData("NOT_A_PLANT")]
+    [InlineData("NOT_THIS_CROP")]
+    [InlineData("BLURRED")]
+    [InlineData("TOO_DARK")]
+    [InlineData("TOO_FAR")]
+    public void A_photo_the_model_judged_unfit_names_no_disease_even_with_a_label(string check)
+    {
+        var answer = GeneralModelPrompt.ParseAnswer(
+            $$"""{"photoCheck":"{{check}}","label":"DURIAN_ANTHRACNOSE","confidence":0.9,"alternatives":[{"label":"HEALTHY","confidence":0.05}],"reason":"Bàn tay"}""",
+            Labels);
+
+        Assert.Equal(check, answer!.PhotoCheck);
+        var result = GeneralModelPrompt.ToResult(answer, Durian, topK: 5, "gemini-x", 900, "google:gemini-x");
+
+        Assert.Equal(0m, result.Confidence);
+        Assert.Equal("DURIAN_ANTHRACNOSE", result.PredictedClassLabel);
+        Assert.All(result.TopPredictions, t => Assert.True(t.Confidence <= 0.05m));
+        Assert.Equal(check, result.PhotoCheck);
+        Assert.Equal("Bàn tay", result.Reason);
+        Assert.Equal(0.9m, result.RawConfidence);
+    }
+
+    [Fact]
+    public void An_ok_photo_keeps_the_answer_and_an_answer_without_a_check_reads_as_ok()
+    {
+        var ok = GeneralModelPrompt.ParseAnswer(
+            """{"photoCheck":"OK","label":"DURIAN_ANTHRACNOSE","confidence":0.82,"alternatives":[],"reason":"x"}""", Labels);
+        var result = GeneralModelPrompt.ToResult(ok!, Durian, topK: 5, "gemini-x", 900, "google:gemini-x");
+        Assert.Equal(0.82m, result.Confidence);
+        Assert.Equal("OK", result.PhotoCheck);
+
+        var older = GeneralModelPrompt.ParseAnswer("""{"label":"HEALTHY","confidence":0.7,"alternatives":[],"reason":"x"}""", Labels);
+        Assert.Equal(GeneralModelPrompt.PhotoOk, older!.PhotoCheck);
+        Assert.Null(GeneralModelPrompt.ParseAnswer(
+            """{"photoCheck":"MAYBE","label":"HEALTHY","confidence":0.7,"alternatives":[],"reason":"x"}""", Labels));
+    }
+
+    [Fact]
+    public void System_prompt_asks_to_judge_the_photo_first() =>
+        Assert.Contains("\"photoCheck\"", GeneralModelPrompt.SystemPrompt);
+
     [Fact]
     public void Case_text_names_the_crop_every_allowed_code_and_none()
     {
@@ -127,8 +170,12 @@ public class ClaudeDiagnosisClientTests
         var root = document.RootElement;
 
         Assert.False(root.GetProperty("additionalProperties").GetBoolean());
-        Assert.Equal(["label", "confidence", "alternatives", "reason"], root.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(["photoCheck", "label", "confidence", "alternatives", "reason"], root.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
         Assert.Equal(Labels, root.GetProperty("properties").GetProperty("label").GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(GeneralModelPrompt.PhotoChecks,
+            root.GetProperty("properties").GetProperty("photoCheck").GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
+        // The photo is judged before the label.
+        Assert.Equal("photoCheck", root.GetProperty("properties").EnumerateObject().First().Name);
         var item = root.GetProperty("properties").GetProperty("alternatives").GetProperty("items");
         Assert.False(item.GetProperty("additionalProperties").GetBoolean());
     }
