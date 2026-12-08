@@ -69,7 +69,7 @@ public class WorkerShutdownTests
         {
             Enabled = true, ExpireLots = true, DebtReminders = false, InventoryAlerts = false,
             ReconcilePayments = false, ExpireAuthentication = false, DebtSms = false, SeasonalSuggestions = false,
-            ExpireUnpaidOrders = false
+            ExpireUnpaidOrders = false, ExpireUnpaidExchanges = false
         });
         return kind == "operations"
             ? new OperationsWorker(scopes, jobs, TimeProvider.System, new TestLogger<OperationsWorker>(logs))
