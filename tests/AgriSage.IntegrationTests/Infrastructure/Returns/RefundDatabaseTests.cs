@@ -61,7 +61,8 @@ public class RefundDatabaseTests
         public Task<RefundResponse> Request(decimal amount, Guid? payment = null) => Run(s => s.CreateReturnAsync(Return, new("CASH", amount, payment), Token));
         public Task<RefundResponse> Complete(Guid id, CompleteRefundRequest? request = null, bool fail = false) => Run(s => s.CompleteReturnAsync(Return, id, request ?? new(), Token), fail);
     }
-    private static async Task<Env> Prepare(RealDb.Session session, int fulfilled = 10, bool cancel = false, decimal paidAmount = 1000m)
+    private static async Task<Env> Prepare(RealDb.Session session, int fulfilled = 10, bool cancel = false, decimal paidAmount = 1000m,
+        PaymentMethod originalMethod = PaymentMethod.Cash)
     {
         await using var db = session.NewContext(); var tag = Guid.NewGuid().ToString("N")[..10]; var clock = new Clock(); var now = clock.UtcNow;
         async Task<User> Actor(RoleCode code)
@@ -80,7 +81,7 @@ public class RefundDatabaseTests
         var order = new Order(store.Id, $"OD-{tag}", OrderSource.Counter, CustomerType.Registered, staff.Id, "Tester",
             SettlementType.FullPayment, FulfillmentType.Pickup, farmer.Id);
         var item = order.AddItem(sp, packaging, product.Sku, product.Name, "Base", 10, 100m); order.Confirm(staff.Id, now);
-        var payment = new Payment(store.Id, $"PM-{tag}", PaymentContext.OrderPayment, PaymentMethod.Cash, paidAmount, now, farmer.Id, staff.Id, orderId: order.Id);
+        var payment = new Payment(store.Id, $"PM-{tag}", PaymentContext.OrderPayment, originalMethod, paidAmount, now, farmer.Id, staff.Id, orderId: order.Id);
         payment.MarkPaid(PaymentConfirmationSource.Staff, now, staff.Id); var allocation = payment.AllocateToOrder(order.Id, paidAmount, now, staff.Id);
         SalesReturn? salesReturn = null;
         if (fulfilled > 0)
@@ -107,10 +108,25 @@ public class RefundDatabaseTests
     }
 
     [RealDbFact]
+    public async Task Return_refund_follows_original_method_and_bank_completion_requires_evidence()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session, originalMethod: PaymentMethod.BankTransfer);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Request(1000m, env.Payment));
+        var refund = await env.Run(s => s.CreateReturnAsync(env.Return, new("BANK_TRANSFER", 1000m, env.Payment), Token));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(refund.Id));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(refund.Id, new(ExternalReference: "BANK-TEST")));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(refund.Id, new(ProofFileUrl: "https://example.test/proof.png")));
+        var done = await env.Complete(refund.Id, new(ExternalReference: "BANK-TEST", ProofFileUrl: "https://example.test/proof.png"));
+        Assert.Equal("COMPLETED", done.Status);
+        Assert.Equal(env.Payment, done.OriginalPaymentId);
+    }
+
+    [RealDbFact]
     public async Task Return_refunds_reserve_capacity_complete_payment_in_parts_and_finish_return_on_last_refund()
     {
         await using var session = await RealDb.Session.StartAsync(); var env = await Prepare(session);
-        var first = await env.Run(s => s.CreateReturnAsync(env.Return, new("BANK_TRANSFER", 400m, env.Payment, "requested-reference", "request note"), Token));
+        var first = await env.Run(s => s.CreateReturnAsync(env.Return, new("CASH", 400m, env.Payment, "requested-reference", "request note"), Token));
         Assert.Equal("PENDING", first.Status); Assert.Equal("SALES_RETURN", first.Source); Assert.Equal("requested-reference", first.ExternalReference);
         var second = await env.Request(600m, env.Payment); Assert.NotEqual(first.RefundNumber, second.RefundNumber);
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Request(1m, env.Payment));
@@ -138,7 +154,7 @@ public class RefundDatabaseTests
         Assert.Equal("wrong method", response.CancelReason); Assert.Equal(env.Staff, response.CancelledBy);
         var retry = await env.Request(1000m); Assert.NotEqual(failed.Id, retry.Id); Assert.NotEqual(cancelled.RefundNumber, retry.RefundNumber);
         await env.Complete(retry.Id); await using var db = session.NewContext();
-        Assert.Equal(PaymentStatus.Paid, await db.Payments.Where(p => p.Id == env.Payment).Select(p => p.Status).SingleAsync(Token));
+        Assert.Equal(PaymentStatus.Refunded, await db.Payments.Where(p => p.Id == env.Payment).Select(p => p.Status).SingleAsync(Token));
         Assert.Equal(SalesReturnStatus.Completed, await db.SalesReturns.Where(r => r.Id == env.Return).Select(r => r.Status).SingleAsync(Token));
     }
     [RealDbFact]

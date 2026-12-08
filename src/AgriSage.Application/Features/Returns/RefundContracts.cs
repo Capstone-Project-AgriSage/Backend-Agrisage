@@ -8,6 +8,7 @@ public sealed record CancelRefundRequest(string Reason);
 
 public interface IRefundService
 {
+    Task<IReadOnlyList<ReturnRefundPayment>> ListReturnPaymentsAsync(Guid id, CancellationToken token);
     Task<RefundResponse> CreateReturnAsync(Guid id, RefundRequest request, CancellationToken token);
     Task<RefundResponse> CompleteReturnAsync(Guid id, Guid refundId, CompleteRefundRequest request, CancellationToken token);
     Task<RefundResponse> FailReturnAsync(Guid id, Guid refundId, FailRefundRequest request, CancellationToken token);

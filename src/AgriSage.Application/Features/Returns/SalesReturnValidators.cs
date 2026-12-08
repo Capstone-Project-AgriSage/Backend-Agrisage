@@ -98,8 +98,10 @@ public sealed class ReturnInspectionRequestValidator : AbstractValidator<ReturnI
         RuleFor(r => r.ConditionStatus).Must(v => EnumText.TryParse<ReturnConditionStatus>(v, out var status)
             && status != ReturnConditionStatus.PendingInspection).WithMessage("Condition must be RESELLABLE, STORE_FAULT, DAMAGED, EXPIRED or UNUSABLE.");
         RuleFor(r => r.InspectionNote).MaximumLength(1000);
+        RuleFor(r => r.InspectionNote).MaximumLength(ReturnInspectionPolicy.ExpiryNoteLimit).When(r => r.StoreResponsible
+            && EnumText.TryParse<ReturnConditionStatus>(r.ConditionStatus, out var condition) && condition == ReturnConditionStatus.Expired);
         RuleFor(r => r.InspectionNote).NotEmpty().When(r => EnumText.TryParse<ReturnConditionStatus>(r.ConditionStatus, out var s)
-            && s == ReturnConditionStatus.StoreFault).WithMessage("Explain the store's responsibility for these goods.");
+            && (s == ReturnConditionStatus.StoreFault || s == ReturnConditionStatus.Expired && r.StoreResponsible)).WithMessage("Explain the store's responsibility for these goods.");
     }
 }
 public sealed class SalesReturnListRequestValidator : AbstractValidator<SalesReturnListRequest>

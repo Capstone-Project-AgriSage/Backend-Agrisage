@@ -22,7 +22,7 @@ public sealed record ReturnPickupStaff(Guid StoreMemberId, string FullName, stri
 public sealed record ReturnCollectionResponse(string Method, DeliveryAddressRequest? Address,
     ReturnPickupStaff? AssignedTo, DateTimeOffset? AssignedAt, IReadOnlyList<ReturnPickupAttemptResponse>? Pickups = null);
 public sealed record ReturnReasonRequest(string Reason);
-public sealed record ReturnInspectionRequest(string ConditionStatus, string? InspectionNote = null);
+public sealed record ReturnInspectionRequest(string ConditionStatus, string? InspectionNote = null, bool StoreResponsible = false);
 public sealed record SalesReturnListRequest : PaginationRequest
 {
     public string? Status { get; init; }

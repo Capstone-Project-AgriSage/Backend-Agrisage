@@ -52,7 +52,8 @@ public sealed class DeliveryQueries(IAgriSageDbContext context)
                 delivery.DistrictSnapshot, delivery.ProvinceSnapshot, delivery.LatitudeSnapshot, delivery.LongitudeSnapshot),
             delivery.ScheduledAt, delivery.DispatchedAt, delivery.CompletedAt, delivery.Note, delivery.CreatedBy, delivery.CreatedAt,
             delivery.CancelledBy, delivery.CancelledAt, delivery.CancelReason, items, attempts,
-            await AgriSage.Application.Features.Exchanges.ExchangeCashHandover.FindAsync(context, delivery.OrderId, cancellationToken));
+            await AgriSage.Application.Features.Exchanges.ExchangeCashHandover.FindAsync(context, delivery.OrderId, cancellationToken),
+            await AgriSage.Application.Features.Exchanges.ExchangeOneTrip.ForDeliveryAsync(context, delivery.OrderId, cancellationToken));
     }
 
     public async Task<IReadOnlyList<DeliveryAttemptResponse>> AttemptsAsync(Guid deliveryId, CancellationToken cancellationToken) =>

@@ -84,7 +84,9 @@ public sealed class CompleteAttemptRequestValidator : AbstractValidator<Complete
 {
     // FLOW_2 §8; stored as text (the design does not enumerate failure reasons).
     public static readonly string[] FailureReasons =
-        ["CUSTOMER_ABSENT", "UNREACHABLE", "CUSTOMER_REFUSED", "DAMAGED", "WEATHER", "VEHICLE_ISSUE", "ADDRESS_ISSUE", "OTHER"];
+        ["CUSTOMER_ABSENT", "UNREACHABLE", "CUSTOMER_REFUSED", "DAMAGED", "WEATHER", "VEHICLE_ISSUE", "ADDRESS_ISSUE", "OTHER",
+            // One-trip exchange: the old goods failed the check at the door (EXCHANGES.md, 2026-12-07).
+            "EXCHANGE_REFUSED"];
 
     public CompleteAttemptRequestValidator()
     {

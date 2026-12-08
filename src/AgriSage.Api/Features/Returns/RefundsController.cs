@@ -9,6 +9,9 @@ namespace AgriSage.Api.Features.Returns;
 [Authorize(Roles = ApiRoles.Manage)]
 public sealed class RefundsController(IRefundService service) : ControllerBase
 {
+    [HttpGet("api/returns/{id:guid}/refund-payments")]
+    public async Task<ActionResult<IReadOnlyList<ReturnRefundPayment>>> ListReturnPayments(Guid id, CancellationToken token) =>
+        (await service.ListReturnPaymentsAsync(id, token)).ToList();
     [HttpPost("api/returns/{id:guid}/refunds")]
     [ProducesResponseType<RefundResponse>(StatusCodes.Status201Created)]
     public async Task<IActionResult> CreateReturn(Guid id, RefundRequest request, CancellationToken token)

@@ -632,6 +632,10 @@ Rules (design §35.9–35.11, rules 30, 55–58):
 - Lines change only while REQUESTED. REJECTED records actor and reason in `audit_logs` (no columns).
 - Inspection: `conditionStatus` `RESELLABLE | STORE_FAULT | DAMAGED | EXPIRED | UNUSABLE`; disposition derived
   (RESELLABLE → RESTOCK; STORE_FAULT with employee note → WRITE_OFF; other inspected conditions → NONE/refused).
+  `ReturnInspectionRequest` appends `storeResponsible` (default false). For EXPIRED, the staff UI requires an explicit
+  responsibility decision; confirmed store fault plus an employee note (maximum 950 characters) is persisted as
+  STORE_FAULT with the expiry context in the note, accepted without restocking. The customer's EXPIRED_PRODUCT reason
+  alone never decides acceptance. Missing/false responsibility preserves the non-compensated EXPIRED classification.
 - `complete-inspection` (one transaction): every line inspected → `total_return_amount = Σ return value`;
   L3's `IDebtReturnPosting.ApplyReturnAsync` (README §4.8) returns the debt reduction → `total_debt_adjustment`;
   the rest is `total_refund_amount`; one RETURN_IN movement for RESTOCK lines back into the **original lot** at the
@@ -663,6 +667,7 @@ Number `RF-yyyyMMdd-NNNN`. Every refund route is Manage (decision C-D5) and retu
 
 | Method | Route | Body | Response |
 |---|---|---|---|
+| GET | `/api/returns/{id}/refund-payments` | — | Original paid payment sources and remaining refundable capacity; `REFUNDS.CREATE_RETURN` |
 | POST | `/api/returns/{id}/refunds` | `RefundRequest` | `201 RefundResponse` (PENDING) |
 | POST | `/api/returns/{id}/refunds/{refundId}/complete` | `{ externalReference?, proofFileUrl?, note? }` | `200` |
 | POST | `/api/returns/{id}/refunds/{refundId}/fail` | `{ note? }` | `200` |
@@ -670,6 +675,15 @@ Number `RF-yyyyMMdd-NNNN`. Every refund route is Manage (decision C-D5) and retu
 
 `RefundRequest`: `{ refundMethod: "CASH | BANK_TRANSFER | OTHER_EXTERNAL", amount, originalPaymentId?,
 externalReference?, note? }`.
+
+Return policy update (2026-12-07): bind each refund to a paid source from the original order, including active
+debt-repayment allocations for that order. Cash sources require CASH; payOS/bank sources require BANK_TRANSFER.
+`GET /refund-payments` returns `{ paymentId, paymentNumber, paymentMethod, availableAmount, refundMethod }[]`.
+Both global payment capacity and the original order's allocated share subtract pending/completed refunds;
+creation rechecks under the payment lock. Omitting the id is accepted only when one eligible source covers the amount.
+Bank-transfer completion requires both `externalReference` and an HTTPS uploaded `proofFileUrl`. Staff transfer money
+outside the system; this endpoint only records it. Legacy pending refunds without a source must be cancelled and
+recreated with one. Debt is reduced first; only the already-paid excess is refunded, never added to a new wallet.
 
 - Σ refunds not CANCELLED/FAILED ≤ `total_refund_amount`; a FAILED refund is retried with a new one.
 - Completing the last refund completes the return (COMPLETED rule, §35.9).
@@ -697,7 +711,7 @@ completes them (decision F-D4).
 
 - Completing refunds with an `originalPaymentId` sets the payment PARTIALLY_REFUNDED / REFUNDED by the completed
   refunded sum (F4.5 adds that `Payment` Domain method).
-- `proofFileUrl` (optional): an image uploaded with `POST /api/files/delivery-proofs` (decision C-D3); F4.5 extends
+- `proofFileUrl` (required for a bank-transfer sales-return refund, otherwise optional): an image uploaded with `POST /api/files/delivery-proofs` (decision C-D3); F4.5 extends
   the delete guard of `DELETE /api/files/delivery-proofs` to `refunds.proof_file_url` (F2.6 adds attempts and
   incidents).
 
@@ -820,8 +834,9 @@ closing inspection; no inventory or financial posting happens until staff confir
 Approved by the user on 2026-12-01. It adds collection to the existing return lifecycle; stock,
 inspection, debt settlement and refunds still use the existing return use cases.
 
-- Append optional `collectionMethod` to `CreateReturnRequest`: `STORE_DROP_OFF` (default for existing
-  clients) or `STAFF_PICKUP`. For `STAFF_PICKUP`, accept exactly one of `pickupAddressId` or
+- `CreateReturnRequest` accepts `STORE_DROP_OFF` for a staff-recorded counter return. Customer-created requests
+  (updated 2026-12-07) require `STAFF_PICKUP`; staff cannot switch these to drop-off. Historical collection snapshots
+  are preserved. For `STAFF_PICKUP`, accept exactly one of `pickupAddressId` or
   `pickupAddress` (same recipient, phone, address and optional coordinate fields as order delivery).
   Resolve saved addresses using the authenticated farmer's user id, then persist an immutable address
   snapshot. A later address-book edit/deletion must not move an existing pickup.

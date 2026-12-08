@@ -131,9 +131,19 @@ public sealed class OrderPaymentCancellation(
         foreach (var payment in payments.Where(p => released.ContainsKey(p.Id)).OrderBy(p => p.InitiatedAt).ThenBy(p => p.Id))
         {
             var amount = released[payment.Id];
-            var method = payment.PaymentMethod == PaymentMethod.Cash ? RefundMethod.Cash : RefundMethod.BankTransfer;
+            var method = payment.PaymentMethod switch
+            {
+                PaymentMethod.Cash => RefundMethod.Cash,
+                // A voided exchange replacement: the exchange credit is noncash and goes back at once (no money moves).
+                PaymentMethod.ExchangeCredit => RefundMethod.ExchangeCredit,
+                _ => RefundMethod.BankTransfer,
+            };
             var refund = order.RequestCancellationRefund(
                 DocumentNumbers.Format(DocumentNumbers.Refund, day, sequence++), payment.Id, method, amount, actorId, now, reason);
+            if (method == RefundMethod.ExchangeCredit)
+            {
+                order.CompleteCancellationRefund(refund.Id, actorId, now, "EXCHANGE_VOID");
+            }
 
             refunds.Add(new CancellationRefundInfo(refund.Id, refund.RefundNumber, payment.Id, method, amount));
             audit.Record("REFUND_PENDING", "REFUND", refund.Id, storeId,

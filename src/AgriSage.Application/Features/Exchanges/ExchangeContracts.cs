@@ -55,7 +55,15 @@ public sealed record ExchangeResponse(Guid Id, Guid OrderId, string OrderNumber,
     DateTimeOffset CreatedAt, DateTimeOffset? CompletedAt, SalesReturnResponse Return,
     IReadOnlyList<ExchangeOriginalItemResponse> OriginalItems, IReadOnlyList<ExchangeLineResponse> Replacements, IReadOnlyList<ExchangeHistoryResponse> History,
     string Method = "IN_STORE", string? RefundMethod = null, ExchangeRefundBankResponse? RefundBank = null,
-    ExchangeReplacementResponse? Replacement = null);
+    ExchangeReplacementResponse? Replacement = null, ExchangeOneTripResponse? Settlement = null);
+// 2026-12-07. originalSettlement CREDIT / ONLINE / CASH (null for exchanges made before). oneTrip: exchange at home in one
+// visit; paymentDueAt: the payOS deadline of a positive difference; doorDecidedByName / doorFailureReason: the video-call
+// decision at the door (doorProofUrl for staff only); transferDue: refund still to transfer by the store; cashAtDoor: cash
+// the driver hands over.
+public sealed record ExchangeOneTripResponse(bool OneTrip, string? OriginalSettlement, DateTimeOffset? PaymentDueAt,
+    string? DoorDecidedByName, string? DoorFailureReason, string? DoorProofUrl, decimal TransferDue, decimal CashAtDoor);
+// The store's transfer of a one-trip exchange refund: reference + transfer screenshot (a delivery-proofs upload).
+public sealed record CompleteExchangeRefundRequest(string SettlementReference, string RefundProofUrl);
 
 public sealed class CreateExchangeRequestValidator : AbstractValidator<CreateExchangeRequest>
 {
@@ -140,6 +148,14 @@ public sealed class CompleteExchangeRequestValidator : AbstractValidator<Complet
             i.RuleFor(x => x.ReplacementItemId).NotEmpty(); i.RuleFor(x => x.InventoryLotId).NotEmpty();
             i.RuleFor(x => x.BaseQuantity).GreaterThan(0);
         });
+    }
+}
+public sealed class CompleteExchangeRefundRequestValidator : AbstractValidator<CompleteExchangeRefundRequest>
+{
+    public CompleteExchangeRefundRequestValidator()
+    {
+        RuleFor(x => x.SettlementReference).NotEmpty().MaximumLength(200);
+        RuleFor(x => x.RefundProofUrl).NotEmpty().MaximumLength(1000);
     }
 }
 public sealed class ExchangeListRequestValidator : AbstractValidator<ExchangeListRequest>
