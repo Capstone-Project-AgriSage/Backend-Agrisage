@@ -78,7 +78,20 @@ public class DeliveryDatabaseTests
             new FulfillmentPostingService(Context, Locks, new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
                 new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit)),
             Locks, _clock, Audit,
-            new AgriSage.Application.Features.Exchanges.ExchangeCashHandover(Context, Locks, Audit, new DeliveryProofUrls(new FakeStorage())));
+            new AgriSage.Application.Features.Exchanges.ExchangeCashHandover(Context, Locks, Audit, new DeliveryProofUrls(new FakeStorage())),
+            OneTrip());
+
+        // One-trip exchange step of the attempt (unused by these deliveries, which carry no exchange).
+        private AgriSage.Application.Features.Exchanges.ExchangeOneTrip OneTrip()
+        {
+            var sources = new AgriSage.Application.Features.Returns.ReturnSources(Context);
+            var queries = new AgriSage.Application.Features.Returns.SalesReturnQueries(Context, sources, _clock);
+            var returns = new AgriSage.Application.Features.Returns.SalesReturnService(Context, Locks, Data.User, _clock, Audit, queries, sources,
+                new AgriSage.Application.Features.Debt.DebtReturnPosting(Context, Locks, _clock, Audit));
+            var canceller = new OrderCanceller(Context, Locks, new StubOrderSettlementGuard(),
+                new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit));
+            return new(Context, Locks, _clock, Audit, queries, returns, canceller, new DeliveryProofUrls(new FakeStorage()));
+        }
 
         public DeliveryIncidentService Incidents => new(Context, Access, new DeliveryProofUrls(new FakeStorage()), Locks, _clock, Audit,
             new StockAdjustmentPosting(Context, _clock), Data.User);

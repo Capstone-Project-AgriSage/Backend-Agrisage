@@ -26,4 +26,6 @@ public sealed class BackgroundJobOptions
     public bool SeasonalSuggestions { get; init; } = true;
     // P3 (FLOW_2 §5): cancels online FULL_PAYMENT orders left unpaid for 24 hours (hourly, AlertSeconds).
     public bool ExpireUnpaidOrders { get; init; } = true;
+    // One-trip exchange at home (EXCHANGES.md, 2026-12-07): reminds after 1 day, cancels after 3 days unpaid (hourly).
+    public bool ExpireUnpaidExchanges { get; init; } = true;
 }

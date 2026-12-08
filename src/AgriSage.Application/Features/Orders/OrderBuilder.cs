@@ -30,7 +30,10 @@ public sealed record OrderDraft(
     bool AllowPriceOverride = false,
     // Online checkout: the Farmer pays before the store confirms, so a line the sellable stock cannot cover is refused
     // (OrderStockCheck, 2026-12-06). Counter and staff orders find out at confirmation, as before.
-    bool RequireStock = false);
+    bool RequireStock = false,
+    // A CREDIT order part of which is already paid (an exchange's replacement paid partly by exchange credit): the
+    // caller checks the credit it needs; confirmation re-checks it under the customer lock (OrderSettlementGuard).
+    bool CreditCheckedByCaller = false);
 
 // A line checked against the catalog and the order's price list, ready for Order.AddItem.
 public sealed record ResolvedOrderLine(
@@ -102,8 +105,9 @@ public sealed class OrderBuilder(
 
         if (draft.SettlementType == SettlementType.Credit)
         {
-            CreditEligibilityService.RequireEligible(await creditEligibility.CheckAsync(
-                farmer!.Id, order.TotalAmount, cancellationToken));
+            if (!draft.CreditCheckedByCaller)
+                CreditEligibilityService.RequireEligible(await creditEligibility.CheckAsync(
+                    farmer!.Id, order.TotalAmount, cancellationToken));
             var today = BusinessCalendar.Today(now);
             foreach (var demand in order.Items.GroupBy(i => i.StoreProductId))
             {

@@ -23,7 +23,8 @@ public sealed class DeliveryAttemptService(
     IRowLockService locks,
     IDateTimeProvider clock,
     AuditTrail audit,
-    AgriSage.Application.Features.Exchanges.ExchangeCashHandover cashHandover) : IDeliveryAttemptService
+    AgriSage.Application.Features.Exchanges.ExchangeCashHandover cashHandover,
+    AgriSage.Application.Features.Exchanges.ExchangeOneTrip oneTrip) : IDeliveryAttemptService
 {
     public async Task<DeliveryAttemptResponse> StartAsync(Guid deliveryId, StartAttemptRequest request, CancellationToken cancellationToken)
     {
@@ -67,6 +68,9 @@ public sealed class DeliveryAttemptService(
             throw new BusinessRuleException("Nothing was delivered: give the failure reason.");
         }
 
+        var refused = total == 0 && string.Equals(Texts.Clean(request.FailureReasonCode),
+            AgriSage.Application.Features.Exchanges.ExchangeOneTrip.RefusedReasonCode, StringComparison.OrdinalIgnoreCase);
+
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         var orderId = await access.Scope(actor).AsNoTracking().Where(d => d.Id == deliveryId).Select(d => (Guid?)d.OrderId)
                 .FirstOrDefaultAsync(cancellationToken)
@@ -92,10 +96,52 @@ public sealed class DeliveryAttemptService(
             }
         }
 
-        // The replacement of an AT_HOME exchange may carry a cash refund: handed over (with the recipient's signature)
-        // when goods are delivered, in this transaction (EXCHANGES.md, exchange at home).
-        await cashHandover.HandOverIfDueAsync(orderId, delivery.DeliveryNumber, total > 0, request.CashHandedOver,
-            request.SignatureImageUrl, actor.UserId, now, cancellationToken);
+        // One-trip exchange at home (EXCHANGES.md, 2026-12-07): the delivery of the replacement is also the exchange. The
+        // staff member who checked the old goods on the video call is named; the new goods go all at once or not at all.
+        var exchange = await oneTrip.ForReplacementAsync(orderId, cancellationToken);
+        Guid? decidedBy = null;
+        string? signature = null;
+        string? refusalProof = null;
+        if (exchange is null && refused)
+        {
+            throw new BusinessRuleException("EXCHANGE_REFUSED is only for the delivery of an exchange at home.");
+        }
+
+        if (exchange is not null && (total > 0 || refused))
+        {
+            decidedBy = await oneTrip.DeciderAsync(request.ExchangeDecidedBy, delivery.StoreId, cancellationToken);
+            if (total > 0)
+            {
+                var undelivered = delivery.Items.Where(i => !i.IsDeleted).SelectMany(i => i.LotAllocations).Where(a => !a.IsDeleted)
+                    .ToDictionary(a => a.Id, a => a.UndeliveredQuantity);
+                if (undelivered.Any(a => a.Value > 0 && delivered.GetValueOrDefault(a.Key) != a.Value))
+                {
+                    throw new BusinessRuleException("An exchange hands over all the new goods at once, or records EXCHANGE_REFUSED.");
+                }
+
+                signature = oneTrip.RequireCashHandover(exchange, request.CashHandedOver, request.SignatureImageUrl);
+            }
+            else
+            {
+                refusalProof = proofUrls.Accept(request.ProofImageUrl, "proofImageUrl");
+                if (refusalProof is null || Texts.Clean(request.Note) is null)
+                {
+                    throw new BusinessRuleException("The exchange was refused at the door: write why and attach a photo of the old goods.",
+                        new Dictionary<string, string[]>
+                        {
+                            [refusalProof is null ? "proofImageUrl" : "note"] =
+                                [refusalProof is null ? "Attach a photo of the old goods." : "Write why the old goods were not accepted."],
+                        });
+                }
+            }
+        }
+        else
+        {
+            // The replacement of a two-trip AT_HOME exchange may carry a cash refund: handed over (with the recipient's
+            // signature) when goods are delivered, in this transaction (EXCHANGES.md, exchange at home).
+            await cashHandover.HandOverIfDueAsync(orderId, delivery.DeliveryNumber, total > 0, request.CashHandedOver,
+                request.SignatureImageUrl, actor.UserId, now, cancellationToken);
+        }
 
         delivery.CompleteAttempt(attemptId, now, delivered, Texts.Clean(request.ReceiverName), proof,
             Texts.Clean(request.FailureReasonCode)?.ToUpperInvariant(), Texts.Clean(request.Note));
@@ -115,6 +161,11 @@ public sealed class DeliveryAttemptService(
                 cancellationToken);
             delivery.LinkSaleStockMovement(attempt.Id, result.Movement.Id);
             movementNumber = result.Movement.MovementNumber;
+            if (exchange is not null)
+            {
+                await oneTrip.SettleAtDoorAsync(exchange, attempt.AttemptedByMemberId, proof!, decidedBy!.Value, signature,
+                    delivery.DeliveryNumber, actor.UserId, cancellationToken);
+            }
         }
 
         audit.Record("DELIVERY_ATTEMPT_COMPLETED", "DELIVERY", delivery.Id, delivery.StoreId, null,
@@ -123,7 +174,21 @@ public sealed class DeliveryAttemptService(
                 attempt.AttemptNumber, status = EnumText.Format(attempt.Status), delivered = total, movement = movementNumber,
                 delivery = EnumText.Format(delivery.Status)
             });
-        OpenIncidentIfDecisionNeeded(delivery, attempt, openIncidents.Select(i => i.IncidentType).ToHashSet(), actor.UserId, now);
+        if (exchange is not null && refused)
+        {
+            // Nothing is exchanged: the note ends here, the replacement order and the exchange are cancelled.
+            var reason = Texts.Clean(request.Note)!;
+            var before = delivery.Status;
+            delivery.Cancel(actor.UserId, now, "Không đổi hàng: " + reason);
+            audit.Record("DELIVERY_CANCELLED", "DELIVERY", delivery.Id, delivery.StoreId,
+                new { status = EnumText.Format(before) }, new { status = EnumText.Format(delivery.Status) }, reason);
+            await oneTrip.RefuseAtDoorAsync(exchange, decidedBy!.Value, reason, refusalProof!, actor.UserId, cancellationToken);
+        }
+        else
+        {
+            OpenIncidentIfDecisionNeeded(delivery, attempt, openIncidents.Select(i => i.IncidentType).ToHashSet(), actor.UserId, now);
+        }
+
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
@@ -210,6 +275,7 @@ public sealed class DeliveryAttemptService(
         "VEHICLE_ISSUE" => "xe gặp sự cố",
         "ADDRESS_ISSUE" => "sai hoặc không tìm thấy địa chỉ",
         "OTHER" => "lý do khác",
+        "EXCHANGE_REFUSED" => "hàng đổi không đạt khi kiểm tra",
         _ => "không ghi lý do",
     };
 

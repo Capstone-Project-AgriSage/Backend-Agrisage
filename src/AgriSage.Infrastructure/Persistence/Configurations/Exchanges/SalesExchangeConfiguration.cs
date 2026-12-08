@@ -28,19 +28,28 @@ internal sealed class SalesExchangeConfiguration : EntityConfiguration<SalesExch
         b.HasCheck("refund_bank",
             "(refund_method = 'BANK_TRANSFER' AND refund_bank_name IS NOT NULL AND refund_bank_account_number IS NOT NULL AND refund_bank_account_holder IS NOT NULL)"
             + " OR (refund_method IS DISTINCT FROM 'BANK_TRANSFER' AND refund_bank_name IS NULL AND refund_bank_account_number IS NULL AND refund_bank_account_holder IS NULL)");
+        // One-trip exchange at home (migration ExchangeOneTrip, 2026-12-07).
+        b.Property(x => x.OneTrip).HasDbDefault(false);
+        b.Property(x => x.OriginalSettlement).HasMaxLength(20);
+        b.Property(x => x.DoorFailureReason).HasMaxLength(1000);
+        b.Property(x => x.DoorProofUrl).HasMaxLength(1000);
+        b.HasCheck("one_trip_method", "NOT one_trip OR method = 'AT_HOME'");
+        b.HasCheck("door_refusal",
+            "(door_failure_reason IS NULL AND door_proof_url IS NULL) OR (status = 'REJECTED' AND one_trip AND door_failure_reason IS NOT NULL AND door_proof_url IS NOT NULL AND door_decided_by IS NOT NULL)");
         b.HasReference<SalesExchange, Store>(x => x.StoreId);
         b.HasReference<SalesExchange, Order>(x => x.OrderId);
         b.HasReference<SalesExchange, Order>(x => x.ReplacementOrderId);
         b.HasReference<SalesExchange, SalesReturn>(x => x.SalesReturnId);
         b.HasReference<SalesExchange, FarmerProfile>(x => x.FarmerProfileId);
         b.HasUserReference(x => x.RequestedBy);
+        b.HasUserReference(x => x.DoorDecidedBy);
         b.HasMany(x => x.Items).WithOne().HasForeignKey(x => x.ExchangeId);
         b.HasIndex(x => new { x.StoreId, x.RequestedBy, x.RequestKey }).IsUnique();
         b.HasIndex(x => x.SalesReturnId).IsUnique();
         b.HasIndex(x => x.ReplacementOrderId).IsUnique();
         b.HasIndex(x => new { x.StoreId, x.Status, x.CreatedAt });
         b.HasCheck("amount", "replacement_amount >= 0");
-        b.HasCheck("completion", "(status = 'COMPLETED' AND replacement_order_id IS NOT NULL AND completed_at IS NOT NULL AND settlement_reference IS NOT NULL AND difference IS NOT NULL) OR (status <> 'COMPLETED' AND replacement_order_id IS NULL AND completed_at IS NULL)");
+        b.HasCheck("completion", "(status = 'COMPLETED' AND replacement_order_id IS NOT NULL AND completed_at IS NOT NULL AND settlement_reference IS NOT NULL AND difference IS NOT NULL) OR (status <> 'COMPLETED' AND (replacement_order_id IS NULL OR one_trip) AND completed_at IS NULL)");
         b.HasCheck("order", "replacement_order_id IS NULL OR replacement_order_id <> order_id");
     }
 }

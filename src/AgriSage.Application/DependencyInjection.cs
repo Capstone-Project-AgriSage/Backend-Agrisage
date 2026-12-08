@@ -173,6 +173,8 @@ public static class DependencyInjection
 
         services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangeService>();
         services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangeCashHandover>();
+        services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangeOneTrip>();
+        services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangePaymentExpiryService>();
         services.AddScoped<ReturnSources>();
         services.AddScoped<SalesReturnQueries>();
         services.AddScoped<SalesReturnService>();

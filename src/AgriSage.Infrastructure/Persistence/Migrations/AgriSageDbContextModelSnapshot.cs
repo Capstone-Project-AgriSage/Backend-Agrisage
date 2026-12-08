@@ -3630,6 +3630,20 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("difference");
 
+                    b.Property<Guid?>("DoorDecidedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("door_decided_by");
+
+                    b.Property<string>("DoorFailureReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("door_failure_reason");
+
+                    b.Property<string>("DoorProofUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("door_proof_url");
+
                     b.Property<Guid?>("FarmerProfileId")
                         .HasColumnType("uuid")
                         .HasColumnName("farmer_profile_id");
@@ -3641,9 +3655,27 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasDefaultValue("IN_STORE")
                         .HasColumnName("method");
 
+                    b.Property<bool>("OneTrip")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("one_trip");
+
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid")
                         .HasColumnName("order_id");
+
+                    b.Property<string>("OriginalSettlement")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("original_settlement");
+
+                    b.Property<DateTimeOffset?>("PaymentDueAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("payment_due_at");
+
+                    b.Property<DateTimeOffset?>("PaymentRemindedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("payment_reminded_at");
 
                     b.Property<string>("Reason")
                         .IsRequired()
@@ -3745,11 +3777,17 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_sales_exchanges_amount", "replacement_amount >= 0");
 
-                            t.HasCheckConstraint("ck_sales_exchanges_completion", "(status = 'COMPLETED' AND replacement_order_id IS NOT NULL AND completed_at IS NOT NULL AND settlement_reference IS NOT NULL AND difference IS NOT NULL) OR (status <> 'COMPLETED' AND replacement_order_id IS NULL AND completed_at IS NULL)");
+                            t.HasCheckConstraint("ck_sales_exchanges_completion", "(status = 'COMPLETED' AND replacement_order_id IS NOT NULL AND completed_at IS NOT NULL AND settlement_reference IS NOT NULL AND difference IS NOT NULL) OR (status <> 'COMPLETED' AND (replacement_order_id IS NULL OR one_trip) AND completed_at IS NULL)");
+
+                            t.HasCheckConstraint("ck_sales_exchanges_door_refusal", "(door_failure_reason IS NULL AND door_proof_url IS NULL) OR (status = 'REJECTED' AND one_trip AND door_failure_reason IS NOT NULL AND door_proof_url IS NOT NULL AND door_decided_by IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_sales_exchanges_method", "method IN ('IN_STORE', 'AT_HOME')");
 
+                            t.HasCheckConstraint("ck_sales_exchanges_one_trip_method", "NOT one_trip OR method = 'AT_HOME'");
+
                             t.HasCheckConstraint("ck_sales_exchanges_order", "replacement_order_id IS NULL OR replacement_order_id <> order_id");
+
+                            t.HasCheckConstraint("ck_sales_exchanges_original_settlement", "original_settlement IN ('CREDIT', 'ONLINE', 'CASH')");
 
                             t.HasCheckConstraint("ck_sales_exchanges_refund_bank", "(refund_method = 'BANK_TRANSFER' AND refund_bank_name IS NOT NULL AND refund_bank_account_number IS NOT NULL AND refund_bank_account_holder IS NOT NULL) OR (refund_method IS DISTINCT FROM 'BANK_TRANSFER' AND refund_bank_name IS NULL AND refund_bank_account_number IS NULL AND refund_bank_account_holder IS NULL)");
 
@@ -12627,6 +12665,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasForeignKey("DeletedBy")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_sales_exchanges_deleted_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("DoorDecidedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_sales_exchanges_door_decided_by");
 
                     b.HasOne("AgriSage.Domain.Features.Customers.Entities.FarmerProfile", null)
                         .WithMany()
