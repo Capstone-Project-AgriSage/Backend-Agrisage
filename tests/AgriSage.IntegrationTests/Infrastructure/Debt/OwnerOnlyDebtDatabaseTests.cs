@@ -184,7 +184,7 @@ public sealed class OwnerOnlyDebtDatabaseTests
         var entryId = (await db.DebtEntries.AsNoTracking().SingleAsync(x => x.OrderId == order.Id, Token)).Id;
         var debt = s.ServiceProvider.GetRequiredService<IDebtService>(); var bank = s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>();
 
-        var confirmed = await bank.RecordAsync(new(e.FarmerId, 1_000_000), Token);
+        var confirmed = await bank.RecordAsync(new(e.FarmerId, 1_000_000, BankTransactionCode: "BANK-OWNER"), Token);
         var rejected = await bank.RecordAsync(new(e.FarmerId, 500_000), Token);
         // The owner confirms a transfer they recorded themselves: the policy asks for the right role, not for two people.
         await bank.ConfirmAsync(confirmed.Id, Token);

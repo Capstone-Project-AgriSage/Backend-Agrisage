@@ -258,17 +258,31 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         return await ActionCoreAsync(id, action, reason, amount, dueDate, actor, token, code);
     }
 
+    public async Task<DebtEntryResponse> AdjustOnceAsync(Guid id, DebtAdjustmentRequest request, CancellationToken token)
+    {
+        var actor = await access.OwnerActorAsync("DEBT.ADJUST", token);
+        var code = DebtReasonCodeText.Require(request.ReasonCode);
+        return await ActionCoreAsync(id, "ADJUST", request.Reason, request.Amount, null, actor, token, code, request.OperationKey);
+    }
+
     // Debt changes that need a reason code (D7); a dispute and its resolution do not change the debt.
     internal static bool ChangesDebt(DebtEntryActionType type) => type is DebtEntryActionType.Adjust or DebtEntryActionType.Cancel
         or DebtEntryActionType.ChangeDueDate or DebtEntryActionType.Rollover;
 
     private async Task<DebtEntryResponse> ActionCoreAsync(Guid id, string action, string reason, decimal? amount,
-        DateOnly? dueDate, Guid actor, CancellationToken token, DebtReasonCode? code = null)
+        DateOnly? dueDate, Guid actor, CancellationToken token, DebtReasonCode? code = null, Guid? operationKey = null)
     {
         if (string.IsNullOrWhiteSpace(reason)) throw new BusinessRuleException("Debt actions require a reason.");
         var store = await ActiveStore.GetIdAsync(db, token);
         var row = await Rows(store).SingleOrDefaultAsync(e => e.Id == id, token) ?? throw new NotFoundException("Debt entry", id);
         await using var tx = await db.BeginTransactionAsync(token);
+        FinancialWriteReplay<object>? replay = null;
+        if (operationKey is { } key)
+        {
+            await locks.LockStoreAsync(store, token);
+            replay = new(db, store, actor, "DEBT_ADJUST", key, new { id, action, reason, amount, dueDate, code });
+            if (await replay.FindAsync(token) is { } previous) return await EntryAsync(previous.ResultId, token);
+        }
         await locks.LockFarmerProfileAsync(row.FarmerId, token);
         var account = await db.DebtAccounts.SingleAsync(a => a.Id == row.AccountId, token);
         var entry = await db.DebtEntries.Include(e => e.Actions).SingleAsync(e => e.Id == id, token);
@@ -297,6 +311,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
             entry.OutstandingAmount, entry.DueDate, Status = EnumText.Format(entry.Status),
             ReasonCode = code is { } c ? EnumText.Format(c) : null, ExceedsTotalExtension = exceedsTotalExtension,
         }, reason: reason);
+        replay?.Record(id, clock.UtcNow);
         await db.SaveChangesAsync(token);
         await tx.CommitAsync(token);
         return await EntryAsync(id, token);
@@ -310,7 +325,11 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         await using var tx = await db.BeginTransactionAsync(token);
         // A debt put into a season shares the store lock with closing it (store first, then Farmer: the order everywhere),
         // so a season cannot be closed between the check below and the insert.
-        if (request.CropSeasonId is not null) await locks.LockStoreAsync(store, token);
+        await locks.LockStoreAsync(store, token);
+        var replay = request.OperationKey is { } key
+            ? new FinancialWriteReplay<object>(db, store, actor, "MANUAL_DEBT", key, new { FarmerId = farmerId, Request = request }) : null;
+        if (replay is not null && await replay.FindAsync(token) is { } previous)
+            return await EntryAsync(previous.ResultId, token);
         await locks.LockFarmerProfileAsync(farmerId, token);
         await access.FindAsync(farmerId, token);
         var account = await db.DebtAccounts.SingleOrDefaultAsync(a => a.StoreId == store && a.FarmerProfileId == farmerId, token);
@@ -351,6 +370,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var posting = account.CreateManualAdjustmentEntry(number, request.Amount, due, actor, clock.UtcNow, note: request.Reason.Trim(),
             originCropSeasonId: season?.Id, dueBasis: basis);
         db.DebtEntries.Add(posting.Entry); db.DebtTransactions.Add(posting.Transaction);
+        replay?.Record(posting.Entry.Id, clock.UtcNow);
         audit.Record("DEBT_MANUAL_ENTRY", "DEBT_ENTRY", posting.Entry.Id, store,
             newValues: new { request.Amount, DueDate = due, CropSeasonId = season?.Id }, reason: request.Reason);
         await db.SaveChangesAsync(token); await tx.CommitAsync(token);

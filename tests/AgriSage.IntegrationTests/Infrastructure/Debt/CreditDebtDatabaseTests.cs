@@ -140,7 +140,7 @@ public sealed class CreditDebtDatabaseTests
         using (var s = e.Scope())
         {
             var bank = s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>();
-            var pending = await bank.RecordAsync(new(e.FarmerId, 3_000_000, Reference: "bank-ref"), Token); paymentId = pending.Id;
+            var pending = await bank.RecordAsync(new(e.FarmerId, 3_000_000, Reference: "bank-ref", BankTransactionCode: "BANK-REF"), Token); paymentId = pending.Id;
             var rejected = await bank.RecordAsync(new(e.FarmerId, 1_000_000), Token);
             await bank.RejectAsync(rejected.Id, new("Wrong reference"), Token);
             Assert.Equal(10_000_000, (await s.ServiceProvider.GetRequiredService<IDebtService>().AccountAsync(e.FarmerId, Token)).CurrentBalance);
@@ -158,7 +158,7 @@ public sealed class CreditDebtDatabaseTests
     {
         await using var e = await CreditTestDatabase.StartAsync(Token); await e.FulfillAsync(5, Token);
         Guid id;
-        using (var s = e.Scope()) id = (await s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>().RecordAsync(new(e.FarmerId, 4_000_000), Token)).Id;
+        using (var s = e.Scope()) id = (await s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>().RecordAsync(new(e.FarmerId, 4_000_000, BankTransactionCode: "BANK-ROLLBACK"), Token)).Id;
         using (var s = e.Scope()) await s.ServiceProvider.GetRequiredService<IPaymentService>().ReceiveCashAsync(new("DEBT_REPAYMENT", 2_000_000, FarmerProfileId: e.FarmerId), Token);
         using (var s = e.Scope()) await Assert.ThrowsAsync<BusinessRuleException>(() => s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>().ConfirmAsync(id, Token));
         using var verify = e.Scope(); var p = await verify.ServiceProvider.GetRequiredService<IPaymentService>().GetAsync(id, Token);

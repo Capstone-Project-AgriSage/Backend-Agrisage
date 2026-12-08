@@ -91,7 +91,7 @@ internal sealed class EndToEndHost : IAsyncDisposable
             await context.SaveChangesAsync(token);
             sessionId = session.Id;
         }
-        var client = App.CreateClient();
+        var client = App.CreateDefaultClient(new FinancialOperationKeyHandler());
         client.DefaultRequestHeaders.Authorization = new("Bearer",
             App.Services.GetRequiredService<IAccessTokenService>().Issue(userId, role, sessionId, version).Value);
         return client;

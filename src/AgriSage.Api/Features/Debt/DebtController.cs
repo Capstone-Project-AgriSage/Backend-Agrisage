@@ -49,7 +49,7 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     public Task<DebtEntryResponse> DueDate(Guid id, DebtDueDateRequest request, CancellationToken token) => service.ActionAsync(id, "CHANGE_DUE_DATE", request.Reason, null, request.NewDueDate, request.ReasonCode, token);
     [HttpPost("api/debt-entries/{id:guid}/adjust")]
     [Authorize(Roles = ApiRoles.Manage)]
-    public Task<DebtEntryResponse> Adjust(Guid id, DebtAdjustmentRequest request, CancellationToken token) => service.ActionAsync(id, "ADJUST", request.Reason, request.Amount, null, request.ReasonCode, token);
+    public Task<DebtEntryResponse> Adjust(Guid id, DebtAdjustmentRequest request, CancellationToken token) => service.AdjustOnceAsync(id, request with { OperationKey = FinancialOperationKey.Read(Request, request.OperationKey) }, token);
     [HttpPost("api/debt-entries/{id:guid}/cancel")]
     [Authorize(Roles = ApiRoles.Manage)]
     public Task<DebtEntryResponse> Cancel(Guid id, DebtCancelRequest request, CancellationToken token) => service.ActionAsync(id, "CANCEL", request.Reason, null, null, request.ReasonCode, token);
@@ -60,7 +60,7 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     [Authorize(Roles = ApiRoles.Manage)]
     public async Task<IActionResult> Manual(Guid farmerProfileId, ManualDebtEntryRequest request, CancellationToken token)
     {
-        var response = await service.ManualAsync(farmerProfileId, request, token);
+        var response = await service.ManualAsync(farmerProfileId, request with { OperationKey = FinancialOperationKey.Read(Request, request.OperationKey) }, token);
         return CreatedAtAction(nameof(Entry), new { id = response.Id }, response);
     }
     [HttpGet("api/debt-entries/dashboard")]

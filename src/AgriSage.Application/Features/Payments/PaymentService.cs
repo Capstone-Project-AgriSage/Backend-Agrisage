@@ -44,6 +44,11 @@ public sealed class PaymentService(
         var now = clock.UtcNow;
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        await locks.LockStoreAsync(storeId, cancellationToken);
+        var replay = request.OperationKey is { } key
+            ? new FinancialWriteReplay<CashPaymentRequest>(context, storeId, actorId, "CASH_PAYMENT", key, request) : null;
+        if (replay is not null && await replay.FindAsync(cancellationToken) is { } previous)
+            return await queries.GetAsync(previous.ResultId, null, cancellationToken);
 
         Payment payment;
         if (paymentContext == PaymentContext.OrderPayment)
@@ -96,6 +101,7 @@ public sealed class PaymentService(
         audit.Record(
             "PAYMENT_RECEIVED", "PAYMENT", payment.Id, storeId, null,
             new { payment.PaymentNumber, paymentContext = EnumText.Format(payment.PaymentContext), method = "CASH", payment.Amount, payment.OrderId, farmerProfileId = payment.PayerFarmerProfileId });
+        replay?.Record(payment.Id, now);
         await SaveAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 

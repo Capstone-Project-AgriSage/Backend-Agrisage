@@ -101,6 +101,7 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
 
     public DbSet<InventoryLotBalance> InventoryLotBalances => Set<InventoryLotBalance>();
     public DbSet<InventoryWriteOperation> InventoryWriteOperations => Set<InventoryWriteOperation>();
+    public DbSet<FinancialWriteOperation> FinancialWriteOperations => Set<FinancialWriteOperation>();
     public DbSet<PurchasePlan> PurchasePlans => Set<PurchasePlan>();
     public DbSet<PurchasePlanLine> PurchasePlanLines => Set<PurchasePlanLine>();
 

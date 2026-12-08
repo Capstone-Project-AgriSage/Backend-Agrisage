@@ -846,3 +846,18 @@ Seasonal-rule write/response add optional `cropSeasonId`. When selected, the ser
 calendar dates from that store's open crop season, linking via its existing `seasonalRuleId` in the same transaction.
 Only one rule may be linked to a season; closed seasons cannot be linked or detached. Legacy unlinked rules remain editable.
 Updating a crop season synchronizes the calendar of its linked inventory rule; debt windows and due-date policy remain independent.
+
+
+## Local remediation contract — 2026-12-08
+
+Approved by the debt audit remediation task: POST cash payment, bank debt receipt and manual debt entry require a non-empty UUID in `Idempotency-Key` or `operationKey`. If both are supplied they must agree. Scope is active store + operation + key (independent of actor). Identical typed payload replays the existing result; changed payload returns 409. The use case takes the store lock before its other locks and atomically saves a financial operation marker with its ledger, allocations and audit. Unique financial operation index is a database backstop. Missing/invalid key is rejected. No historical financial rows are rewritten.
+
+Normal money remains numeric(18,2); the audit's 0.25 debt came from an explicit synthetic manual-entry test, not automatic fractional interest. Positive two-decimal amounts remain valid. Management Web must display the stored precision rather than rounding debt to whole VND.
+
+The same operation-key contract also applies to POST debt-entry adjustment (ADJUST), discovered during the wider write review. Bank receipt creation accepts a separate bankTransactionCode (trimmed uppercase, unique in the active store); free-text Reference remains unchanged and is not a uniqueness key. The returned payment and audit record include the bank code.
+
+Legacy PENDING bank receipts without a bankTransactionCode cannot be confirmed until the owner supplies the verified code via POST /api/payments/{id}/confirm?bankTransactionCode=... . The store lock serializes claiming that identity, and the same transaction saves the identity, allocation, ledger and audit. Existing PAID receipts are never backfilled or re-posted. A second pending receipt cannot claim a code already attached to another receipt.
+
+New bank-transfer record requests require bankTransactionCode (not free-text Reference). Nullable storage exists only to preserve legacy history. Request validation rejects new missing-code receipts, while owner confirmation can attach a verified code to an existing legacy PENDING receipt atomically. All four financial write APIs require updated clients; deploy FE and BE together after approval.
+
+Financial request hashing serializes typed DTO properties in declaration order and canonicalizes decimal numbers with invariant G29, so 50 / 50.0 / 50.00 replay the same monetary request. The UUID is scoped to the financial operation and active store, not to the actor or a heuristic customer/amount/time window. FE retains unresolved intent keys in sessionStorage within the tab, not across independent tabs.

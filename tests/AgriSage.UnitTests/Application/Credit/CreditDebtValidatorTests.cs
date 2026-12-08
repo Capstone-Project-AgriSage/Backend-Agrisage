@@ -64,4 +64,13 @@ public sealed class CreditDebtValidatorTests
         Assert.False(v.Validate(new DebtCollectionRequest { FromDate = new(2025, 1, 1), ToDate = new(2026, 10, 3) }).IsValid);
         Assert.True(v.Validate(new DebtCollectionRequest { FromDate = new(2026, 10, 1), ToDate = new(2026, 10, 4), GroupBy = "METHOD" }).IsValid);
     }
+    [Fact]
+    public void New_bank_receipts_need_an_explicit_bank_transaction_code_not_just_reference_text()
+    {
+        var validator = new BankDebtPaymentRequestValidator();
+        Assert.False(validator.Validate(new BankDebtPaymentRequest(Guid.NewGuid(), 100m, Reference: "some transfer text")).IsValid);
+        Assert.False(validator.Validate(new BankDebtPaymentRequest(Guid.NewGuid(), 100m, BankTransactionCode: "   ")).IsValid);
+        Assert.True(validator.Validate(new BankDebtPaymentRequest(Guid.NewGuid(), 100m, BankTransactionCode: "BANK-001")).IsValid);
+    }
+
 }

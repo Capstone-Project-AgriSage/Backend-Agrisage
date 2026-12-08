@@ -41,12 +41,12 @@ public sealed record DebtTransactionListRequest : PaginationRequest
 }
 public sealed record DebtReasonRequest(string Reason);
 // ReasonCode (D7, CS-11, A1): required, one of the 7 codes.
-public sealed record DebtAdjustmentRequest(decimal Amount, string Reason, string? ReasonCode = null);
+public sealed record DebtAdjustmentRequest(decimal Amount, string Reason, string? ReasonCode = null, Guid? OperationKey = null);
 public sealed record DebtCancelRequest(string Reason, string? ReasonCode = null);
 public sealed record DebtDueDateRequest(DateOnly NewDueDate, string Reason, string? ReasonCode = null);
 // F3.13: with CropSeasonId the debt belongs to that season (origin = collection) and DueDate may be left out: it then takes
 // the season's due date. DueDate stays required without a season.
-public sealed record ManualDebtEntryRequest(decimal Amount, DateOnly? DueDate, string Reason, Guid? CropSeasonId = null);
+public sealed record ManualDebtEntryRequest(decimal Amount, DateOnly? DueDate, string Reason, Guid? CropSeasonId = null, Guid? OperationKey = null);
 public sealed record DebtAccountResponse(Guid Id, Guid FarmerProfileId, string Status, decimal CurrentBalance,
     decimal OverdueAmount, int OpenEntryCount, DateOnly? OldestDueDate, DateTimeOffset? LastTransactionAt, long Version,
     IReadOnlyList<DebtCollectionGroup> Groups);
@@ -109,6 +109,8 @@ public interface IDebtService
     Task<AllocationPreviewResponse> PreviewAsync(Guid farmerId, decimal amount, CancellationToken token);
     Task<DebtEntryResponse> ActionAsync(Guid id, string action, string reason, decimal? amount, DateOnly? dueDate, CancellationToken token);
     Task<DebtEntryResponse> ActionAsync(Guid id, string action, string reason, decimal? amount, DateOnly? dueDate, string? reasonCode, CancellationToken token);
+    Task<DebtEntryResponse> AdjustOnceAsync(Guid id, DebtAdjustmentRequest request, CancellationToken token) =>
+        ActionAsync(id, "ADJUST", request.Reason, request.Amount, null, request.ReasonCode, token);
     Task<DebtEntryResponse> ManualAsync(Guid farmerId, ManualDebtEntryRequest request, CancellationToken token);
     Task<DebtDashboardResponse> DashboardAsync(CancellationToken token);
     Task<Guid> OwnCustomerAsync(CancellationToken token);

@@ -9436,6 +9436,59 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AgriSage.Domain.Features.Payments.Entities.FinancialWriteOperation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_id");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("operation");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at");
+
+                    b.Property<Guid?>("RelatedResultId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("related_result_id");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("request_hash");
+
+                    b.Property<Guid>("RequestKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_key");
+
+                    b.Property<Guid>("ResultId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("result_id");
+
+                    b.Property<Guid>("StoreId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("store_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_financial_write_operations");
+
+                    b.HasIndex("StoreId", "Operation", "RequestKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_financial_write_operations_store_id_operation_request_key");
+
+                    b.ToTable("financial_write_operations", (string)null);
+                });
+
             modelBuilder.Entity("AgriSage.Domain.Features.Payments.Entities.Payment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9447,6 +9500,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("amount");
+
+                    b.Property<string>("BankTransactionCode")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("bank_transaction_code");
 
                     b.Property<DateTimeOffset?>("CancelledAt")
                         .HasColumnType("timestamp with time zone")
@@ -9596,6 +9654,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasIndex("Status", "InitiatedAt")
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_payments_status_initiated_at");
+
+                    b.HasIndex("StoreId", "BankTransactionCode")
+                        .IsUnique()
+                        .HasDatabaseName("ux_payments_store_id_bank_transaction_code")
+                        .HasFilter("bank_transaction_code IS NOT NULL");
 
                     b.HasIndex("StoreId", "PaymentNumber")
                         .IsUnique()
@@ -13626,6 +13689,23 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.Navigation("ProductPackaging");
 
                     b.Navigation("StoreProduct");
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Payments.Entities.FinancialWriteOperation", b =>
+                {
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_financial_write_operations_actor_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Stores.Entities.Store", null)
+                        .WithMany()
+                        .HasForeignKey("StoreId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_financial_write_operations_store_id");
                 });
 
             modelBuilder.Entity("AgriSage.Domain.Features.Payments.Entities.Payment", b =>

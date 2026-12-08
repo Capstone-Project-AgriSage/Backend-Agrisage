@@ -7316,3 +7316,10 @@ manual `debt_follow_ups` history. It has the standard id and audit/soft-delete c
 `available_at` for pending, undeleted rows supports the worker. The worker cancels a reminder if its debt group is
 paid or disputed, refreshes the amount before dispatch, and retries gateway
 failures with bounded exponential delay. Migration `DebtSmsOutbox` adds only this table.
+
+
+## Financial write operation replay — 2026-12-08 remediation
+
+`financial_write_operations`: UUID primary key; store_id and actor_id restricted foreign keys; operation varchar(32), request_key UUID, request_hash varchar(64), result_id UUID, optional related_result_id UUID, recorded_at timestamptz. Unique (store_id, operation, request_key). Immutable operation markers commit with the owning financial transaction. Result UUID is polymorphic (Payment or DebtEntry); historical rows are not backfilled or changed.
+
+Bank transfer remediation: payments.bank_transaction_code nullable varchar(150), normalized trimmed uppercase for new explicit bank codes; unique (store_id, bank_transaction_code) WHERE bank_transaction_code IS NOT NULL. Legacy free-text reference is untouched; rejected receipts retain codes.

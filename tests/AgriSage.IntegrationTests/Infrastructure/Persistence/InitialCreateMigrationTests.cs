@@ -71,7 +71,8 @@ public class InitialCreateMigrationTests
                 "20261207072947_GoodsReceiptQualityInspection",
                 "20261207073829_StoreInformationPermissions",
                 "20261207081432_RejectedGoodsSupplierHandling",
-                "20261207162736_ExchangeOneTrip"
+                "20261207162736_ExchangeOneTrip",
+                "20261208121412_FinancialWriteIdempotency"
             ],
             context.Database.GetMigrations());
     }

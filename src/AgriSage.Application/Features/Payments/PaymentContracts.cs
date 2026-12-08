@@ -16,7 +16,7 @@ public sealed record CashPaymentRequest(
     Guid? OrderId = null,
     Guid? FarmerProfileId = null,
     IReadOnlyList<DebtAllocationInput>? DebtAllocations = null,
-    string? Note = null);
+    string? Note = null, Guid? OperationKey = null);
 
 public sealed record CancelPaymentRequest(string? Reason = null);
 
@@ -77,7 +77,7 @@ public sealed record PaymentResponse(
     DateTimeOffset? CancelledAt,
     string? Note,
     decimal UnallocatedAmount,
-    IReadOnlyList<PaymentAllocationResponse> Allocations, string? Reference = null);
+    IReadOnlyList<PaymentAllocationResponse> Allocations, string? Reference = null, string? BankTransactionCode = null);
 
 public sealed record PaymentListItem(
     Guid Id,
