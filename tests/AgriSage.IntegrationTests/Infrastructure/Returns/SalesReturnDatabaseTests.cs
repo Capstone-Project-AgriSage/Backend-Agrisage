@@ -43,6 +43,8 @@ public class SalesReturnDatabaseTests
         Guid OrderItem, Guid Lot, Guid SaleItem, Guid Sale, Guid? Allocation, string Tag)
     {
         public ReturnItemRequest Line(long quantity) => new(OrderItem, quantity, "OTHER", Allocation, Allocation is null ? SaleItem : null);
+        public CreateReturnRequest CustomerRequest(long quantity) => new(Order, [Line(quantity)], CollectionMethod: "STAFF_PICKUP",
+            PickupAddress: new("Khách kiểm thử", "0901234567", "Ấp kiểm thử", "Cần Thơ"));
         private (SalesReturnService Staff, MySalesReturnService My) Services(AgriSageDbContext db, IDebtReturnPosting? debt)
         {
             var clock = new Clock(); var source = new ReturnSources(db); var queries = new SalesReturnQueries(db, source, clock);
@@ -209,7 +211,7 @@ public class SalesReturnDatabaseTests
         var open = await recent.My(s => s.ReturnableAsync(recent.Order, Token));
         Assert.Null(open.ReturnBlockedReason); Assert.Equal(30, Assert.Single(open.Items).ReturnableBaseQuantity);
         Assert.Equal(BusinessCalendar.Today(DateTimeOffset.UtcNow).AddDays(1), open.Items[0].ReturnDeadline);
-        Assert.Equal("REQUESTED", (await recent.My(s => s.CreateAsync(new(recent.Order, [recent.Line(3)]), Token))).Status);
+        Assert.Equal("REQUESTED", (await recent.My(s => s.CreateAsync(recent.CustomerRequest(3), Token))).Status);
     }
 
     [RealDbFact]
@@ -333,10 +335,35 @@ public class SalesReturnDatabaseTests
         Assert.Equal("PARTIALLY_RESOLVED", (await env.Run(s => s.CompleteInspectionAsync(r.Id, Token))).Status);
     }
     [RealDbFact]
+    public async Task Expired_goods_confirmed_as_store_fault_are_compensated_without_restock()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        var created = await env.Create(env.Line(3));
+        await env.Run(s => s.ApproveAsync(created.Id, Token));
+        await env.Run(s => s.ReceiveAsync(created.Id, Token));
+        var inspected = await env.Run(s => s.InspectAsync(created.Id, created.Items[0].Id,
+            new("EXPIRED", "Đã kiểm tra: cửa hàng giao hàng hết hạn.", StoreResponsible: true), Token));
+        Assert.Equal("STORE_FAULT", inspected.Items[0].ConditionStatus);
+        Assert.Equal("WRITE_OFF", inspected.Items[0].InventoryDisposition);
+        Assert.True(inspected.Items[0].ReturnValue > 0);
+    }
+
+    [RealDbFact]
+    public async Task Customer_cannot_request_counter_dropoff_but_staff_can_record_a_counter_return()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token)));
+        var recorded = await env.Run(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token));
+        Assert.Equal("STORE_DROP_OFF", recorded.Collection!.Method);
+    }
+
+    [RealDbFact]
     public async Task Farmer_can_only_see_request_and_cancel_own_requested_returns()
     {
         await using var session = await RealDb.Session.StartAsync(); var own = await Prepare(session); var other = await Prepare(session);
-        var r = await own.My(s => s.CreateAsync(new(own.Order, [own.Line(3)]), Token));
+        var r = await own.My(s => s.CreateAsync(own.CustomerRequest(3), Token));
         Assert.Equal(own.FarmerUser, r.RequestedBy); Assert.Equal(own.Farmer, r.FarmerProfileId);
         Assert.Equal(r.Id, (await own.My(s => s.GetAsync(r.Id, Token))).Id);
         Assert.Contains((await own.My(s => s.ListAsync(new(), Token))).Items, i => i.Id == r.Id);
@@ -345,7 +372,7 @@ public class SalesReturnDatabaseTests
         await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.ReturnableAsync(own.Order, Token)));
         await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.CreateAsync(new(own.Order, [own.Line(1)]), Token)));
         var cancelled = await own.My(s => s.CancelAsync(r.Id, new("No longer needed"), Token)); Assert.Equal("CANCELLED", cancelled.Status);
-        var next = await own.My(s => s.CreateAsync(new(own.Order, [own.Line(3)]), Token)); await own.Run(s => s.ApproveAsync(next.Id, Token));
+        var next = await own.My(s => s.CreateAsync(own.CustomerRequest(3), Token)); await own.Run(s => s.ApproveAsync(next.Id, Token));
         await Assert.ThrowsAsync<BusinessRuleException>(() => own.My(s => s.CancelAsync(next.Id, new("Too late"), Token)));
     }
     [RealDbFact]
@@ -358,8 +385,10 @@ public class SalesReturnDatabaseTests
         Assert.All(farmerReturnable.Sources, source => Assert.Null(source.OriginalCogsUnitCost));
         Assert.Equal(staffReturnable.ReturnableBaseQuantity, farmerReturnable.ReturnableBaseQuantity);
 
-        var requested = await env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token));
+        var requested = await env.My(s => s.CreateAsync(env.CustomerRequest(3), Token));
         Assert.All(requested.Items, i => { Assert.Null(i.OriginalCogsUnitCost); Assert.Null(i.ReturnInventoryCostValue); });
+        await env.My(s => s.CancelAsync(requested.Id, new("Chuyển sang nhân viên lập phiếu tại quầy"), Token));
+        requested = await env.Create(env.Line(3));
         await env.Inspect(requested.Id); var completed = await env.Run(s => s.CompleteInspectionAsync(requested.Id, Token));
         Assert.All(completed.Items, i => { Assert.NotNull(i.OriginalCogsUnitCost); Assert.NotNull(i.ReturnInventoryCostValue); });
 
@@ -367,7 +396,7 @@ public class SalesReturnDatabaseTests
         Assert.Equal(completed.TotalReturnAmount, farmerView.TotalReturnAmount);
         Assert.All(farmerView.Items, i => { Assert.Null(i.OriginalCogsUnitCost); Assert.Null(i.ReturnInventoryCostValue); });
 
-        var next = await env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token));
+        var next = await env.My(s => s.CreateAsync(env.CustomerRequest(3), Token));
         var cancelled = await env.My(s => s.CancelAsync(next.Id, new("Not needed"), Token));
         Assert.All(cancelled.Items, i => { Assert.Null(i.OriginalCogsUnitCost); Assert.Null(i.ReturnInventoryCostValue); });
     }

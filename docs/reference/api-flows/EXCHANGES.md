@@ -170,6 +170,8 @@ a `delivery-proofs` upload). For `AT_HOME`, in the one transaction owned by Comp
 3. Difference < 0: the refund of the difference as in the money table.
 4. The exchange becomes COMPLETED. Its return becomes COMPLETED when its refunds are complete (existing rule), so with
    `CASH_ON_DELIVERY` only after the driver's handover.
+   If the accepted return value was entirely applied to debt, inspection already completed the return. Exchange
+   settlement preserves that completion and creates the replacement normally; it does not complete the return twice.
 
 **Delivery** (FLOW_2 F2.6): `DeliveryResponse` appends `cashRefund: { refundId, refundNumber, amount, status } | null`
 (set for the replacement order of an `AT_HOME` exchange with a CASH refund). `CompleteAttemptRequest` appends

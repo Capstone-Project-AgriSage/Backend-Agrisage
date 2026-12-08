@@ -50,6 +50,8 @@ public sealed class ReturnPickupEndToEndTests(StaffHttpTests.StaffApiFactory fac
         Assert.Equal("STAFF_PICKUP", requested.GetProperty("collection").GetProperty("method").GetString());
         Assert.Empty(requested.GetProperty("collection").GetProperty("pickups").EnumerateArray());
         await OkAsync(await owner.PostAsync($"/api/returns/{returnId}/approve", null, token), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync($"/api/returns/{returnId}/collection-method",
+            new { collectionMethod = "STORE_DROP_OFF" }, token)).StatusCode);
 
         // Nobody has collected the goods yet, so staff cannot receive them.
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await staff.PostAsync($"/api/returns/{returnId}/receive", null, token)).StatusCode);
@@ -163,7 +165,9 @@ public sealed class ReturnPickupEndToEndTests(StaffHttpTests.StaffApiFactory fac
 
         // The Farmer chooses to bring the goods; the store may still collect them.
         var (_, request) = await SoldAndReturnableAsync(farmer, owner, e, token);
-        var created = await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns", request("STORE_DROP_OFF", null, null), token), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity,
+            (await farmer.PostAsJsonAsync("/api/me/returns", request("STORE_DROP_OFF", null, null), token)).StatusCode);
+        var created = await OkAsync(await owner.PostAsJsonAsync("/api/returns", request("STORE_DROP_OFF", null, null), token), token);
         var returnId = created.GetProperty("id").GetGuid();
         Assert.Equal("STORE_DROP_OFF", created.GetProperty("collection").GetProperty("method").GetString());
         Assert.Equal(HttpStatusCode.Forbidden, (await driver.PostAsJsonAsync($"/api/returns/{returnId}/collection-method",

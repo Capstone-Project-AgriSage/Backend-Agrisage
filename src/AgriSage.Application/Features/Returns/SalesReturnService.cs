@@ -51,9 +51,14 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
             return Task.CompletedTask;
         }, token);
 
-    // Staff change how the goods reach the store while REQUESTED or APPROVED (e.g. the Farmer brings them after all).
+    // Staff may update collection while REQUESTED or APPROVED; customer-created returns remain pickup-only.
     public Task<SalesReturnResponse> ChangeCollectionMethodAsync(Guid id, CollectionMethodRequest request, CancellationToken token) =>
-        MutateAsync(id, null, false, (r, _, actor) => ChangeCollectionCoreAsync(r, request, actor, false, token), token);
+        MutateAsync(id, null, false, async (r, _, actor) => {
+            var customerCreated = await context.FarmerProfiles.AnyAsync(f => f.Id == r.FarmerProfileId && f.UserId == r.RequestedBy, token);
+            if (customerCreated && request.CollectionMethod.Trim().ToUpperInvariant() != SalesReturn.StaffPickup)
+                throw new BusinessRuleException("Yêu cầu trả hàng của khách phải do nhân viên cửa hàng đến lấy.");
+            await ChangeCollectionCoreAsync(r, request, actor, false, token);
+        }, token);
 
     // Pickup steps on a return the caller has loaded (with its pickups) and locked (order → return). They do not save.
     // The exchange workflow reuses them for the return of an AT_HOME exchange (`exchange` marks its notifications).
@@ -135,6 +140,8 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockOrderAsync(request.OrderId, token);
         var order = await queries.OrderAsync(request.OrderId, storeId, farmerId, false, token);
+        if (farmerId != null && request.CollectionMethod.Trim().ToUpperInvariant() != SalesReturn.StaffPickup)
+            throw new BusinessRuleException("Yêu cầu trả hàng trên ứng dụng chỉ hỗ trợ nhân viên cửa hàng đến lấy. Nếu mang đến quầy, nhân viên sẽ lập phiếu trả từ đơn gốc.");
         // One exchange only: AfterSalesLock also blocks returns on the replacement order.
         if (AfterSalesLock.ReturnReason(await AfterSalesLock.LoadAsync(context, order.Id, token), false, false) is { } blocked)
             throw new BusinessRuleException(blocked);
@@ -215,8 +222,8 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         MutateAsync(id, null, false, (r, _, _) =>
         {
             RequireItem(r, itemId);
-            EnumText.TryParse<ReturnConditionStatus>(request.ConditionStatus, out var condition);
-            r.InspectItem(itemId, condition, Texts.Clean(request.InspectionNote));
+            var (condition, note) = ReturnInspectionPolicy.Resolve(request);
+            r.InspectItem(itemId, condition, note);
             return Task.CompletedTask;
         }, token);
 

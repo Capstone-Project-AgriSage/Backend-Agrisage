@@ -209,6 +209,8 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
                     },
                 },
                 reasonSummary = "Chai bị móp",
+                collectionMethod = "STAFF_PICKUP",
+                pickupAddress = new { recipientName = "Khách kiểm thử", recipientPhone = "0912345678", addressLine = "Ấp 4", province = "Cần Thơ" },
             }, token), token);
         }
 
