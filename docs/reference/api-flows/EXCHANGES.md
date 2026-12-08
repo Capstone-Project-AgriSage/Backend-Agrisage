@@ -24,6 +24,12 @@ Farmer routes (FARMER, JWT ownership, MY_EXCHANGES permissions):
 - GET `/api/me/orders/{id}/exchangeable`.
 
 Create: `{ orderId, requestKey: uuid, reason, items: ReturnItemRequest[], replacements: [{ storeProductId, productPackagingId, quantity }] }`.
+
+Product selection policy (2026-12-08): an exchange may contain only some products/quantities from the original order.
+Each exchangeable item includes `storeProductId`. Exclude only products selected in `items` from replacement choices,
+across all packaging variants; products kept from the original order remain eligible replacements. Changing the selected
+return lines must remove any replacement that becomes excluded. Creation enforces the same rule for Farmer and staff
+requests before saving or posting stock/money; choosing the same product returns 422.
 requestKey is unique per store and requester; retries return the existing exchange; a different payload conflicts.
 Prices and conversion are resolved and snapshotted by the server, with no client price override.
 Lists use pagination, optional orderId/status/search. List responses retain the existing pagination fields and add

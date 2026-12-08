@@ -192,25 +192,25 @@ public class SalesReturnDatabaseTests
         Assert.Equal(0, (await env.Run(s => s.ReturnableAsync(env.Order, Token))).Items[0].ReturnableBaseQuantity);
     }
 
-    // Store policy (2026-12-03): goods come back within 30 days of receipt, counted in Vietnam days; past that the source
+    // Store policy (2026-12-08): goods come back within 7 days of receipt, counted in Vietnam days; past that the source
     // offers nothing, the order says why, and a request is refused for staff and Farmers alike.
     [RealDbFact]
-    public async Task Goods_received_more_than_30_days_ago_cannot_be_returned_but_29_days_still_can()
+    public async Task Goods_received_8_days_ago_cannot_be_returned_but_7_days_still_can()
     {
         await using var session = await RealDb.Session.StartAsync();
-        var old = await Prepare(session, receivedAt: DateTimeOffset.UtcNow.AddDays(-31));
+        var old = await Prepare(session, receivedAt: DateTimeOffset.UtcNow.AddDays(-8));
         var closed = await old.Run(s => s.ReturnableAsync(old.Order, Token)); var item = Assert.Single(closed.Items);
         Assert.Equal(0, item.ReturnableBaseQuantity); Assert.Equal(0, Assert.Single(item.Sources).ReturnableBaseQuantity);
-        Assert.Equal(ReturnPolicy.WindowClosedReason, closed.ReturnBlockedReason); Assert.Equal(30, closed.ReturnWindowDays);
+        Assert.Equal(ReturnPolicy.WindowClosedReason, closed.ReturnBlockedReason); Assert.Equal(7, closed.ReturnWindowDays);
         Assert.Equal(BusinessCalendar.Today(DateTimeOffset.UtcNow).AddDays(-1), item.ReturnDeadline);
         var refused = await Assert.ThrowsAsync<BusinessRuleException>(() => old.Create(old.Line(3)));
         Assert.Contains("return window", refused.Message);
         await Assert.ThrowsAsync<BusinessRuleException>(() => old.My(s => s.CreateAsync(new(old.Order, [old.Line(3)]), Token)));
 
-        var recent = await Prepare(session, delivery: true, receivedAt: DateTimeOffset.UtcNow.AddDays(-29));
+        var recent = await Prepare(session, delivery: true, receivedAt: DateTimeOffset.UtcNow.AddDays(-7));
         var open = await recent.My(s => s.ReturnableAsync(recent.Order, Token));
         Assert.Null(open.ReturnBlockedReason); Assert.Equal(30, Assert.Single(open.Items).ReturnableBaseQuantity);
-        Assert.Equal(BusinessCalendar.Today(DateTimeOffset.UtcNow).AddDays(1), open.Items[0].ReturnDeadline);
+        Assert.Equal(BusinessCalendar.Today(DateTimeOffset.UtcNow), open.Items[0].ReturnDeadline);
         Assert.Equal("REQUESTED", (await recent.My(s => s.CreateAsync(recent.CustomerRequest(3), Token))).Status);
     }
 

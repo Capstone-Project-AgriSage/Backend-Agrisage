@@ -75,6 +75,10 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         var returned = await returns.CreateCoreAsync(order, new(request.OrderId, request.Items, request.Reason,
             CollectionMethod: atHome ? SalesReturn.StaffPickup : SalesReturn.StoreDropOff,
             PickupAddressId: request.PickupAddressId, PickupAddress: request.PickupAddress), actor, token);
+        var returnedItemIds = returned.Items.Select(i => i.OrderItemId).ToHashSet();
+        var returnedProductIds = order.Items.Where(i => returnedItemIds.Contains(i.Id)).Select(i => i.StoreProductId).ToHashSet();
+        if (request.Replacements.Any(i => returnedProductIds.Contains(i.StoreProductId)))
+            throw new BusinessRuleException("Hàng thay thế phải khác sản phẩm đang đem đổi, kể cả khi chọn quy cách khác.");
         var replacement = await builder.BuildAsync(Draft(order, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
         var exchange = new SalesExchange(returned, request.RequestKey, hash, actor, request.Reason.Trim());
         ApplyMethod(exchange, atHome ? ExchangeMethod.AtHome : ExchangeMethod.InStore, request.RefundMethod, request.RefundBank);
