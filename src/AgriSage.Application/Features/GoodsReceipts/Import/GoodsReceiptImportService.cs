@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.Json;
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
@@ -129,8 +127,10 @@ public sealed class GoodsReceiptImportService(
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         request = await ResolveIdentityAsync(request, fields, storeId, cancellationToken);
         await new ReceiptImportRequestValidator().ValidateForImportAsync(request, cancellationToken);
+        var duplicateDelivery = await ReceiptImportDeliveryChecks.FindDeliveryAsync(context, storeId, request.SupplierId,
+            request.SupplierDeliveryReference, cancellationToken);
         var plan = request.PurchasePlanId is { } planId
-            ? await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, planId, cancellationToken)
+            ? await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, planId, cancellationToken, existingReceipt: duplicateDelivery is not null)
             : null;
         var rows = await AnalyseAsync(request, sheetRows, storeId, cancellationToken);
         var valid = rows.Where(row => row.Item is not null).ToList();
@@ -142,8 +142,9 @@ public sealed class GoodsReceiptImportService(
         var reasonsByRow = valid.Select((row, index) => (row.Row.RowNumber,
             Reasons: reasons[index].Count == 0 && !direct ? (IReadOnlyList<string>)["DIRECT_CONFIRM_NOT_PERMITTED"] : reasons[index]))
             .ToDictionary(entry => entry.RowNumber, entry => entry.Reasons);
-        var duplicateInvoice = await ReceiptImportChecks.FindInvoiceAsync(
-            context, storeId, request.SupplierId, request.SupplierInvoiceNumber, request.SupplierDeliveryReference, null, cancellationToken);
+        var similar = string.IsNullOrWhiteSpace(request.SupplierDeliveryReference) && valid.Count == rows.Count
+            ? await ReceiptImportDeliveryChecks.FindSimilarAsync(context, storeId, request, valid.Select(row => row.Item!).ToList(), cancellationToken)
+            : null;
 
         var supplierName = await context.Suppliers.AsNoTracking().Where(s => s.Id == request.SupplierId && s.StoreId == storeId)
             .Select(s => s.Name).SingleAsync(cancellationToken);
@@ -151,8 +152,8 @@ public sealed class GoodsReceiptImportService(
         await snapshot.CommitAsync(cancellationToken);
         return new ReceiptImportPreviewResponse(
             ReceiptImportValues.FileName(file!.FileName), rows.Count, valid.Count,
-            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row with { ApprovalReasons = reasonsByRow.GetValueOrDefault(r.Row.RowNumber) ?? [] }).ToList(), duplicateInvoice, request, supplierName, plan?.PlanNumber,
-            replacementInfo?.ReturnNumber, replacementInfo?.ReceiptNumber);
+            valid.Sum(r => r.Row.LineTotalAmount ?? 0m), rows.Select(r => r.Row with { ApprovalReasons = reasonsByRow.GetValueOrDefault(r.Row.RowNumber) ?? [] }).ToList(), duplicateDelivery?.ReceiptNumber, request, supplierName, plan?.PlanNumber,
+            replacementInfo?.ReturnNumber, replacementInfo?.ReceiptNumber, duplicateDelivery, similar);
     }
 
     public async Task<GoodsReceiptResponse> ImportAsync(
@@ -163,46 +164,22 @@ public sealed class GoodsReceiptImportService(
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         await locks.LockStoreAsync(storeId, cancellationToken);
+        if (request.IdempotencyKey is not { } key || key == Guid.Empty)
+            throw new ValidationException(new Dictionary<string, string[]> {
+                ["idempotencyKey"] = ["Cần khóa UUID riêng cho mỗi phiên lập phiếu nhập hàng."] });
+        var actorId = currentUser?.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
+        // Replay before resolving current plan/replacement state: a retry remains valid after posting.
+        var replay = new InventoryWriteReplay<object>(context, storeId, actorId, "GOODS_RECEIPT_IMPORT", key,
+            new { Request = request, Fields = fields, Rows = sheetRows.Select(row => row with { RowNumber = 0 }) });
+        if (await replay.FindAsync(cancellationToken) is { } previous)
+        {
+            var existing = await receipts.GetAsync(previous.ResultId, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return existing;
+        }
         request = await ResolveIdentityAsync(request, fields, storeId, cancellationToken);
         await new ReceiptImportRequestValidator().ValidateForImportAsync(request, cancellationToken);
-
-        var submission = new
-        {
-            StoreId = storeId,
-            request.SupplierId,
-            ReceivedAt = request.ReceivedAt?.ToUniversalTime(),
-            Invoice = Texts.Clean(request.SupplierInvoiceNumber)?.ToUpperInvariant(),
-            request.SupplierInvoiceDate,
-            Note = Texts.Clean(request.Note),
-            Rows = sheetRows.Select(row => row with { RowNumber = 0 })
-        };
         var deliveryReference = Texts.Clean(request.SupplierDeliveryReference);
-        var receiptId = deliveryReference is null && request.PurchasePlanId is null
-            ? SubmissionId(JsonSerializer.SerializeToUtf8Bytes(submission))
-            : SubmissionId(JsonSerializer.SerializeToUtf8Bytes(new { submission, Delivery = deliveryReference?.ToUpperInvariant(), request.PurchasePlanId }));
-        if (request.ReplacementReturnId is { } replacementIdentity)
-            receiptId = SubmissionId(JsonSerializer.SerializeToUtf8Bytes(new {submission, Delivery = deliveryReference?.ToUpperInvariant(), ReplacementReturnId = replacementIdentity}));
-        while (true)
-        {
-            var previous = await context.GoodsReceipts.IgnoreQueryFilters().AsNoTracking()
-                .Where(r => r.Id == receiptId && r.StoreId == storeId)
-                .Select(r => new { r.DeletedAt, r.Status })
-                .SingleOrDefaultAsync(cancellationToken);
-            if (previous is null)
-            {
-                break;
-            }
-
-            if (previous.DeletedAt is null && previous.Status != GoodsReceiptStatus.Cancelled)
-            {
-                var existing = await receipts.GetAsync(receiptId, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-                return existing;
-            }
-
-            // A deliberately cancelled/deleted receipt can be replaced. Retries resolve to the same replacement.
-            receiptId = SubmissionId(receiptId.ToByteArray());
-        }
 
         var rows = await AnalyseAsync(request, sheetRows, storeId, cancellationToken);
         var invalid = rows.Where(r => r.Row.Errors.Count > 0).ToList();
@@ -215,17 +192,29 @@ public sealed class GoodsReceiptImportService(
                     r => r.Row.Errors.Select(e => $"{e.Column}: {e.Message}").ToArray()));
         }
 
-        var duplicateInvoice = await ReceiptImportChecks.FindInvoiceAsync(
-            context, storeId, request.SupplierId, request.SupplierInvoiceNumber, deliveryReference, null, cancellationToken);
-        if (duplicateInvoice is not null)
+        if (await ReceiptImportDeliveryChecks.FindDeliveryAsync(context, storeId, request.SupplierId, deliveryReference, cancellationToken) is { } duplicate)
+            throw new ConflictException($"Chứng từ giao hàng đã được sử dụng trên phiếu {duplicate.ReceiptNumber}. Cập nhật chứng từ cho đợt giao mới.");
+        ReceiptImportPreviousReceipt? similar = null;
+        if (deliveryReference is null)
         {
-            throw new ConflictException($"Supplier invoice or delivery reference is already used by receipt {duplicateInvoice}.");
+            if (!request.ConfirmNewDelivery)
+                throw ImportFieldError("confirmNewDelivery", "Xác nhận đây là đợt giao hàng mới khi không có chứng từ giao hàng.");
+            similar = await ReceiptImportDeliveryChecks.FindSimilarAsync(context, storeId, request, rows.Select(r => r.Item!).ToList(), cancellationToken);
+            if (similar is not null && Texts.Clean(request.NewDeliveryReason) is null)
+                throw ImportFieldError("newDeliveryReason", $"Nội dung hàng trùng phiếu {similar.ReceiptNumber}. Ghi lý do xác nhận đợt giao mới.");
         }
 
         var draft = new CreateGoodsReceiptRequest(
             request.SupplierId, request.ReceivedAt, request.SupplierInvoiceNumber, request.SupplierInvoiceDate, request.Note,
             rows.Select(r => r.Item!).ToList(), SupplierDeliveryReference: deliveryReference, PurchasePlanId: request.PurchasePlanId);
 
+        var receiptId = AgriSage.Domain.Common.TimeOrderedId.New();
+        // CreateAsync saves this marker and receipt inside the same owning import transaction.
+        replay.Record(receiptId, clock.UtcNow);
+        if (audit is null) throw new BusinessRuleException("Không thể ghi nhật ký xác nhận đợt giao hàng.");
+        audit.Record("GOODS_RECEIPT_EXCEL_DELIVERY", "GOODS_RECEIPT", receiptId, storeId,
+            newValues: new { request.IdempotencyKey, SupplierDeliveryReference = deliveryReference, request.ConfirmNewDelivery,
+                SimilarReceiptId = similar?.Id }, reason: Texts.Clean(request.NewDeliveryReason));
         var created = await receipts.CreateAsync(draft, GoodsReceiptSourceType.ExcelTemplate,
             ReceiptImportValues.FileName(file!.FileName), cancellationToken, receiptId);
         if (request.ReplacementReturnId is { } returnId)
@@ -297,23 +286,14 @@ public sealed class GoodsReceiptImportService(
         (await GoodsReceiptReturns.ReadAsync(context, store, token)).SingleOrDefault(row => row.Id == id)
         ?? throw FileError("Yêu cầu giao bù trong file không tồn tại tại cửa hàng.");
 
-    private static ReceiptImportRequest ApplyFields(ReceiptImportRequest request, ReceiptTemplateFields? fields) => fields is null ? request : request with
+    private static ReceiptImportRequest ApplyFields(ReceiptImportRequest request, ReceiptTemplateFields? fields) => fields is null ? request with { ReceivedAt = null } : request with
     {
-        ReceivedAt = fields.ReceivedAt ?? request.ReceivedAt,
+        ReceivedAt = null,
         SupplierInvoiceNumber = fields.SupplierInvoiceNumber ?? request.SupplierInvoiceNumber,
         SupplierInvoiceDate = fields.SupplierInvoiceDate ?? request.SupplierInvoiceDate,
-        SupplierDeliveryReference = fields.SupplierDeliveryReference ?? request.SupplierDeliveryReference,
+        SupplierDeliveryReference = request.OverrideDeliveryReference ? Texts.Clean(request.SupplierDeliveryReference) : fields.SupplierDeliveryReference ?? request.SupplierDeliveryReference,
         Note = fields.Note ?? request.Note
     };
-
-    private static Guid SubmissionId(byte[] submission)
-    {
-        // Keep deterministic import IDs in the version 8 namespace, distinct from normal UUID v7 IDs.
-        var hash = SHA256.HashData(submission);
-        hash[6] = (byte)((hash[6] & 0x0f) | 0x80);
-        hash[8] = (byte)((hash[8] & 0x3f) | 0x80);
-        return new Guid(hash.AsSpan(0, 16), bigEndian: true);
-    }
 
     private sealed record AnalysedRow(ReceiptImportRow Row, GoodsReceiptItemRequest? Item, long Conversion = 0);
 
@@ -637,6 +617,9 @@ public sealed class GoodsReceiptImportService(
     };
 
     private static string? Key(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
+
+    private static ValidationException ImportFieldError(string field, string message) =>
+        new(new Dictionary<string, string[]> { [field] = [message] });
 
     private static ValidationException FileError(string message) =>
         new(new Dictionary<string, string[]> { ["file"] = [message] });

@@ -11,9 +11,7 @@ public sealed class ReceiptImportRequestValidator : AbstractValidator<ReceiptImp
             .WithMessage("Điền nhà cung cấp trong trang Thông tin đơn hàng của Excel hoặc chọn nhà cung cấp khi nhập.");
         RuleFor(r => r.SupplierInvoiceNumber).MaximumLength(100);
         RuleFor(r => r.SupplierDeliveryReference).MaximumLength(100);
-        RuleFor(r => r.SupplierInvoiceNumber).NotEmpty()
-            .WithMessage("Điền số hóa đơn khi đã có mã chứng từ giao hàng.")
-            .When(r => !string.IsNullOrWhiteSpace(r.SupplierDeliveryReference));
+        RuleFor(r => r.NewDeliveryReason).MaximumLength(1000);
         RuleFor(r => r.Note).MaximumLength(1000);
     }
 

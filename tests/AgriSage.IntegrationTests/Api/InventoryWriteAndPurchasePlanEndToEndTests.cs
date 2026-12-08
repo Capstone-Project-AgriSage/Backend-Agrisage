@@ -429,6 +429,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
     public async Task Planned_excel_template_imports_multiple_lots_and_distinguishes_exceptions_from_errors()
     {
         var token = TestContext.Current.CancellationToken;
+        var importKey = Guid.NewGuid();
         await using var fixture = await CreditTestDatabase.StartAsync(token);
         await using var host = Start(factory, fixture);
         using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
@@ -526,6 +527,9 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
                 bytes = output.ToArray();
             }
             var form = new MultipartFormDataContent();
+            form.Add(new StringContent(importKey.ToString()), "idempotencyKey");
+            form.Add(new StringContent("true"), "confirmNewDelivery");
+            form.Add(new StringContent("Confirmed separate test delivery"), "newDeliveryReason");
             form.Add(new ByteArrayContent(bytes), "file", "DonDatHang.xlsx");
             return form;
         }
@@ -535,6 +539,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
     public async Task Unplanned_workbook_delivery_header_imports_with_vietnam_time_and_retries_once()
     {
         var token = TestContext.Current.CancellationToken;
+        var importKey = Guid.NewGuid();
         await using var fixture = await CreditTestDatabase.StartAsync(token);
         await using var host = Start(factory, fixture);
         using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
@@ -563,7 +568,11 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Equal(Id(imported), Id(retry));
         MultipartFormDataContent Form()
         {
-            var form = new MultipartFormDataContent(); form.Add(new ByteArrayContent(bytes), "file", "NhapDotXuat.xlsx"); return form;
+            var form = new MultipartFormDataContent();
+            form.Add(new StringContent(importKey.ToString()), "idempotencyKey");
+            form.Add(new StringContent("true"), "confirmNewDelivery");
+            form.Add(new StringContent("Confirmed separate test delivery"), "newDeliveryReason");
+            form.Add(new ByteArrayContent(bytes), "file", "NhapDotXuat.xlsx"); return form;
         }
     }
 
@@ -571,6 +580,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
     public async Task Reused_order_workbook_checks_database_progress_and_document_identity_across_deliveries()
     {
         var token = TestContext.Current.CancellationToken;
+        var importKey = Guid.NewGuid();
         await using var fixture = await CreditTestDatabase.StartAsync(token);
         await using var host = Start(factory, fixture);
         using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
@@ -605,14 +615,15 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
             await OkAsync(await owner.PostAsync(receipts + "/" + firstId + "/confirm", null, token), token);
         var afterFirst = await OkAsync(await owner.GetAsync(plans + "/" + planId, token), token);
         Assert.Equal(4, afterFirst.GetProperty("lines")[0].GetProperty("receivedBaseQuantity").GetInt64());
-        using var duplicate = await staff.PostAsync(receipts + "/import", Form(Delivery("DO-1", 3, 2, tamper: false)), token);
+        using var duplicate = await staff.PostAsync(receipts + "/import", Form(Delivery("DO-1", 3, 2, tamper: false), Guid.NewGuid()), token);
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
 
-        using var changedInvoice = await staff.PostAsync(receipts + "/import", Form(Delivery("DO-1", 2, 2, tamper: false, invoice: "OTHER-INVOICE")), token);
+        using var changedInvoice = await staff.PostAsync(receipts + "/import", Form(Delivery("DO-1", 2, 2, tamper: false, invoice: "OTHER-INVOICE"), Guid.NewGuid()), token);
         Assert.Equal(HttpStatusCode.Conflict, changedInvoice.StatusCode);
 
         // Reuse the original file: its reference figures are stale and deliberately forged.
         var secondBytes = Delivery("DO-2", 2, 5, tamper: true);
+        importKey = Guid.NewGuid();
         var secondPreview = await OkAsync(await staff.PostAsync(receipts + "/import/preview", Form(secondBytes), token), token);
         Assert.Equal(700m, secondPreview.GetProperty("subtotalAmount").GetDecimal());
         Assert.Contains(secondPreview.GetProperty("rows")[0].GetProperty("approvalReasons").EnumerateArray(), reason => reason.GetString() == "QUANTITY_OVER_PLAN");
@@ -654,9 +665,13 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
             header.Cell("B14").Value = reference;
             using var stream = new MemoryStream(); workbook.SaveAs(stream); return stream.ToArray();
         }
-        static MultipartFormDataContent Form(byte[] bytes)
+        MultipartFormDataContent Form(byte[] bytes, Guid? sessionKey = null)
         {
-            var form = new MultipartFormDataContent(); form.Add(new ByteArrayContent(bytes), "file", "DonDatHang.xlsx"); return form;
+            var form = new MultipartFormDataContent();
+            form.Add(new StringContent((sessionKey ?? importKey).ToString()), "idempotencyKey");
+            form.Add(new StringContent("true"), "confirmNewDelivery");
+            form.Add(new StringContent("Confirmed separate test delivery"), "newDeliveryReason");
+            form.Add(new ByteArrayContent(bytes), "file", "DonDatHang.xlsx"); return form;
         }
     }
 
@@ -664,6 +679,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
     public async Task Quality_excel_records_two_lots_posts_only_95_accepted_and_keeps_5_pending()
     {
         var token = TestContext.Current.CancellationToken;
+        var importKey = Guid.NewGuid();
         await using var fixture = await CreditTestDatabase.StartAsync(token);
         await using var host = Start(factory, fixture);
         using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
@@ -793,6 +809,9 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         {
             book.SaveAs(exportStream);
             var form = new MultipartFormDataContent();
+            form.Add(new StringContent(importKey.ToString()), "idempotencyKey");
+            form.Add(new StringContent("true"), "confirmNewDelivery");
+            form.Add(new StringContent("Confirmed separate test delivery"), "newDeliveryReason");
             form.Add(new ByteArrayContent(exportStream.ToArray()), "file", "Quality.xlsx");
             return form;
         }
@@ -956,6 +975,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
     public async Task Replacement_excel_uses_shared_template_imports_new_receipts_and_auto_links_partial_deliveries()
     {
         var token = TestContext.Current.CancellationToken;
+        var importKey = Guid.NewGuid();
         await using var fixture = await CreditTestDatabase.StartAsync(token);
         await using var host = Start(factory, fixture);
         using var owner = await host.ClientAsync(fixture.User.UserId!.Value, "STORE_OWNER", token);
@@ -1005,6 +1025,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Equal(2m, next.Worksheet("Nhập hàng").Cell("F6").GetValue<decimal>());
         Assert.Equal(3m, next.Worksheet("Nhập hàng").Cell("G6").GetValue<decimal>());
         Fill(next, 4, 0, "DELIVERY-2");
+        importKey = Guid.NewGuid();
         var tooMany = await OkAsync(await owner.PostAsync(route + "/import/preview", Form(next), token), token);
         Assert.Equal(0, tooMany.GetProperty("validRowCount").GetInt32());
         using var blocked = await owner.PostAsync(route + "/import", Form(next), token);
@@ -1032,7 +1053,11 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         {
             var buffer = ReferenceEquals(workbook, book) ? exportBuffer : nextExportBuffer;
             buffer.Position = 0; workbook.SaveAs(buffer);
-            var form = new MultipartFormDataContent(); form.Add(new ByteArrayContent(buffer.ToArray()), "file", "GiaoBu.xlsx"); return form;
+            var form = new MultipartFormDataContent();
+            form.Add(new StringContent(importKey.ToString()), "idempotencyKey");
+            form.Add(new StringContent("true"), "confirmNewDelivery");
+            form.Add(new StringContent("Confirmed separate test delivery"), "newDeliveryReason");
+            form.Add(new ByteArrayContent(buffer.ToArray()), "file", "GiaoBu.xlsx"); return form;
         }
         async Task Confirm(Guid id)
         {

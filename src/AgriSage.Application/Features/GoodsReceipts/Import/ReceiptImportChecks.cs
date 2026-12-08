@@ -13,10 +13,10 @@ internal static class ReceiptImportChecks
 
     internal static async Task<string?> FindInvoiceAsync(
         IAgriSageDbContext context, Guid storeId, Guid supplierId, string? invoice, string? deliveryReference, Guid? exceptId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool allowSharedInvoice = false)
     {
         var hasDelivery = !string.IsNullOrWhiteSpace(deliveryReference);
-        if (string.IsNullOrWhiteSpace(invoice) && !hasDelivery)
+        if (!hasDelivery && (allowSharedInvoice || string.IsNullOrWhiteSpace(invoice)))
         {
             return null;
         }

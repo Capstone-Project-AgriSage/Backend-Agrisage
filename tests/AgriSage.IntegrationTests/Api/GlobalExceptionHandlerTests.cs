@@ -89,9 +89,9 @@ public class GlobalExceptionHandlerTests
         Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
         var errors = ReadBody(context).GetProperty("errors");
         Assert.Contains("nhà cung cấp", errors.GetProperty("supplierId")[0].GetString());
-        Assert.Contains("số hóa đơn", errors.GetProperty("supplierInvoiceNumber")[0].GetString());
+        Assert.False(errors.TryGetProperty("supplierInvoiceNumber", out _));
         Assert.True(errors.TryGetProperty("note", out _));
-        await validator.ValidateForImportAsync(new(SupplierId: Guid.NewGuid()), Token);
+        await validator.ValidateForImportAsync(new(SupplierId: Guid.NewGuid(), SupplierDeliveryReference: "PGH-001"), Token);
     }
 
     [Fact]

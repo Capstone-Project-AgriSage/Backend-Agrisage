@@ -460,14 +460,19 @@ upload → parse → preview → validate → correct → DRAFT receipt → subm
 
 Multipart form: `file` (.xlsx, ≤ 2 MB, ≤ 500 data rows) and the header fields of `ReceiptImportRequest`:
 `supplierId` (optional when resolved from the workbook), `receivedAt?`, `supplierInvoiceNumber?` (≤ 100), `supplierInvoiceDate?` (`yyyy-MM-dd`),
-`note?` (≤ 1000). Header rules = manual draft (supplier of the store and ACTIVE, received time not in the future).
+`note?` (≤ 1000), `idempotencyKey` (nonempty UUID, required only on import; retained across retries of that receipt session).
+Deploy the FE and BE import changes together: import requests without this key return **400**.
+Header rules = manual draft (supplier of the store and ACTIVE, received time not in the future).
 Preview and import use the `upload` rate limit (30 requests/min per client).
 
 **Template** (generated per store):
 - `Thông tin đơn hàng` is the opening sheet. Reference data is locked; delivery fields and the unplanned
   supplier name are yellow editable cells. Header matching uses labels rather than fixed row positions.
-- `Nhập hàng` uses the canonical 13 columns above, header row 5, first data row 6. Names and order values
-  are grey reference cells; receipt quantity/cost/lot/manufacture/expiry fields are yellow. SKU and packaging
+- Receipt exports follow the supplied green/amber four-sheet design (Calibri, compact column widths), with
+  four groups above the receiving headers: product, plan, actual delivery, quality/results. This styling is
+  local to receipt workbooks and does not change other inventory reports.
+- `Nhập hàng` retains all 16 columns including quality fields, header row 5, first data row 6. Names and order values
+  are grey/green reference cells; receipt quantity/cost/lot/manufacture/expiry fields are yellow. SKU and packaging
   cells on extra rows remain editable for splitting lots. Line totals are protected formulas and ignored by the
   server. Unplanned templates have the same columns, with SKU/packaging inputs and catalogue name lookups.
 - `Sản phẩm` lists active purchase packagings (up to 5,000) with SKU, name, packaging, barcode, conversion,
@@ -528,8 +533,26 @@ Rules:
   `{ "row 3": ["LotNumber: A lot number is required for this product."] }` — and saves nothing. A successful import
   creates one DRAFT receipt with `source_type = EXCEL_TEMPLATE` and `source_file_name` = the uploaded name without
   any client path (the file itself is not stored). Staff can edit and submit it for the Store Owner's decision.
-- Import validates again in its transaction. A repeated submission of the same header and Excel data returns
-  the existing active receipt. A reused supplier invoice on a different active receipt returns **409**.
+- Import requires a nonempty UUID `idempotencyKey` in the multipart form (preview does not require it).
+  The FE creates one key per receipt session and retains it for retries. A new delivery gets a new key,
+  even when reusing the exact workbook and original purchase plan. Under the store lock, import atomically
+  saves the receipt and an `inventory_write_operations` marker scoped to store, actor and GOODS_RECEIPT_IMPORT.
+  The same key and payload return the original receipt, including after confirmation/cancellation; a changed
+  payload with that key returns **409**. File content alone never identifies a delivery.
+  Delivery references are unique per store/supplier among active receipts, independent of invoice, time or rows.
+  Excel deliveries may share invoices and valid lots. Preview returns `duplicateDeliveryReceipt` (id, number,
+  status, receivedAt, quantity/unit lines) and blocks import with **409** for a used reference.
+  `overrideDeliveryReference=true` makes the form's `supplierDeliveryReference` override the workbook,
+  including an explicitly blank value, so staff can correct a reference without editing Excel.
+  Without a delivery reference, import requires `confirmNewDelivery=true`; when the resolved item content
+  matches an earlier active Excel receipt of the same supplier/plan, `newDeliveryReason` (1–1000 characters)
+  is also required and audited atomically. Preview returns `similarContentReceipt` for this warning.
+  Content comparison ignores header dates, invoice, row order, notes and lot-number case; it never silently
+  replays a previous receipt. Import rechecks all these conditions under the store lock after replay lookup.
+  Excel `ReceivedAt` is server-owned: received date/time cells remain in the four-sheet layout, are blank
+  in exports and ignored on import (including legacy files). Fresh templates also clear invoice/delivery
+  fields. Only confirmed accepted quantities update plan progress, together with stock and ledger;
+  submit rechecks remaining quantities under the store lock and routes over-plan receipts to owner approval.
 - Confirmation rechecks Excel line rules and invoice reuse within the existing inventory posting transaction.
 - The workbook is read in memory with ClosedXML only inside `Infrastructure/Spreadsheets/ClosedXmlReceiptSpreadsheet`
   behind `IReceiptSpreadsheet` (Application, `Features/GoodsReceipts/Import`).

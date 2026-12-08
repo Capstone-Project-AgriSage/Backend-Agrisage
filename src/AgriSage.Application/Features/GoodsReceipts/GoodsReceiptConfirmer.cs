@@ -78,7 +78,7 @@ public sealed class GoodsReceiptConfirmer(
         var importLines = new HashSet<GoodsReceiptItemRequest>();
         if (await ReceiptImportChecks.FindInvoiceAsync(
                 context, storeId, receipt.SupplierId, receipt.SupplierInvoiceNumber, receipt.SupplierDeliveryReference,
-                receipt.Id, cancellationToken) is { } duplicate)
+                receipt.Id, cancellationToken, allowSharedInvoice: receipt.SourceType == GoodsReceiptSourceType.ExcelTemplate) is { } duplicate)
         {
             throw new ConflictException($"Supplier invoice is already used by receipt {duplicate}.");
         }

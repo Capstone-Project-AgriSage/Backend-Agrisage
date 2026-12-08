@@ -36,16 +36,20 @@ public class ClosedXmlReceiptSpreadsheetTests
         var fields = new ReceiptTemplateFields(new DateTimeOffset(2026, 12, 6, 21, 28, 0, TimeSpan.FromHours(7)),
             "000123", new DateOnly(2026, 12, 5), "000456", "Giao đợt 1");
         var bytes = _spreadsheet.CreateTemplate([], new("Nhà cung cấp", "KH-001", Fields: fields));
-        Assert.Equal(fields with { PlanNumber = "KH-001", SupplierName = "Nhà cung cấp" }, _spreadsheet.ReadHeader(new MemoryStream(bytes)));
+        Assert.Equal(new ReceiptTemplateFields(Note: "Giao đợt 1", PlanNumber: "KH-001", SupplierName: "Nhà cung cấp"), _spreadsheet.ReadHeader(new MemoryStream(bytes)));
         using var book = new XLWorkbook(new MemoryStream(bytes));
         var header = book.Worksheet("Thông tin đơn hàng");
-        header.Cell(10, 2).Value = new DateTime(2026, 12, 4);
+        Assert.True(header.Cell("B10").IsEmpty()); Assert.True(header.Cell("B11").IsEmpty());
+        Assert.True(header.Cell("B12").IsEmpty()); Assert.True(header.Cell("B13").IsEmpty()); Assert.True(header.Cell("B14").IsEmpty());
+        Assert.True(header.Cell("B10").Style.Protection.Locked);
+        header.Cell("B12").Value = "000123";
+        header.Cell(10, 2).Value = "stale invalid receiving date";
         header.Cell(11, 2).Value = new TimeSpan(9, 30, 0);
         header.Cell(13, 2).Value = "03/12/2026";
         using var stream = new MemoryStream();
         book.SaveAs(stream); stream.Position = 0;
         var read = _spreadsheet.ReadHeader(stream)!;
-        Assert.Equal(new DateTimeOffset(2026, 12, 4, 9, 30, 0, TimeSpan.FromHours(7)), read.ReceivedAt);
+        Assert.Null(read.ReceivedAt);
         Assert.Equal(new DateOnly(2026, 12, 3), read.SupplierInvoiceDate);
         Assert.Equal("000123", read.SupplierInvoiceNumber);
     }
@@ -56,13 +60,13 @@ public class ClosedXmlReceiptSpreadsheetTests
         using var legacy = Workbook(book => book.AddWorksheet("Receipt"));
         Assert.Null(_spreadsheet.ReadHeader(legacy));
         using var book = new XLWorkbook(new MemoryStream(_spreadsheet.CreateTemplate([])));
-        book.Worksheet("Thông tin đơn hàng").Cell(10, 2).Value = "31/02/2026";
+        book.Worksheet("Thông tin đơn hàng").Cell(13, 2).Value = "31/02/2026";
         using var stream = new MemoryStream(); book.SaveAs(stream); stream.Position = 0;
         Assert.Throws<ValidationException>(() => _spreadsheet.ReadHeader(stream));
     }
 
     [Fact]
-    public void Legacy_header_and_receipt_columns_remain_readable_with_utc_received_time()
+    public void Legacy_header_and_receipt_columns_remain_readable_while_receiving_time_is_server_owned()
     {
         using var file = Workbook(book =>
         {
@@ -80,8 +84,7 @@ public class ClosedXmlReceiptSpreadsheetTests
         file.Position = 0;
         var header = _spreadsheet.ReadHeader(file)!;
         Assert.Equal("KH-001", header.PlanNumber);
-        Assert.Equal(TimeSpan.Zero, header.ReceivedAt!.Value.Offset);
-        Assert.Equal(new DateTimeOffset(2026, 12, 6, 2, 0, 0, TimeSpan.Zero), header.ReceivedAt.Value);
+        Assert.Null(header.ReceivedAt);
     }
 
     [Fact]

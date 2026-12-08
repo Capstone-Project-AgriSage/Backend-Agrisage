@@ -106,6 +106,7 @@ internal static class VietnameseReceiptTemplateWriter
         input.PageSetup.FitToPages(1, 0);
         WriteGuide(guide, products);
         ReceiptHeaderSheet.Write(book, header);
+        ReceiptTemplateDesign.Apply(book, header, products.Count);
         using var stream = new MemoryStream(); book.SaveAs(stream); return stream.ToArray();
     }
 
@@ -147,8 +148,8 @@ internal static class VietnameseReceiptTemplateWriter
         sections = [.. sections,
             ["GIAO BÙ TỪ YÊU CẦU TRẢ HÀNG", "Mẫu giao bù dùng cùng cột nhận hàng với mẫu kế hoạch và nhập đột xuất. Giữ nguyên mã định danh yêu cầu, mã yêu cầu và phiếu nhập gốc tại trang Thông tin đơn hàng. Nhà cung cấp chỉ điền hàng thực giao đợt này, giá, số lô mới, NSX, HSD và hàng lỗi. Tải lại tạo phiếu nhập mới tự liên kết; chỉ hàng đạt cập nhật tiến độ khi xác nhận, không cộng tồn hai lần."],
             ["KIỂM NHẬN CHẤT LƯỢNG THEO LÔ", "Ví dụ nhận 100 bao: lô A 60 bao, lỗi 2; lô B 40 bao, lỗi 3. Ghi hai dòng, H là 60/40, N là 2/3. Hệ thống nhập kho và tính tiền cho 58 + 37 = 95 bao đạt. 5 bao lỗi được ghi riêng, chờ xử lý. File cũ chưa có cột lỗi được hiểu là 0 lỗi."],
-            ["NHẬN NHIỀU ĐỢT VÀ NHIỀU LÔ", "Dùng lại file đặt hàng, thay toàn bộ ô thực nhận bằng dữ liệu của đợt giao mới. Mỗi lô một dòng, chép mã và quy cách vào dòng trống khi tách lô. Để trống dòng chưa nhận. Không cộng các đợt trước vào số lượng đợt này."],
-            ["CHỨNG TỪ VÀ PHÊ DUYỆT", "Mỗi đợt giao dùng một mã chứng từ khác nhau. Có thể dùng chung số hóa đơn cho nhiều đợt. Không dùng lại mã chứng từ dù thay số hóa đơn. Nếu không có mã chứng từ, không dùng lại số hóa đơn. Vượt số lượng còn lại hoặc giá đặt sẽ cần chủ cửa hàng phê duyệt theo quy tắc hiện hành."],
+            ["NHẬN NHIỀU ĐỢT VÀ NHIỀU LÔ", "Có thể dùng lại file cũ hoặc tải Excel mới từ kế hoạch. Cập nhật mã chứng từ cho đợt mới và thay toàn bộ ô thực nhận bằng dữ liệu đợt này. Mỗi lô một dòng, chép mã và quy cách vào dòng trống khi tách lô. Để trống dòng chưa nhận. Không cộng các đợt trước vào số lượng đợt này. Ngày, giờ nhận hàng để trống; hệ thống tự sinh lúc tạo phiếu, không dùng ngày giờ để phân biệt các đợt."],
+            ["CHỨNG TỪ VÀ PHÊ DUYỆT", "Mỗi đợt giao dùng một mã chứng từ khác nhau. Có thể dùng chung số hóa đơn cho nhiều đợt. Không dùng lại mã chứng từ dù thay số hóa đơn. Nếu không có mã chứng từ, xác nhận đây là đợt mới trên giao diện; nếu nội dung hàng trùng phiếu trước thì ghi rõ lý do. Vượt số lượng còn lại hoặc giá đặt sẽ cần chủ cửa hàng phê duyệt theo quy tắc hiện hành."],
             ["THÔNG TIN ĐẶT HÀNG", "Ô xám là tham khảo tại lúc xuất. Số lượng đã nhận và còn lại có thể thay đổi; hệ thống luôn đối chiếu kế hoạch trong database khi kiểm tra, gửi duyệt và xác nhận. Thành tiền thực nhận được tính lại từ số lượng và giá, không lấy tổng tiền trong Excel."]];
         var row = 9;
         foreach (var section in sections)

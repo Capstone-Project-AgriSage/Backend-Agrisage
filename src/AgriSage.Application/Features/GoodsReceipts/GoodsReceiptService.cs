@@ -105,7 +105,7 @@ public sealed class GoodsReceiptService(
         var receivedAt = request.ReceivedAt ?? now;
         EnsureNotFuture(receivedAt, now);
         await EnsureInvoiceAvailableAsync(storeId, request.SupplierId, request.SupplierInvoiceNumber,
-            request.SupplierDeliveryReference, null, cancellationToken);
+            request.SupplierDeliveryReference, null, cancellationToken, allowSharedInvoice: sourceType == GoodsReceiptSourceType.ExcelTemplate);
         if (request.PurchasePlanId is { } purchasePlanId)
             await PurchasePlanService.ForReceivingAsync(context, storeId, request.SupplierId, purchasePlanId, cancellationToken);
         var today = BusinessCalendar.Today(now);
@@ -325,7 +325,7 @@ public sealed class GoodsReceiptService(
                 throw new BusinessRuleException("The supplier of a purchase plan receipt cannot be changed.");
             EnsureNotFuture(request.ReceivedAt, clock.UtcNow);
             await EnsureInvoiceAvailableAsync(receipt.StoreId, request.SupplierId, request.SupplierInvoiceNumber,
-                request.SupplierDeliveryReference, receipt.Id, cancellationToken);
+                request.SupplierDeliveryReference, receipt.Id, cancellationToken, allowSharedInvoice: receipt.SourceType == GoodsReceiptSourceType.ExcelTemplate);
             receipt.UpdateHeader(
                 request.SupplierId, Texts.Clean(request.SupplierInvoiceNumber), request.SupplierInvoiceDate,
                 request.ReceivedAt, actorId, Texts.Clean(request.Note), Texts.Clean(request.SupplierDeliveryReference));
@@ -490,13 +490,13 @@ public sealed class GoodsReceiptService(
     }
 
     private async Task EnsureInvoiceAvailableAsync(Guid storeId, Guid supplierId, string? invoice,
-        string? deliveryReference, Guid? exceptId, CancellationToken token)
+        string? deliveryReference, Guid? exceptId, CancellationToken token, bool allowSharedInvoice = false)
     {
         if (deliveryReference?.Trim().Length > 100)
             throw new BusinessRuleException("The supplier delivery reference must be at most 100 characters.");
-        if (!string.IsNullOrWhiteSpace(deliveryReference) && string.IsNullOrWhiteSpace(invoice))
+        if (!allowSharedInvoice && !string.IsNullOrWhiteSpace(deliveryReference) && string.IsNullOrWhiteSpace(invoice))
             throw new BusinessRuleException("A supplier invoice is required when a delivery reference is supplied.");
-        if (await ReceiptImportChecks.FindInvoiceAsync(context, storeId, supplierId, invoice, deliveryReference, exceptId, token)
+        if (await ReceiptImportChecks.FindInvoiceAsync(context, storeId, supplierId, invoice, deliveryReference, exceptId, token, allowSharedInvoice)
             is { } duplicate)
             throw new ConflictException($"Supplier invoice or delivery reference is already used by receipt {duplicate}.");
     }
