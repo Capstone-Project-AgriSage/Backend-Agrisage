@@ -859,7 +859,7 @@ public class ReceivingDatabaseTests
             Sheet(
                 [sku, "Box", 1, 10_000, "LOT-A", expiry],
                 [sku.ToLowerInvariant(), "box", 1, 10_000, "lot-a ", expiry],
-                [sku, "Box", 2, 10_000, "LOT-B", expiry, Date(Today.AddDays(-1))]),
+                [sku, "Box", 2, 10_000, "LOT-B", expiry, Date(Today.AddDays(1))]),
             Token);
 
         Assert.Equal((3, 0, 0m), (preview.RowCount, preview.ValidRowCount, preview.SubtotalAmount));
