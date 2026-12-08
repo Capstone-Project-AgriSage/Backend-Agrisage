@@ -4,6 +4,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Returns.Enums;
+using AgriSage.Domain.Features.Products.Entities;
+using AgriSage.Domain.Features.Inventory.Entities;
+using AgriSage.Domain.Features.Pricing.Entities;
 using AgriSage.Infrastructure.Persistence;
 using AgriSage.IntegrationTests.Infrastructure.Debt;
 using Microsoft.EntityFrameworkCore;
@@ -22,6 +25,72 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
     : IClassFixture<StaffHttpTests.StaffApiFactory>
 {
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+
+    [CreditDbFact]
+    public async Task A_three_product_order_can_exchange_only_A_for_kept_product_B()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var e = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, e);
+        var (owner, farmer, driver, _, _) = await ActorsAsync(host, e, token);
+        using (owner) using (farmer) using (driver)
+        {
+            var a = await AddProductAsync(e, "PRODUCT-A", token);
+            var c = await AddProductAsync(e, "PRODUCT-C", token);
+            var products = new[] { a, new TestProduct(e.StoreProductId, e.PackagingId, e.LotId), c };
+            foreach (var p in products)
+                await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
+                    new { storeProductId = p.StoreProductId, productPackagingId = p.PackagingId, quantity = 1L }, token), token);
+            var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
+                new { source = "FARMER_MOBILE", settlementType = "FULL_PAYMENT", fulfillmentType = "PICKUP" }, token), token);
+            var orderId = order.GetProperty("id").GetGuid();
+            await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash",
+                new { paymentContext = "ORDER_PAYMENT", amount = 3_000_000m, orderId }, token), token);
+            var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);
+            var lines = confirmed.GetProperty("items").EnumerateArray().ToArray();
+            await OkAsync(await owner.PostAsJsonAsync($"/api/orders/{orderId}/pickup", new
+            {
+                items = lines.Select(i => new { orderItemId = i.GetProperty("id").GetGuid(), lots = new[] { new
+                { inventoryLotId = products.Single(p => p.StoreProductId == i.GetProperty("storeProductId").GetGuid()).LotId, baseQuantity = 1L } } }).ToArray()
+            }, token), token);
+            var exchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{orderId}/exchangeable", token), token);
+            var selected = exchangeable.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("storeProductId").GetGuid() == a.StoreProductId);
+            var selectedId = selected.GetProperty("orderItemId").GetGuid();
+            var created = await OkAsync(await farmer.PostAsJsonAsync("/api/me/exchanges", new
+            {
+                orderId, requestKey = Guid.NewGuid(), reason = "Chỉ đổi A, giữ B và C",
+                items = new[] { new { orderItemId = selectedId, returnedBaseQuantity = 1L, reasonCode = "OTHER",
+                    originalStockMovementItemId = selected.GetProperty("sources")[0].GetProperty("originalStockMovementItemId").GetGuid() } },
+                replacements = new[] { new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 1L } }
+            }, token), token);
+            Assert.Equal(selectedId, Assert.Single(created.GetProperty("return").GetProperty("items").EnumerateArray()).GetProperty("orderItemId").GetGuid());
+            Assert.Equal(e.StoreProductId, Assert.Single(created.GetProperty("replacements").EnumerateArray()).GetProperty("storeProductId").GetGuid());
+            var after = await OkAsync(await owner.GetAsync($"/api/orders/{orderId}", token), token);
+            Assert.Equal(3, after.GetProperty("items").GetArrayLength());
+            Assert.All(after.GetProperty("items").EnumerateArray(), i => Assert.Equal(1L, i.GetProperty("fulfilledBaseQuantity").GetInt64()));
+        }
+    }
+
+    [CreditDbFact]
+    public async Task Farmer_and_staff_cannot_replace_returned_goods_with_the_same_product()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var e = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, e);
+        var (owner, farmer, driver, _, _) = await ActorsAsync(host, e, token);
+        using (owner) using (farmer) using (driver)
+        {
+            var sold = await SoldAndPaidAsync(farmer, owner, e, token);
+            foreach (var (client, route) in new[] { (farmer, "/api/me/exchanges"), (owner, "/api/exchanges") })
+            {
+                var body = (Dictionary<string, object?>)sold.Request(1, new { });
+                body["replacements"] = new[] { new { storeProductId = sold.OriginalProductId, productPackagingId = sold.OriginalPackagingId, quantity = 1L } };
+                var response = await client.PostAsJsonAsync(route, body, token);
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+                Assert.Contains("sản phẩm đang đem đổi", await response.Content.ReadAsStringAsync(token));
+            }
+        }
+    }
 
     [CreditDbFact]
     public async Task Credit_exchange_settlement_preserves_completed_returns_and_is_idempotent()
@@ -69,9 +138,10 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
                 Assert.Single(await db.DebtTransactions.AsNoTracking().Where(t => t.SalesReturnId == returnId).ToListAsync(token));
                 Assert.Equal(4_000_000m - paidAmount - debtReduction,
                     await db.DebtAccounts.Where(a => a.Id == e.AccountId).Select(a => a.CurrentBalance).SingleAsync(token));
-                // 1000 received − 4 sold + 2 restocked − 1 handed over at the counter.
-                Assert.Equal(997,
+                // The returned goods and replacement belong to different products.
+                Assert.Equal(999,
                     await db.InventoryLotBalances.Where(b => b.InventoryLotId == e.LotId).Select(b => b.QuantityOnHand).SingleAsync(token));
+                Assert.Equal(998, await db.InventoryLotBalances.Where(b => b.InventoryLotId == sold.OriginalLotId).Select(b => b.QuantityOnHand).SingleAsync(token));
                 // No money goes back: the unused credit fits the outstanding debt in both cases.
                 Assert.False(await db.Refunds.AnyAsync(r => r.SalesReturnId == returnId && r.RefundMethod != RefundMethod.ExchangeCredit, token));
             }
@@ -153,9 +223,10 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
             var cash = await db.Refunds.AsNoTracking().SingleAsync(f => f.SalesReturnId == sold.ReturnIdOf(after)
                 && f.RefundMethod == RefundMethod.Cash, token);
             Assert.Equal((RefundStatus.Completed, 1_000_000m, signature), (cash.Status, cash.Amount, cash.ProofFileUrl));
-            // 1000 received − 4 sold + 2 restocked − 1 delivered.
-            Assert.Equal(997, await db.InventoryLotBalances.AsNoTracking().Where(b => b.InventoryLotId == e.LotId)
+            // Replacement stock: 1000 received − 1 delivered; original stock: 1000 − 4 sold + 2 restocked.
+            Assert.Equal(999, await db.InventoryLotBalances.AsNoTracking().Where(b => b.InventoryLotId == e.LotId)
                 .Select(b => b.QuantityOnHand).SingleAsync(token));
+            Assert.Equal(998, await db.InventoryLotBalances.Where(b => b.InventoryLotId == sold.OriginalLotId).Select(b => b.QuantityOnHand).SingleAsync(token));
             Assert.Contains(after.GetProperty("history").EnumerateArray(), h => h.GetProperty("action").GetString() == "EXCHANGE_APPROVE"
                 && h.GetProperty("actorName").GetString() is { Length: > 0 });
             Assert.All((await OkAsync(await farmer.GetAsync($"/api/me/exchanges/{id}", token), token)).GetProperty("history").EnumerateArray(),
@@ -365,7 +436,7 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
         return (owner, farmer, driver, memberId, driverUserId);
     }
 
-    private sealed record Sold(Guid OrderId, Func<long, object, object> Request)
+    private sealed record Sold(Guid OrderId, Guid OriginalProductId, Guid OriginalPackagingId, Guid OriginalLotId, Func<long, object, object> Request)
     {
         public Guid ReturnIdOf(JsonElement exchange) => exchange.GetProperty("return").GetProperty("id").GetGuid();
     }
@@ -374,8 +445,9 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
     private static async Task<Sold> SoldAndPaidAsync(HttpClient farmer, HttpClient owner, CreditTestDatabase e, CancellationToken token,
         decimal paidAmount = 4_000_000m)
     {
+        var original = await AddProductAsync(e, "ORIGINAL", token);
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
-            new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 4L }, token), token);
+            new { storeProductId = original.StoreProductId, productPackagingId = original.PackagingId, quantity = 4L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
             new { source = "FARMER_MOBILE", settlementType = paidAmount == 4_000_000m ? "FULL_PAYMENT" : "CREDIT", fulfillmentType = "PICKUP" }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
@@ -386,11 +458,11 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
         var orderItemId = confirmed.GetProperty("items")[0].GetProperty("id").GetGuid();
         await OkAsync(await owner.PostAsJsonAsync($"/api/orders/{orderId}/pickup", new
         {
-            items = new[] { new { orderItemId, lots = new[] { new { inventoryLotId = e.LotId, baseQuantity = 4L } } } },
+            items = new[] { new { orderItemId, lots = new[] { new { inventoryLotId = original.LotId, baseQuantity = 4L } } } },
         }, token), token);
         var exchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{orderId}/exchangeable", token), token);
         var source = exchangeable.GetProperty("items")[0].GetProperty("sources")[0].GetProperty("originalStockMovementItemId").GetGuid();
-        return new Sold(orderId, (newBottles, extra) =>
+        return new Sold(orderId, original.StoreProductId, original.PackagingId, original.LotId, (newBottles, extra) =>
         {
             var body = new Dictionary<string, object?>
             {
@@ -403,6 +475,44 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
             foreach (var p in extra.GetType().GetProperties()) body[p.Name] = p.GetValue(extra);
             return body;
         });
+    }
+
+    private sealed record TestProduct(Guid StoreProductId, Guid PackagingId, Guid LotId);
+    private static async Task<TestProduct> AddProductAsync(CreditTestDatabase e, string sku, CancellationToken token)
+    {
+        using var scope = e.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        var existing = await db.StoreProducts.Include(p => p.Product).SingleAsync(p => p.Id == e.StoreProductId, token);
+        var unit = await db.ProductPackagings.Where(p => p.Id == e.PackagingId).Select(p => p.UnitId).SingleAsync(token);
+        var priceList = await db.PriceListItems.Where(p => p.StoreProductId == e.StoreProductId).Select(p => p.PriceListId).FirstAsync(token);
+        var product = new Product(existing.Product.CategoryId, sku, sku);
+        var pack = product.AddPackaging(unit, 1, true, true, true, "ACTIVE", "Bottle");
+        var storeProduct = new StoreProduct(e.StoreId, product.Id);
+        var lot = new InventoryLot(storeProduct.Id, sku + "-LOT", null, new DateOnly(2027, 12, 31));
+        lot.ReceiveStock(1000, 100_000);
+        db.AddRange(product, storeProduct, lot, new PriceListItem(priceList, storeProduct, pack, 1_000_000m));
+        await db.SaveChangesAsync(token);
+        return new(storeProduct.Id, pack.Id, lot.Id);
+    }
+
+    // Receive the collected goods, inspect them as resellable, finish the inspection (checking the difference), then settle.
+    private static async Task<JsonElement> InspectAndCompleteAsync(HttpClient owner, Guid id, decimal difference, object complete,
+        CancellationToken token)
+    {
+        var response = await InspectThenCompleteAsync(owner, id, complete, token, difference);
+        return await OkAsync(response, token);
+    }
+
+    private static async Task<HttpResponseMessage> InspectThenCompleteAsync(HttpClient owner, Guid id, object complete,
+        CancellationToken token, decimal? difference = null)
+    {
+        var received = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/receive", null, token), token);
+        foreach (var item in received.GetProperty("return").GetProperty("items").EnumerateArray())
+            await OkAsync(await owner.PutAsJsonAsync($"/api/exchanges/{id}/items/{item.GetProperty("id").GetGuid()}/inspection",
+                new { conditionStatus = "RESELLABLE" }, token), token);
+        var inspected = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/complete-inspection", null, token), token);
+        if (difference is { } expected) Assert.Equal(expected, inspected.GetProperty("difference").GetDecimal());
+        return await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete", complete, token);
     }
 
     // A delivery note for the whole replacement, assigned to the driver and dispatched.

@@ -602,9 +602,9 @@ Rules (design §35.9–35.11, rules 30, 55–58):
 - Only after fulfillment; exactly one source per line matching the order's fulfillment type
   (DELIVERY → allocation, PICKUP → stock movement item); quantity ≤ fulfilled − already returned
   (in-flight returns count).
-- **Store return policy (user, 2026-12-03)** — applies to returns and exchanges alike, for Farmers and staff, no
+- **Store return policy (user, updated 2026-12-08)** — applies to returns and exchanges alike, for Farmers and staff, no
   override:
-  - *30 days from receipt.* A source can be requested until the end of the 30th day (Vietnam calendar day) after the
+  - *7 days from receipt.* A source can be requested until the end of the 7th day (Vietnam calendar day) after the
     goods were received: the posting time of its SALE movement (a delivered attempt, or the pickup/counter handover;
     a delivery source with several attempts counts from the latest). Checked when a line is added (create or
     `POST …/items`); a return requested in time is processed even after the deadline. Past the deadline → 422.

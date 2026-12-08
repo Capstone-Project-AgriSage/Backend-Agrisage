@@ -33,14 +33,14 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
             var itemSources = rows.Where(s => s.OrderItemId == i.Id).OrderBy(s => s.LotId).ThenBy(s => s.MovementItemId).ToList();
             var left = itemSources.Where(s => s.Fulfilled - s.Returned > 0).ToList();
             anyLeft |= available > 0 && left.Count > 0;
-            // A source past its 30-day window offers nothing (store policy, FLOW_4 §6).
+            // A source past its 7-day window offers nothing (store policy, FLOW_4 §6).
             var open = left.Where(s => ReturnPolicy.IsOpen(s.ReceivedAt, now)).Sum(s => s.Fulfilled - s.Returned);
             return new ReturnableOrderItem(i.Id, i.ProductSkuSnapshot, i.ProductNameSnapshot,
                 i.FulfilledBaseQuantity, used, Math.Min(available, open), i.UnitPrice, i.ConversionToBaseSnapshot,
                 itemSources.Select(s => new ReturnableSource(s.DeliveryItemId, s.AllocationId, s.MovementItemId, s.LotId, s.LotNumber, s.ExpiryDate,
                     s.Fulfilled, s.Returned, ReturnPolicy.IsOpen(s.ReceivedAt, now) ? Math.Min(available, Math.Max(0, s.Fulfilled - s.Returned)) : 0,
                     i.UnitPrice, i.ConversionToBaseSnapshot, s.Cost, ReturnPolicy.Deadline(s.ReceivedAt))).ToList(),
-                left.Count == 0 ? null : left.Max(s => ReturnPolicy.Deadline(s.ReceivedAt)));
+                left.Count == 0 ? null : left.Max(s => ReturnPolicy.Deadline(s.ReceivedAt)), i.StoreProductId);
         }).OrderBy(i => i.Sku).ThenBy(i => i.OrderItemId).ToList();
         var closed = anyLeft && items.All(i => i.ReturnableBaseQuantity == 0);
         var state = await AfterSalesLock.LoadAsync(context, order.Id, token);
