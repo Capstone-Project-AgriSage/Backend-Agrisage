@@ -113,6 +113,9 @@ public sealed class DiagnosisDatabaseTests
     {
         public IOptions<AiDiagnosisOptions> Options { get; set; } = Microsoft.Extensions.Options.Options.Create(new AiDiagnosisOptions());
 
+        // The photo check in front of the crop model (D22); none by default, as when Google is not set up.
+        public IAiPhotoCheck? PhotoCheck { get; set; }
+
         public void As(Guid userId, string role)
         {
             Session.CurrentUser.UserId = userId;
@@ -127,7 +130,7 @@ public sealed class DiagnosisDatabaseTests
             var audit = new AuditTrail(db, Session.CurrentUser, clock);
             var results = new DiagnosisResultBuilder(db, new AdvisoryEngine(db, new PriceResolver(db), clock));
             var runner = new DiagnosisAiRunner(
-                db, Ai, clock, new RowLockService(db), results, audit, Options, NullLogger<DiagnosisAiRunner>.Instance);
+                db, Ai, clock, new RowLockService(db), results, audit, Options, NullLogger<DiagnosisAiRunner>.Instance, PhotoCheck);
             var urls = new DiagnosisImageUrls(Files, clock, NullLogger<DiagnosisImageUrls>.Instance);
             var service = new MyDiagnosisCaseService(
                 db, new CurrentFarmer(db, Session.CurrentUser), Files, Files, clock, runner, results, urls, new CropService(db), audit,
@@ -566,6 +569,70 @@ public sealed class DiagnosisDatabaseTests
         var json = JsonSerializer.Serialize(pair);
         Assert.DoesNotContain("0.66", json);
         Assert.DoesNotContain("0.33", json);
+    }
+
+    // D22: a photo of no plant or of another plant never reaches the crop model and is read as "not recognised"; any
+    // other judgement, or no check at all, lets the photo through to the crop model as before.
+    [RealDbFact]
+    public async Task A_photo_of_no_plant_or_another_plant_never_reaches_the_crop_model()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await PrepareAsync(session);
+        await LeafBlastCatalogAsync(env);
+        var check = new FakePhotoCheck();
+        env.PhotoCheck = check;
+        env.Ai.Answer = _ => Answer("LEAF_BLAST", 0.95m, others: [("BROWN_SPOT", 0.03m)]);
+
+        check.Answer = "NOT_A_PLANT";
+        var cup = await env.Submit();
+        check.Answer = "NOT_THIS_CROP";
+        var otherPlant = await env.Submit();
+        Assert.Equal(0, env.Ai.Calls);
+        Assert.Equal(2, check.Calls);
+
+        foreach (var keptOut in new[] { cup, otherPlant })
+        {
+            Assert.Equal("AI_COMPLETED", keptOut.Status);
+            Assert.Equal("UNCERTAIN", keptOut.Result!.Certainty);
+            Assert.Equal("PHOTO_NOT_RECOGNIZED", keptOut.Result.Hint);
+            Assert.Null(keptOut.Result.Alternative);
+            Assert.Empty(keptOut.Result.Treatments);
+            Assert.Empty(keptOut.Result.Products);
+        }
+
+        // The judgement is kept as evidence on the inference, like a general model's (D21).
+        await using (var db = session.NewContext())
+        {
+            var raw = await db.AiInferences.AsNoTracking().Where(i => i.DiagnosisCaseId == cup.Id).Select(i => i.RawOutput).SingleAsync(Token);
+            Assert.Contains("NOT_A_PLANT", raw);
+            Assert.Contains("google:test-check", raw);
+        }
+
+        // A photo of the crop, an unclear one, or no answer from the check: the crop model diagnoses as before.
+        foreach (var answer in new[] { "OK", null })
+        {
+            check.Answer = answer;
+            var leaf = await env.Submit();
+            Assert.Equal("CONFIDENT", leaf.Result!.Certainty);
+            Assert.Equal("LEAF_BLAST", leaf.Result.Disease.Code);
+        }
+
+        Assert.Equal(2, env.Ai.Calls);
+    }
+
+    private sealed class FakePhotoCheck : IAiPhotoCheck
+    {
+        // Null = the check could not be made.
+        public string? Answer { get; set; }
+
+        public int Calls { get; private set; }
+
+        public Task<AiPhotoCheckResult?> CheckAsync(
+            byte[] photo, string contentType, string cropType, string cropName, string? caseReference, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(Answer is null ? null : new AiPhotoCheckResult(Answer, "Ảnh thử", "google:test-check", 7));
+        }
     }
 
     [RealDbFact]
