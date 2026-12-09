@@ -449,6 +449,17 @@ MyCurrentCropSeasonResponse {
 
 ## 8c. F3.12 — Store debt policy (new, 2026-11-03)
 
+**2026-12-09 user-approved extension:** the GET response and PUT request also carry
+`maxExtensionDaysPerRollover: int|null` (1–1095; null = no per-rollover cap) and
+`creditSuspensionWarningDays: int|null` (1–365; null = no extra warning threshold).
+Existing policies and omitted fields default to null for compatibility. Both values are versioned and audited.
+The per-rollover cap compares the target season's due date with the entry's current due date, in both single and
+season rollovers (including dry runs). Staff cannot exceed it; the owner can explicitly confirm
+`overrideExtensionLimit: true`, as for the total cap. Bulk skips use `EXCEEDS_ROLLOVER_EXTENSION`.
+The warning threshold adds unpaid, undisputed entries to **Cần quyết định** once overdue by that many Vietnam
+calendar days (or earlier through N5 / rollover-count rules). It never suspends credit automatically;
+the owner decides, as explicitly confirmed by the user. No fee or penalty is introduced.
+
 One policy per store (`store_debt_policies`): the default grace of new seasons (CS-05), reminder offsets (CS-09, D10),
 rollover limits (CS-08, D5), the on-time seasons before suggesting a higher limit (CS-14) and the optional term cap (D4).
 A store that has not saved one reads the documented defaults (`isDefault: true`, `version: 0`); the first save creates

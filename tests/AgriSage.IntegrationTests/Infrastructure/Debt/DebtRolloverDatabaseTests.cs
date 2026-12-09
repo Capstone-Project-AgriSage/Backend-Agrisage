@@ -18,6 +18,30 @@ namespace AgriSage.IntegrationTests.Infrastructure.Debt;
 // (30-day tier term, no season yet).
 public sealed class DebtRolloverDatabaseTests
 {
+    [CreditDbFact]
+    public async Task Per_rollover_cap_requires_owner_confirmation_and_staff_cannot_override_it()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        var season = await Season(e, DongXuan);
+        var id = await DebtAsync(e);
+        var before = await LedgerAsync(e);
+        using (var scope = e.Scope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            var policy = new StoreDebtPolicy(e.StoreId);
+            policy.Update(30, DebtReminderOffsets.Default, 1, 2, 2, null, 365, 15, null);
+            db.StoreDebtPolicies.Add(policy);
+            await db.SaveChangesAsync(Token);
+        }
+        var staff = await RolloverStaffAsync(e);
+        await As(e, staff, "SALES_STAFF", () => Assert.ThrowsAsync<BusinessRuleException>(() => Rollover(e, id, Request(season.Id, overrideLimit: true))));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => Rollover(e, id, Request(season.Id)));
+        Assert.Equal(0, (await EntryAsync(e, id)).RolloverCount);
+        var changed = await Rollover(e, id, Request(season.Id, overrideLimit: true));
+        Assert.Equal(DongXuanDue, changed.DueDate);
+        Assert.Equal(before, await LedgerAsync(e));
+    }
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     private static readonly CreateCropSeasonRequest DongXuan =

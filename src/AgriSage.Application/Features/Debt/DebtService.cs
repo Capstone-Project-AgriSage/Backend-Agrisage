@@ -50,7 +50,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
     private static string? DueState(decimal outstanding, DateOnly due, DateOnly today) =>
         outstanding <= 0 ? null : due < today ? "OVERDUE" : due <= today.AddDays(DueSoonDays) ? "DUE_SOON" : "NOT_DUE";
 
-    // "Cần quyết định" (CS-08, CS-10): still owed, not disputed, and past the last reminder (due + N5 ≤ today) or rolled
+    // "Cần quyết định" (CS-08, CS-10): still owed, not disputed, and past N5 / the optional owner-warning threshold, or rolled
     // over as often as the owner reviews (owner_review_after_rollovers). Values from the store debt policy or its defaults.
     private sealed record DecisionRule(DateOnly Cutoff, int OwnerReview)
     {
@@ -63,7 +63,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
     {
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
             ?? new StoreDebtPolicy(store);
-        return new(Today.AddDays(-policy.ReminderOffsets.N5), policy.OwnerReviewAfterRollovers);
+        var warningDays = Math.Min(policy.ReminderOffsets.N5, policy.CreditSuspensionWarningDays ?? policy.ReminderOffsets.N5);
+        return new(Today.AddDays(-warningDays), policy.OwnerReviewAfterRollovers);
     }
 
     private static IQueryable<EntryRow> NeedingDecision(IQueryable<EntryRow> q, DecisionRule rule)

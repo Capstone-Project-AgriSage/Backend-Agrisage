@@ -1836,6 +1836,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<int?>("CreditSuspensionWarningDays")
+                        .HasColumnType("integer")
+                        .HasColumnName("credit_suspension_warning_days");
+
                     b.Property<int>("DefaultGraceDays")
                         .HasColumnType("integer")
                         .HasDefaultValue(30)
@@ -1852,6 +1856,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.Property<int?>("MaxCreditTermDays")
                         .HasColumnType("integer")
                         .HasColumnName("max_credit_term_days");
+
+                    b.Property<int?>("MaxExtensionDaysPerRollover")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_extension_days_per_rollover");
 
                     b.Property<int>("MaxTotalExtensionDays")
                         .HasColumnType("integer")
@@ -1909,9 +1917,13 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                     b.ToTable("store_debt_policies", null, t =>
                         {
+                            t.HasCheckConstraint("ck_store_debt_policies_credit_suspension_warning_days", "credit_suspension_warning_days IS NULL OR credit_suspension_warning_days BETWEEN 1 AND 365");
+
                             t.HasCheckConstraint("ck_store_debt_policies_default_grace_days", "default_grace_days BETWEEN 0 AND 365");
 
                             t.HasCheckConstraint("ck_store_debt_policies_max_credit_term_days", "max_credit_term_days IS NULL OR max_credit_term_days >= 1");
+
+                            t.HasCheckConstraint("ck_store_debt_policies_max_extension_days_per_rollover", "max_extension_days_per_rollover IS NULL OR max_extension_days_per_rollover BETWEEN 1 AND 1095");
 
                             t.HasCheckConstraint("ck_store_debt_policies_max_total_extension_days", "max_total_extension_days >= 1");
 

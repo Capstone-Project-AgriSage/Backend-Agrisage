@@ -6927,6 +6927,12 @@ store_debt_policies (new, one row per Store, created on the first save; the defa
   store_id FK stores (RESTRICT), default_grace_days DEFAULT 30, reminder_offsets jsonb {"n2":-7,"n4":14,"n5":30},
   staff_rollover_limit DEFAULT 1, owner_review_after_rollovers DEFAULT 2, on_time_seasons_for_limit_raise DEFAULT 2,
   max_credit_term_days NULL (off), max_total_extension_days DEFAULT 365,
+  max_extension_days_per_rollover integer NULL (1..1095, NULL = no per-rollover cap),
+  credit_suspension_warning_days integer NULL (1..365, NULL = no additional owner-warning threshold),
+  -- 2026-12-09 user-approved extension, migration DebtPolicyExtensionAndWarning:
+  -- legacy rows retain NULL; both settings are versioned and audited. The warning never auto-suspends credit.
+  CHECK max_extension_days_per_rollover IS NULL OR max_extension_days_per_rollover BETWEEN 1 AND 1095;
+        credit_suspension_warning_days IS NULL OR credit_suspension_warning_days BETWEEN 1 AND 365.
   reminders_start_date date NULL  (migration DebtReminderStartDate: NULL = reminders not started, the job sends nothing;
   set once to today in Vietnam time by POST /api/debt-reminders/initialize and never changed),
   version, soft delete columns.

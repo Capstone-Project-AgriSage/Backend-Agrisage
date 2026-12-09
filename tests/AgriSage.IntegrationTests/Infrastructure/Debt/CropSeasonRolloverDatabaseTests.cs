@@ -18,6 +18,30 @@ namespace AgriSage.IntegrationTests.Infrastructure.Debt;
 // The fixture's today is 05/10/2026 (Vietnam). Đông Xuân is due 14/04/2027, Hè Thu 14/09/2027, Thu Đông 14/01/2028.
 public sealed class CropSeasonRolloverDatabaseTests
 {
+    [CreditDbFact]
+    public async Task Bulk_preview_and_execution_enforce_the_same_per_rollover_cap()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        var setup = await SetupAsync(e);
+        using (var scope = e.Scope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            var policy = new StoreDebtPolicy(e.StoreId);
+            policy.Update(30, DebtReminderOffsets.Default, 1, 2, 2, null, 365, 15, null);
+            db.StoreDebtPolicies.Add(policy);
+            await db.SaveChangesAsync(Token);
+        }
+        var preview = await Roll(e, setup.Dx, Request(setup.Ht, [setup.A], dryRun: true));
+        Assert.Empty(preview.RolledOver);
+        Assert.Equal("EXCEEDS_ROLLOVER_EXTENSION", Assert.Single(preview.Skipped).Reason);
+        var blocked = await Roll(e, setup.Dx, Request(setup.Ht, [setup.A]));
+        Assert.Empty(blocked.RolledOver);
+        Assert.Equal("EXCEEDS_ROLLOVER_EXTENSION", Assert.Single(blocked.Skipped).Reason);
+        var approved = await Roll(e, setup.Dx, Request(setup.Ht, [setup.A], overrideLimit: true));
+        Assert.Single(approved.RolledOver);
+        Assert.Empty(approved.Skipped);
+    }
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     private static readonly DateOnly DxDue = new(2027, 4, 14);

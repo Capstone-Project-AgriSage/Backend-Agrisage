@@ -37,5 +37,7 @@ internal sealed class StoreDebtPolicyConfiguration : EntityConfiguration<StoreDe
         builder.HasCheck("on_time_seasons_for_limit_raise", "on_time_seasons_for_limit_raise >= 1");
         builder.HasCheck("max_credit_term_days", "max_credit_term_days IS NULL OR max_credit_term_days >= 1");
         builder.HasCheck("max_total_extension_days", "max_total_extension_days >= 1");
+        builder.HasCheck("max_extension_days_per_rollover", "max_extension_days_per_rollover IS NULL OR max_extension_days_per_rollover BETWEEN 1 AND 1095");
+        builder.HasCheck("credit_suspension_warning_days", "credit_suspension_warning_days IS NULL OR credit_suspension_warning_days BETWEEN 1 AND 365");
     }
 }
