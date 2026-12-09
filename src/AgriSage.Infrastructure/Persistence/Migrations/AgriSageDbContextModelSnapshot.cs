@@ -9790,6 +9790,39 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AgriSage.Domain.Features.Payments.Entities.PaymentDebtSelection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<Guid>("DebtEntryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_entry_id");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("payment_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_payment_debt_selections");
+
+                    b.HasIndex("DebtEntryId")
+                        .HasDatabaseName("ix_payment_debt_selections_debt_entry_id");
+
+                    b.HasIndex("PaymentId", "DebtEntryId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_payment_debt_selections_payment_id_debt_entry_id");
+
+                    b.ToTable("payment_debt_selections", (string)null);
+                });
+
             modelBuilder.Entity("AgriSage.Domain.Features.Pricing.Entities.CustomerGroupPriceList", b =>
                 {
                     b.Property<Guid>("Id")
@@ -13788,6 +13821,23 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ReversedBy")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_payment_allocations_reversed_by");
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Payments.Entities.PaymentDebtSelection", b =>
+                {
+                    b.HasOne("AgriSage.Domain.Features.Debt.Entities.DebtEntry", null)
+                        .WithMany()
+                        .HasForeignKey("DebtEntryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_payment_debt_selections_debt_entry_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Payments.Entities.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_payment_debt_selections_payment_id");
                 });
 
             modelBuilder.Entity("AgriSage.Domain.Features.Pricing.Entities.CustomerGroupPriceList", b =>
