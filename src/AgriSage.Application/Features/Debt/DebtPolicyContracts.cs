@@ -19,7 +19,9 @@ public sealed record DebtPolicyResponse(
     int MaxTotalExtensionDays,
     long Version,
     bool IsDefault,
-    DateOnly? RemindersStartDate = null);
+    DateOnly? RemindersStartDate = null,
+    int? MaxExtensionDaysPerRollover = null,
+    int? CreditSuspensionWarningDays = null);
 
 // Replaces the whole policy (owner only). Version is the one last read (0 while the store has no policy).
 public sealed record UpdateDebtPolicyRequest(
@@ -31,7 +33,9 @@ public sealed record UpdateDebtPolicyRequest(
     int? MaxCreditTermDays,
     int MaxTotalExtensionDays,
     long Version,
-    string? Reason = null);
+    string? Reason = null,
+    int? MaxExtensionDaysPerRollover = null,
+    int? CreditSuspensionWarningDays = null);
 
 public interface IDebtPolicyService
 {
@@ -60,5 +64,7 @@ public sealed class UpdateDebtPolicyRequestValidator : AbstractValidator<UpdateD
         RuleFor(r => r.MaxTotalExtensionDays).InclusiveBetween(1, DebtLimits.MaxHorizonDays);
         RuleFor(r => r.Version).GreaterThanOrEqualTo(0);
         RuleFor(r => r.Reason).MaximumLength(1000);
+        RuleFor(r => r.MaxExtensionDaysPerRollover).InclusiveBetween(1, DebtLimits.MaxHorizonDays).When(r => r.MaxExtensionDaysPerRollover.HasValue);
+        RuleFor(r => r.CreditSuspensionWarningDays).InclusiveBetween(1, DebtLimits.MaxTermDays).When(r => r.CreditSuspensionWarningDays.HasValue);
     }
 }
