@@ -24,7 +24,8 @@ public sealed class DeliveryAttemptService(
     IDateTimeProvider clock,
     AuditTrail audit,
     AgriSage.Application.Features.Exchanges.ExchangeCashHandover cashHandover,
-    AgriSage.Application.Features.Exchanges.ExchangeOneTrip oneTrip) : IDeliveryAttemptService
+    AgriSage.Application.Features.Exchanges.ExchangeOneTrip oneTrip,
+    AgriSage.Application.Features.Payments.CodService? cod = null) : IDeliveryAttemptService
 {
     public async Task<DeliveryAttemptResponse> StartAsync(Guid deliveryId, StartAttemptRequest request, CancellationToken cancellationToken)
     {
@@ -41,6 +42,9 @@ public sealed class DeliveryAttemptService(
                 .ToDictionary(a => a.Id, a => a.UndeliveredQuantity)
             : request.Items.ToDictionary(i => i.AllocationId, i => i.AttemptedBaseQuantity);
 
+        var existing = delivery.Attempts.SingleOrDefault(a => a.Status == DeliveryAttemptStatus.InProgress);
+        if (existing is not null && request.Items is null)
+            return (await queries.AttemptsAsync(deliveryId, cancellationToken)).Single(a => a.Id == existing.Id);
         var attempt = delivery.StartAttempt(memberId, clock.UtcNow, attempted);
         audit.Record("DELIVERY_ATTEMPT_STARTED", "DELIVERY", delivery.Id, delivery.StoreId, null,
             new { attempt.AttemptNumber, items = attempted.Count });
@@ -68,6 +72,7 @@ public sealed class DeliveryAttemptService(
             throw new BusinessRuleException("Nothing was delivered: give the failure reason.");
         }
 
+        if (total == 0 && request.CodCashCollected != 0) throw new BusinessRuleException("No goods delivered; no COD can be collected.");
         var refused = total == 0 && string.Equals(Texts.Clean(request.FailureReasonCode),
             AgriSage.Application.Features.Exchanges.ExchangeOneTrip.RefusedReasonCode, StringComparison.OrdinalIgnoreCase);
 
@@ -79,6 +84,8 @@ public sealed class DeliveryAttemptService(
         var delivery = await LockAndLoadAsync(actor, deliveryId, cancellationToken);
         var attempt = delivery.Attempts.FirstOrDefault(a => a.Id == attemptId && !a.IsDeleted)
             ?? throw new NotFoundException("Delivery attempt", attemptId);
+        if (attempt.Status != DeliveryAttemptStatus.InProgress)
+            return await queries.GetAsync(deliveryId, cancellationToken); // response lost: never post/collect twice
         var openIncidents = await context.DeliveryIncidents.AsNoTracking()
             .Where(i => i.DeliveryId == deliveryId && i.Status == DeliveryIncidentStatus.Open)
             .Select(i => new { i.IncidentType, i.DeliveryItemLotAllocationId, i.AffectedBaseQuantity })
@@ -157,10 +164,34 @@ public sealed class DeliveryAttemptService(
                 .Select(d => new FulfillmentLine(allocations[d.Key].Item.OrderItemId, allocations[d.Key].Allocation.InventoryLotId, d.Value))
                 .ToList();
 
-            var result = await posting.PostAsync(order, lines, FulfillmentSource.Delivery, delivery.Id, attempt.Id, actor.UserId, now,
-                cancellationToken);
+            var value = lines.GroupBy(l => l.OrderItemId).Sum(g =>
+            {
+                var item = order.Items.Single(i => i.Id == g.Key);
+                return AgriSage.Domain.Common.CostRounding.RoundMoney(g.Sum(l => l.BaseQuantity) * item.UnitPrice / item.ConversionToBaseSnapshot);
+            });
+            if (cod is not null) await cod.CollectAsync(order, delivery, attempt, request.CodCashCollected, value, actor.UserId, cancellationToken);
+            else if (request.CodCashCollected != 0) throw new BusinessRuleException("COD collection is unavailable.");
+
+            var result = delivery.IssueStockMovementId is { } issued
+                ? await posting.RecordIssuedDeliveryAsync(order, lines, delivery.Id, attempt.Id, issued, actor.UserId, now, cancellationToken)
+                : await posting.PostAsync(order, lines, FulfillmentSource.Delivery, delivery.Id, attempt.Id, actor.UserId, now, cancellationToken);
             delivery.LinkSaleStockMovement(attempt.Id, result.Movement.Id);
             movementNumber = result.Movement.MovementNumber;
+            if (order.SettlementType == AgriSage.Domain.Features.Orders.Enums.SettlementType.Cod)
+            {
+                var ledger = new AgriSage.Application.Features.Payments.OrderPrepaymentLedger(context);
+                var fulfilledValue = order.Items.Where(i => !i.IsDeleted).Sum(i => i.FulfilledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+                var missing = fulfilledValue - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
+                if (missing > 0)
+                {
+                    var incident = new DeliveryIncident(delivery.Id, DeliveryIncidentType.Other,
+                        $"COD chưa thu đủ: còn {missing:0.##} đ cho hàng đã giao. Cửa hàng phải xác minh và xử lý thanh toán; không chuyển thành mua chịu.",
+                        actor.UserId, now, attempt.Id);
+                    context.DeliveryIncidents.Add(incident);
+                    audit.Record("DELIVERY_INCIDENT_REPORTED", "DELIVERY", delivery.Id, delivery.StoreId,
+                        newValues: new { incident.Id, incidentType = "OTHER", codShortfall = missing, automatic = true });
+                }
+            }
             if (exchange is not null)
             {
                 await oneTrip.SettleAtDoorAsync(exchange, attempt.AttemptedByMemberId, proof!, decidedBy!.Value, signature,

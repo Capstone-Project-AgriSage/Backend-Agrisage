@@ -24,7 +24,7 @@ public class PersistenceModelTests
         "inventory_seasonal_suggestion_runs", "inventory_seasonal_suggestion_items",
         "inventory_write_operations", "purchase_plans", "purchase_plan_lines",
         "stocktakes", "stocktake_items", "inventory_reservations", "inventory_reservation_items",
-        "carts", "cart_items", "orders", "order_items", "payments", "payment_allocations", "financial_write_operations",
+        "carts", "cart_items", "orders", "order_items", "payments", "payment_allocations", "financial_write_operations", "cod_collections", "cod_remittances",
         "deliveries", "delivery_items", "delivery_item_lot_allocations", "delivery_attempts",
         "delivery_attempt_items", "delivery_incidents", "delivery_location_points",
         "credit_tiers", "farmer_credit_profiles", "credit_limit_histories", "credit_reservations",
@@ -60,11 +60,11 @@ public class PersistenceModelTests
         Table(table).GetCheckConstraints().Single(check => check.Name == $"ck_{table}_{name}");
 
     [Fact]
-    public void Model_maps_exactly_the_98_documented_tables()
+    public void Model_maps_exactly_the_100_documented_tables()
     {
         var tables = Model.GetEntityTypes().Select(entityType => entityType.GetTableName()).ToList();
 
-        Assert.Equal(98, DocumentedTables.Length);
+        Assert.Equal(100, DocumentedTables.Length);
         Assert.Equal(DocumentedTables.Order(), tables.Order());
         Assert.DoesNotContain(Model.GetEntityTypes(), entityType => entityType.IsOwned());
     }
@@ -268,7 +268,7 @@ public class PersistenceModelTests
     {
         Assert.Equal(
             "status IN ('PENDING_CONFIRMATION', 'CONFIRMED', 'PREPARING', 'READY_FOR_FULFILLMENT', "
-            + "'PARTIALLY_FULFILLED', 'COMPLETED', 'CANCELLED', 'PARTIALLY_CANCELLED')",
+            + "'PARTIALLY_FULFILLED', 'COMPLETED', 'CANCELLED', 'PARTIALLY_CANCELLED', 'OUT_FOR_DELIVERY')",
             Check("orders", "status").Sql);
         Assert.Equal("payment_method IN ('CASH', 'PAYOS', 'BANK_TRANSFER', 'EXCHANGE_CREDIT')", Check("payments", "payment_method").Sql);
         Assert.Equal("confirmation_source IN ('STAFF', 'PAYOS_WEBHOOK')", Check("payments", "confirmation_source").Sql);

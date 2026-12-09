@@ -135,6 +135,9 @@ public sealed class DeliveryIncidentService(
         var now = clock.UtcNow;
         var today = BusinessCalendar.Today(now);
         var note = Texts.Clean(request.Note);
+        if (await context.Deliveries.AnyAsync(d => d.Id == deliveryId && d.IssueStockMovementId != null
+            && d.StockReturnedAt == null, cancellationToken))
+            throw new BusinessRuleException("Receive and inspect the driver's goods before writing them off from store stock.");
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         var orderId = await access.Scope(actor).AsNoTracking().Where(d => d.Id == deliveryId).Select(d => (Guid?)d.OrderId)

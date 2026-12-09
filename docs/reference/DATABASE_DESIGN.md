@@ -2045,6 +2045,14 @@ This prevents stale Cart prices from becoming historical transaction prices.
 
 ## 34. `orders`
 
+2026-12-09 sales/fulfillment revision (user acceptance criteria): `settlement_type` also accepts `COD`, only with `fulfillment_type = DELIVERY`. COD never uses customer credit or creates a Debt Entry. WALK_IN may use FULL_PAYMENT or COD. `status` additionally accepts `OUT_FOR_DELIVERY` for goods handed to the driver. Existing statuses and stored rows are retained. See `api-flows/SALES_FULFILLMENT.md` and migration `20261209145951_SalesFulfillmentCod`.
+
+The same revision adds nullable `deliveries.issue_stock_movement_id` (FK stock_movements, NoAction) and `deliveries.stock_returned_at`. Null issue marker on an already-dispatched historical note means legacy completion-time posting. New handovers issue once at dispatch; actual delivered quantities control debt and revenue recognition. Returning undelivered stock requires explicit physical receipt and a RETURN_IN movement at its original issued cost.
+
+Two custody tables extend the current 98-table model to 100 tables. `cod_collections`: UUID id; required store_id, delivery_id, delivery_attempt_id, driver_member_id, payment_id, collected_by FKs (Restrict); collected_at; amount numeric(18,2) > 0; remitted_amount numeric(18,2) default 0, between 0 and amount; standard created/updated/soft-delete audit columns. payment_id and delivery_attempt_id each have a unique index. Operational index: (store_id, driver_member_id, collected_at). `cod_remittances`: UUID id; required collection_id FK cod_collections and received_by FK users (Restrict); received_at; amount numeric(18,2) > 0; note varchar(1000); standard audit columns. These are immutable financial history: deletion is refused by the Domain. Remitting money does not add a Payment or Debt Transaction.
+
+Debt fulfillment idempotency now uses unique delivery_attempt_id when present; unique source_stock_movement_id remains for records without an attempt. This permits several successful partial attempts against one physical dispatch movement without posting stock again. No old Debt Entry is rewritten. The migration must be preceded by the read-only checks in `docs/verification/sales-fulfillment-cod-preflight.sql` on a restored backup.
+
 
 Represents online Farmer orders and Store counter orders.
 

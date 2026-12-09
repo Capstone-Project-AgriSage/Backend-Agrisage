@@ -79,7 +79,7 @@ public sealed class ReturnSources(IAgriSageDbContext context)
         var attempts = await (from ai in context.DeliveryAttemptItems.AsNoTracking()
                               join a in context.DeliveryAttempts.AsNoTracking() on ai.DeliveryAttemptId equals a.Id
                               where allocationIds.Contains(ai.DeliveryItemLotAllocationId) && ai.DeliveredBaseQuantity > 0 && a.SaleStockMovementId != null
-                              select new { ai.DeliveryItemLotAllocationId, ai.DeliveredBaseQuantity, a.SaleStockMovementId }).ToListAsync(token);
+                              select new { ai.DeliveryItemLotAllocationId, ai.DeliveredBaseQuantity, a.SaleStockMovementId, a.CompletedAt }).ToListAsync(token);
         foreach (var allocation in allocations)
         {
             var layers = attempts.Where(a => a.DeliveryItemLotAllocationId == allocation.Id).Select(a =>
@@ -90,7 +90,7 @@ public sealed class ReturnSources(IAgriSageDbContext context)
                     a.DeliveredBaseQuantity,
                     a.SaleStockMovementId,
                     Cost = entries.Count == 0 ? (decimal?)null : entries.Sum(s => s.Quantity * s.UnitCostSnapshot) / entries.Sum(s => s.Quantity),
-                    ReceivedAt = entries.Count == 0 ? (DateTimeOffset?)null : entries.Max(s => s.OccurredAt)
+                    ReceivedAt = a.CompletedAt ?? (entries.Count == 0 ? (DateTimeOffset?)null : entries.Max(s => s.OccurredAt))
                 };
             }).ToList();
             if (layers.Count == 0 || layers.Any(l => l.Cost is null)

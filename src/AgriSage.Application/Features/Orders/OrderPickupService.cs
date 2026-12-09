@@ -79,12 +79,21 @@ public sealed class OrderPickupService(
             throw new NotFoundException("Order item", itemId);
         }
 
-        if (order.Status is not (OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.ReadyForFulfillment or OrderStatus.PartiallyFulfilled))
+        if (order.Status is not (OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.OutForDelivery or OrderStatus.ReadyForFulfillment or OrderStatus.PartiallyFulfilled))
         {
             throw new BusinessRuleException(
                 $"Order '{order.OrderNumber}' is {EnumText.Format(order.Status)}; the rest of a line can be cancelled only after confirmation and before the order ends.");
         }
 
+        if (await context.Deliveries.AnyAsync(d => d.OrderId == order.Id && d.IssueStockMovementId != null
+            && d.StockReturnedAt == null && d.Items.Any(i => i.OrderItemId == itemId
+                && i.PlannedBaseQuantity > i.DeliveredBaseQuantity + i.CancelledBaseQuantity), cancellationToken))
+            throw new BusinessRuleException("Receive the driver's undelivered goods before cancelling this line.");
+        var notes = await context.Deliveries.Include(d => d.Items).ThenInclude(i => i.LotAllocations)
+            .Include(d => d.Attempts).Where(d => d.OrderId == order.Id
+                && d.Status != AgriSage.Domain.Features.Deliveries.Enums.DeliveryStatus.Delivered
+                && d.Status != AgriSage.Domain.Features.Deliveries.Enums.DeliveryStatus.Cancelled && d.Items.Any(i => i.OrderItemId == itemId)).ToListAsync(cancellationToken);
+        foreach (var note in notes) { await locks.LockDeliveryAsync(note.Id, cancellationToken); note.Cancel(actorId, now, reason); }
         order.CancelItemRemaining(itemId, actorId, now, reason);
         await ReleaseReservationOfItemAsync(order, itemId, actorId, now, reason, cancellationToken);
 

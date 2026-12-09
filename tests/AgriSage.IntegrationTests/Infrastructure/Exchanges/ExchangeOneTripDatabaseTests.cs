@@ -72,7 +72,7 @@ public class ExchangeOneTripDatabaseTests(ITestOutputHelper output)
             permissions, proofs, ledger, eligibility, oneTrip);
         var access = new DeliveryAccess(db, user); var deliveryQueries = new DeliveryQueries(db);
         var deliveries = new DeliveryService(db, access, deliveryQueries, locks, clock,
-            new AgriSage.Infrastructure.Persistence.NpgsqlErrorClassifier(), audit, ledger);
+            new AgriSage.Infrastructure.Persistence.NpgsqlErrorClassifier(), audit, ledger, posting);
         var attempts = new DeliveryAttemptService(db, access, deliveryQueries, proofs, posting, locks, clock, audit,
             new ExchangeCashHandover(db, locks, audit, proofs), oneTrip);
         return new(exchanges, deliveries, attempts, new ExchangePaymentExpiryService(db, locks, oneTrip, clock, audit));

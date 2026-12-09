@@ -56,7 +56,7 @@ public sealed class PaymentService(
             var orderId = request.OrderId ?? throw new BusinessRuleException("An ORDER_PAYMENT needs an orderId.");
             await locks.LockOrderAsync(orderId, cancellationToken);
 
-            var order = await context.Orders.FirstOrDefaultAsync(o => o.Id == orderId && o.StoreId == storeId, cancellationToken)
+            var order = await context.Orders.Include(o => o.Items).FirstOrDefaultAsync(o => o.Id == orderId && o.StoreId == storeId, cancellationToken)
                 ?? throw new NotFoundException("Order", orderId);
 
             if (order.Status is OrderStatus.Cancelled or OrderStatus.PartiallyCancelled or OrderStatus.Completed)
@@ -65,7 +65,8 @@ public sealed class PaymentService(
                     $"Order '{order.OrderNumber}' is {EnumText.Format(order.Status)}; it cannot take a payment.");
             }
 
-            var remaining = order.TotalAmount - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
+            var payable = order.TotalAmount - order.Items.Where(i => !i.IsDeleted).Sum(i => i.CancelledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+            var remaining = payable - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
             if (request.Amount > remaining)
             {
                 throw new BusinessRuleException(

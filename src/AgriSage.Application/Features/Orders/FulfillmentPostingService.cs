@@ -40,13 +40,14 @@ public sealed class FulfillmentPostingService(
         Guid? deliveryAttemptId,
         Guid actorId,
         DateTimeOffset at,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool issueOnly = false)
     {
         var today = BusinessCalendar.Today(at);
         // Global lock order: order -> customer -> inventory lots. Confirmation uses the same order.
         if (order.FarmerProfileId is { } farmer) await locks.LockFarmerProfileAsync(farmer, cancellationToken);
 
-        if (order.Status is not (OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.ReadyForFulfillment or OrderStatus.PartiallyFulfilled))
+        if (order.Status is not (OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.OutForDelivery or OrderStatus.ReadyForFulfillment or OrderStatus.PartiallyFulfilled))
         {
             throw new BusinessRuleException(
                 $"Order '{order.OrderNumber}' is {EnumText.Format(order.Status)}; it can be fulfilled only when CONFIRMED, PREPARING, READY_FOR_FULFILLMENT or PARTIALLY_FULFILLED.");
@@ -166,6 +167,13 @@ public sealed class FulfillmentPostingService(
             movement.AddItem(lot.Id, lot.IssueReserved(rest, today, kind));
         }
 
+        if (issueOnly)
+        {
+            context.StockMovements.Add(movement);
+            movement.Post(actorId, at);
+            return new FulfillmentPostingResult(movement, []);
+        }
+
         var fulfilled = new List<FulfilledLine>();
         foreach (var group in picks.GroupBy(p => p.OrderItemId))
         {
@@ -199,6 +207,29 @@ public sealed class FulfillmentPostingService(
         }
 
         return new FulfillmentPostingResult(movement, fulfilled);
+    }
+
+    // Already issued at dispatch. The delivery aggregate validates actual quantities against its allocations.
+    public async Task<FulfillmentPostingResult> RecordIssuedDeliveryAsync(Order order,
+        IReadOnlyList<FulfillmentLine> lines, Guid deliveryId, Guid attemptId, Guid movementId, Guid actorId,
+        DateTimeOffset at, CancellationToken token)
+    {
+        var items = order.Items.Where(i => !i.IsDeleted).ToList();
+        var errors = CheckQuantities(items, lines.ToList());
+        if (errors.Count > 0) throw new BusinessRuleException("Invalid delivered quantities.", errors);
+        var movement = await context.StockMovements.Include(m => m.Items).SingleAsync(m => m.Id == movementId
+            && m.DeliveryId == deliveryId && m.OrderId == order.Id && m.Status == StockMovementStatus.Posted, token);
+        var fulfilled = new List<FulfilledLine>();
+        foreach (var group in lines.GroupBy(l => l.OrderItemId))
+        {
+            var item = items.Single(i => i.Id == group.Key);
+            var quantity = group.Sum(l => l.BaseQuantity);
+            order.RecordFulfillment(item.Id, quantity, actorId, at);
+            fulfilled.Add(new(item.Id, quantity, CostRounding.RoundMoney(quantity * item.UnitPrice / item.ConversionToBaseSnapshot)));
+        }
+        await financialPosting.PostAsync(new(order, fulfilled, FulfillmentSource.Delivery, deliveryId, attemptId,
+            movement.Id, actorId, at, StockAlreadyPosted: true), token);
+        return new(movement, fulfilled);
     }
 
     // Quantities per order item: the item is on the order, the lots add up to at most what is left and to whole packages.

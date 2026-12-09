@@ -33,7 +33,7 @@ public sealed class OrderQueries(IAgriSageDbContext context, IDateTimeProvider? 
             ? await context.CropSeasons.AsNoTracking().SingleOrDefaultAsync(s => s.Id == seasonId && s.StoreId == order.StoreId, cancellationToken)
             : null;
         DateOnly? expected = null;
-        if (clock is not null && order.Status is OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.ReadyForFulfillment
+        if (clock is not null && order.Status is OrderStatus.OutForDelivery or OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.ReadyForFulfillment
                 or OrderStatus.PartiallyFulfilled)
         {
             var cap = season is null ? null : await DebtDueLookup.CapAsync(context, order.StoreId, cancellationToken);

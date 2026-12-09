@@ -10,8 +10,23 @@ namespace AgriSage.Api.Features.Deliveries;
 // them (others → 404, decision D8). Writes are Operate.
 [ApiController]
 [Authorize(Roles = ApiRoles.Read)]
-public sealed class DeliveriesController(IDeliveryService service) : ControllerBase
+public sealed class DeliveriesController(IDeliveryService service, DeliveryPreparationService preparation) : ControllerBase
 {
+    [HttpGet("api/deliveries/drivers")]
+    [Authorize(Roles = ApiRoles.Operate)]
+    public Task<IReadOnlyList<DeliveryStaffReference>> Drivers(CancellationToken token) => preparation.DriversAsync(token);
+
+    [HttpPut("api/deliveries/{id:guid}/schedule")]
+    [Authorize(Roles = ApiRoles.Operate)]
+    public Task<DeliveryResponse> Schedule(Guid id, DeliveryScheduleRequest request, CancellationToken token) => preparation.ScheduleAsync(id, request, token);
+
+    [HttpPost("api/deliveries/{id:guid}/receive-remainder")]
+    [Authorize(Roles = ApiRoles.Operate)]
+    public Task<DeliveryResponse> ReceiveRemainder(Guid id, ReceiveDeliveryRemainderRequest request, CancellationToken token) => preparation.ReceiveRemainderAsync(id, request, token);
+
+    [HttpPost("api/deliveries/{id:guid}/cod-payment")]
+    public Task<AgriSage.Application.Features.Payments.PayOsPaymentResponse> CodPayment(Guid id, CancellationToken token) => preparation.CodPaymentAsync(id, token);
+
     [HttpPost("api/deliveries")]
     [Authorize(Roles = ApiRoles.Operate)]
     public async Task<IActionResult> Create(CreateDeliveryRequest request, CancellationToken token)

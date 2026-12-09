@@ -25,7 +25,7 @@ public sealed class CropSeasonClosingService(
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private static readonly OrderStatus[] OpenOrderStatuses =
-        [OrderStatus.PendingConfirmation, OrderStatus.Confirmed, OrderStatus.Preparing, OrderStatus.ReadyForFulfillment, OrderStatus.PartiallyFulfilled];
+        [OrderStatus.PendingConfirmation, OrderStatus.OutForDelivery, OrderStatus.Confirmed, OrderStatus.Preparing, OrderStatus.ReadyForFulfillment, OrderStatus.PartiallyFulfilled];
 
     private DateOnly Today => BusinessCalendar.Today(clock.UtcNow);
 

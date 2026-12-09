@@ -91,6 +91,8 @@ public interface IAgriSageDbContext
     DbSet<InventoryLot> InventoryLots { get; }
     DbSet<InventoryWriteOperation> InventoryWriteOperations { get; }
     DbSet<FinancialWriteOperation> FinancialWriteOperations { get; }
+    DbSet<CodCollection> CodCollections { get; }
+    DbSet<CodRemittance> CodRemittances { get; }
     DbSet<PurchasePlan> PurchasePlans { get; }
     DbSet<PurchasePlanLine> PurchasePlanLines { get; }
 

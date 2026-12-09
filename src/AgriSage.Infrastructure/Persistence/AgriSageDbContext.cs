@@ -43,6 +43,8 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
         ChangeTracker.DeleteOrphansTiming = CascadeTiming.OnSaveChanges;
     }
 
+    public DbSet<CodCollection> CodCollections => Set<CodCollection>();
+    public DbSet<CodRemittance> CodRemittances => Set<CodRemittance>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<Permission> Permissions => Set<Permission>();
     public DbSet<RolePermission> RolePermissions => Set<RolePermission>();

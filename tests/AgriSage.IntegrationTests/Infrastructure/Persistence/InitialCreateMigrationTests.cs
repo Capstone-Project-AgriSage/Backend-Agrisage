@@ -73,7 +73,8 @@ public class InitialCreateMigrationTests
                 "20261207081432_RejectedGoodsSupplierHandling",
                 "20261207162736_ExchangeOneTrip",
                 "20261208121412_FinancialWriteIdempotency",
-                "20261209074545_DebtPolicyExtensionAndWarning"
+                "20261209074545_DebtPolicyExtensionAndWarning",
+                "20261209145951_SalesFulfillmentCod"
             ],
             context.Database.GetMigrations());
     }

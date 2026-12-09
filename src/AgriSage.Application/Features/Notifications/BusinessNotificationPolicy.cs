@@ -16,7 +16,7 @@ public static class BusinessNotificationPolicy
         or "RETURN_REQUESTED" or "RETURN_APPROVED" or "RETURN_REJECTED" or "RETURN_CANCELLED"
         or "RETURN_INSPECTION_COMPLETED" or "REFUND_PENDING" or "REFUND_COMPLETED"
         or "REFUND_FAILED" or "REFUND_CANCELLED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED"
-        or "ORDER_ITEM_REMAINING_CANCELLED"
+        or "ORDER_ITEM_REMAINING_CANCELLED" or "ORDER_CONFIRMATION_RETRY_REQUIRED"
         or "RETURN_PICKUP_ASSIGNED" or "RETURN_PICKUP_SCHEDULED" or "RETURN_PICKUP_CANCELLED"
         or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "EXCHANGE_PAYMENT_REQUIRED"
         or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED" or "DELIVERY_FOLLOW_UP_REQUIRED"
@@ -98,6 +98,7 @@ public static class BusinessNotificationPolicy
         "DEBT_ADJUST" => ("DEBT_REDUCED", "Khoản công nợ đã được giảm", "Cửa hàng đã giảm số tiền của một khoản công nợ. Vui lòng xem số tiền còn nợ."),
         "DEBT_CANCEL" => ("DEBT_CANCELLED", "Khoản công nợ đã được xóa", "Cửa hàng đã xóa một khoản công nợ của bạn. Vui lòng xem chi tiết."),
         "DEBT_KEEP" => ("DEBT_DISPUTE_RESOLVED", "Khiếu nại công nợ đã được xử lý", "Cửa hàng đã xem xét khiếu nại và giữ nguyên số nợ. Vui lòng liên hệ cửa hàng nếu cần."),
+        "ORDER_CONFIRMATION_RETRY_REQUIRED" => ("PAYMENT_NEEDS_REVIEW", "Đã nhận tiền, cần kiểm tra giữ hàng", "Đơn đã nhận thanh toán. Kiểm tra tồn kho và tiếp tục xác nhận hoặc hoàn tiền; không thu lại tiền khách."),
         "DELIVERY_CREATED" => ("DELIVERY_REQUIRED", "Đơn hàng cần giao", "Phiếu giao hàng mới đã được tạo. Vui lòng kiểm tra và phân công giao hàng."),
         "DELIVERY_ASSIGNED" => ("DELIVERY_ASSIGNED", "Bạn được giao một phiếu giao hàng", "Vui lòng kiểm tra phiếu giao hàng vừa được phân công."),
         "DELIVERY_DISPATCHED" => ("ORDER_STATUS_CHANGED", "Đơn hàng đang được giao", "Nhân viên đang giao hàng cho bạn."),

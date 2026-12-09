@@ -32,7 +32,8 @@ public sealed class PayOsPaymentService(
     IDateTimeProvider clock,
     IDatabaseErrorClassifier databaseErrors,
     AuditTrail audit,
-    ISimulatedPaymentGateway? simulator = null) : IPayOsPaymentService
+    ISimulatedPaymentGateway? simulator = null,
+    PaidOrderRecovery? recovery = null) : IPayOsPaymentService
 {
     public const string Provider = "PAYOS";
 
@@ -105,6 +106,7 @@ public sealed class PayOsPaymentService(
 
         await ApplyStateAsync(paymentId, state, cancellationToken);
 
+        if (payment.OrderId is { } orderId && recovery is not null) await recovery.TryConfirmAsync(orderId, cancellationToken);
         return await queries.GetAsync(paymentId, me, cancellationToken);
     }
 
@@ -120,6 +122,7 @@ public sealed class PayOsPaymentService(
             await ApplyStateAsync(paymentId, state, cancellationToken);
         }
 
+        if (payment.OrderId is { } orderId && recovery is not null) await recovery.TryConfirmAsync(orderId, cancellationToken);
         return await queries.GetAsync(paymentId, me, cancellationToken);
     }
 
@@ -162,11 +165,24 @@ public sealed class PayOsPaymentService(
             var state = await gateway.GetPaymentLinkAsync(code, cancellationToken);
             await ApplyStateAsync(paymentId, state, cancellationToken);
         }
+        if (payment?.OrderId is { } orderId && recovery is not null) await recovery.TryConfirmAsync(orderId, cancellationToken);
     }
 
     // FLOW_2 §6.3: one transaction, idempotent. Business rejections after a valid signature never surface as 4xx (payOS
     // would retry them forever); only an unexpected failure escapes (500, payOS retries).
     public async Task<PayOsWebhookResult> HandleWebhookAsync(string rawPayload, CancellationToken cancellationToken)
+    {
+        var result = await HandleWebhookCoreAsync(rawPayload, cancellationToken);
+        if (recovery is not null && result.Outcome is PayOsWebhookOutcome.Paid or PayOsWebhookOutcome.AlreadyPaid)
+        {
+            var orderId = await context.Payments.AsNoTracking().Where(p => p.ProviderOrderCode == result.OrderCode)
+                .Select(p => p.OrderId).SingleOrDefaultAsync(cancellationToken);
+            if (orderId is { } id) await recovery.TryConfirmAsync(id, cancellationToken);
+        }
+        return result;
+    }
+
+    private async Task<PayOsWebhookResult> HandleWebhookCoreAsync(string rawPayload, CancellationToken cancellationToken)
     {
         var verification = await gateway.VerifyWebhookAsync(rawPayload, cancellationToken);
         if (verification.Kind == PaymentWebhookKind.NoData)
@@ -302,7 +318,7 @@ public sealed class PayOsPaymentService(
             }
 
             payment.MarkPaid(PaymentConfirmationSource.PayOsWebhook, now, null, reference, metadata);
-            var order = payment.OrderId is { } orderId ? await context.Orders.FirstAsync(o => o.Id == orderId, cancellationToken) : null;
+            var order = payment.OrderId is { } orderId ? await context.Orders.Include(o => o.Items).FirstAsync(o => o.Id == orderId, cancellationToken) : null;
             await allocator.AllocateAsync(payment, order, null, payment.CreatedBy!.Value, cancellationToken);
             audit.Record("PAYMENT_RECEIVED", "PAYMENT", payment.Id, payment.StoreId, null,
                 new { payment.PaymentNumber, method = "PAYOS", payment.Amount, payment.OrderId, payment.ProviderOrderCode, reference });
@@ -451,7 +467,7 @@ public sealed class PayOsPaymentService(
     {
         var orderId = request.OrderId!.Value;
         await locks.LockOrderAsync(orderId, cancellationToken);
-        var order = await context.Orders
+        var order = await context.Orders.Include(o => o.Items)
                 .FirstOrDefaultAsync(o => o.Id == orderId && o.StoreId == storeId && (me == null || o.FarmerProfileId == me), cancellationToken)
             ?? throw new NotFoundException("Order", orderId);
         if (order.Status is OrderStatus.Cancelled or OrderStatus.PartiallyCancelled or OrderStatus.Completed)
@@ -461,7 +477,7 @@ public sealed class PayOsPaymentService(
 
         // An online order is paid before the store confirms it: stock that ran out since checkout stops the payment instead
         // of taking money for goods the store cannot reserve (OrderStockCheck, 2026-12-06). Once confirmed, stock is reserved.
-        if (order.Status == OrderStatus.PendingConfirmation && order.Source is OrderSource.FarmerWeb or OrderSource.FarmerMobile)
+        if (order.Status == OrderStatus.PendingConfirmation)
         {
             var demands = await context.OrderItems.AsNoTracking()
                 .Where(i => i.OrderId == order.Id)
@@ -474,7 +490,8 @@ public sealed class PayOsPaymentService(
                 OrderStockCheck.PaymentAdvice, cancellationToken);
         }
 
-        var remaining = order.TotalAmount - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
+        var payable = order.TotalAmount - order.Items.Where(i => !i.IsDeleted).Sum(i => i.CancelledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+        var remaining = payable - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
         var amount = request.Amount ?? remaining;
         if (amount <= 0)
         {

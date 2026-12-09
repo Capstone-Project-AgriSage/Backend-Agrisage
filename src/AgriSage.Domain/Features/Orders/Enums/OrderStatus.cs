@@ -9,5 +9,6 @@ public enum OrderStatus
     PartiallyFulfilled,
     Completed,
     Cancelled,
-    PartiallyCancelled
+    PartiallyCancelled,
+    OutForDelivery
 }
