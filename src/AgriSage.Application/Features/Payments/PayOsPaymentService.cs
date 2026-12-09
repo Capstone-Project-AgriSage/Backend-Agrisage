@@ -4,8 +4,10 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Auth;
 using AgriSage.Application.Features.Customers;
+using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Orders;
 using AgriSage.Domain.Common.Exceptions;
+using AgriSage.Domain.Features.Debt.Enums;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Orders.Enums;
 using AgriSage.Domain.Features.Payments.Entities;
@@ -303,7 +305,11 @@ public sealed class PayOsPaymentService(
 
             payment.MarkPaid(PaymentConfirmationSource.PayOsWebhook, now, null, reference, metadata);
             var order = payment.OrderId is { } orderId ? await context.Orders.FirstAsync(o => o.Id == orderId, cancellationToken) : null;
-            await allocator.AllocateAsync(payment, order, null, payment.CreatedBy!.Value, cancellationToken);
+            var chosenDebts = payment.PaymentContext == PaymentContext.DebtRepayment
+                ? await context.PaymentDebtSelections.AsNoTracking().Where(x => x.PaymentId == payment.Id)
+                    .Select(x => new RequestedDebtAllocation(x.DebtEntryId, x.Amount)).ToListAsync(cancellationToken)
+                : [];
+            await allocator.AllocateAsync(payment, order, chosenDebts.Count > 0 ? chosenDebts : null, payment.CreatedBy!.Value, cancellationToken);
             audit.Record("PAYMENT_RECEIVED", "PAYMENT", payment.Id, payment.StoreId, null,
                 new { payment.PaymentNumber, method = "PAYOS", payment.Amount, payment.OrderId, payment.ProviderOrderCode, reference });
 
@@ -508,7 +514,49 @@ public sealed class PayOsPaymentService(
             throw new BusinessRuleException($"The customer owes {balance:0.##}; the payment is {amount:0.##}.");
         }
 
-        return await NewPaymentAsync(storeId, PaymentContext.DebtRepayment, amount, farmerId, null, actorId, cancellationToken);
+        var chosen = request.Allocations;
+        if (chosen is { Count: > 0 })
+        {
+            await ValidateChosenDebtsAsync(chosen, amount, farmerId, storeId, cancellationToken);
+        }
+
+        var payment = await NewPaymentAsync(storeId, PaymentContext.DebtRepayment, amount, farmerId, null, actorId, cancellationToken);
+        foreach (var choice in chosen ?? [])
+        {
+            context.PaymentDebtSelections.Add(new PaymentDebtSelection(payment.Id, choice.DebtEntryId, choice.Amount));
+        }
+
+        return payment;
+    }
+
+    // The payer pays chosen debt entries instead of the oldest first: each must be open, the payer's own, and not paid beyond what is left.
+    private async Task ValidateChosenDebtsAsync(
+        IReadOnlyList<RequestedDebtAllocation> chosen, decimal amount, Guid farmerId, Guid storeId, CancellationToken cancellationToken)
+    {
+        if (chosen.Sum(c => c.Amount) != amount)
+        {
+            throw new BusinessRuleException($"The chosen debts add up to {chosen.Sum(c => c.Amount):0.##}; the payment is {amount:0.##}.");
+        }
+
+        if (chosen.Any(c => c.Amount != decimal.Truncate(c.Amount)))
+        {
+            throw new BusinessRuleException("payOS takes whole VND only; each chosen debt must be a whole amount.");
+        }
+
+        var ids = chosen.Select(c => c.DebtEntryId).ToList();
+        var open = await (from e in context.DebtEntries.AsNoTracking()
+                join a in context.DebtAccounts.AsNoTracking() on e.DebtAccountId equals a.Id
+                where ids.Contains(e.Id) && a.StoreId == storeId && a.FarmerProfileId == farmerId
+                    && e.OutstandingAmount > 0 && e.Status != DebtEntryStatus.Paid && e.Status != DebtEntryStatus.Cancelled
+                select new { e.Id, e.OutstandingAmount })
+            .ToDictionaryAsync(x => x.Id, x => x.OutstandingAmount, cancellationToken);
+        foreach (var choice in chosen)
+        {
+            if (!open.TryGetValue(choice.DebtEntryId, out var outstanding) || choice.Amount > outstanding)
+            {
+                throw new BusinessRuleException("A chosen debt is not open, is not the payer's, or is paid beyond what is left on it.");
+            }
+        }
     }
 
     private async Task<Payment> NewPaymentAsync(

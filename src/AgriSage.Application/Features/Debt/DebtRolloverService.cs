@@ -18,7 +18,8 @@ public sealed class DebtRolloverService(
     ICurrentUserService currentUser,
     CustomerWrites access,
     AuditTrail audit,
-    IDebtService debts) : IDebtRolloverService
+    IDebtService debts,
+    IDateTimeProvider clock) : IDebtRolloverService
 {
     public async Task<DebtEntryResponse> RolloverAsync(Guid entryId, DebtRolloverRequest request, CancellationToken token)
     {
@@ -72,6 +73,7 @@ public sealed class DebtRolloverService(
         var before = new { entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount };
         var action = entry.Rollover(target.Id, target.PaymentDueDate, code, request.Note.Trim(), actor);
         db.DebtEntryActions.Add(action);
+        await db.ApproveOpenAsync(entry.Id, actor, clock.UtcNow, token);
         audit.Record("DEBT_ROLLOVER", "DEBT_ENTRY", entry.Id, store, before, new
         {
             entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount, entry.OriginalDueDate,

@@ -9,7 +9,8 @@ namespace AgriSage.Api.Features.Debt;
 
 [ApiController]
 [Authorize(Roles = ApiRoles.Operate)]
-public sealed class DebtController(IDebtService service, IDebtRolloverService rollovers, IDebtFollowUpService followUps) : ControllerBase
+public sealed class DebtController(IDebtService service, IDebtRolloverService rollovers, IDebtFollowUpService followUps,
+    IDebtExtensionService extensions) : ControllerBase
 {
     // F3.23: reminders made outside the system, logged afterwards (owner and Sale staff; never the Farmer).
     [HttpGet("api/customers/{farmerProfileId:guid}/debt/follow-ups")]
@@ -56,6 +57,13 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     // F3.14: Sale staff extend while the store policy allows it; then the owner (checked again in the service).
     [HttpPost("api/debt-entries/{id:guid}/rollover")]
     public Task<DebtEntryResponse> Rollover(Guid id, DebtRolloverRequest request, CancellationToken token) => rollovers.RolloverAsync(id, request, token);
+    // Farmers' requests to extend a debt; answering "yes" is the rollover (or new due date) itself, "no" is this call.
+    [HttpGet("api/debt/extension-requests")]
+    public Task<IReadOnlyList<DebtExtensionRequestResponse>> ExtensionRequests([FromQuery] DebtExtensionListRequest request, CancellationToken token) =>
+        extensions.ListAsync(request, token);
+    [HttpPost("api/debt/extension-requests/{requestId:guid}/reject")]
+    public Task<DebtExtensionRequestResponse> RejectExtension(Guid requestId, DebtExtensionRejectRequest request, CancellationToken token) =>
+        extensions.RejectAsync(requestId, request, token);
     [HttpPost("api/customers/{farmerProfileId:guid}/debt/manual-entries")]
     [Authorize(Roles = ApiRoles.Manage)]
     public async Task<IActionResult> Manual(Guid farmerProfileId, ManualDebtEntryRequest request, CancellationToken token)
