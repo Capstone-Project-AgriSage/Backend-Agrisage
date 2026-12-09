@@ -20,7 +20,7 @@ internal static class ReceiptHeaderSheet
         VietnameseSpreadsheetStyle.TextLine(sheet, 1, 2, header?.ReplacementReturnId is not null ? "AGRISAGE – YÊU CẦU GIAO BÙ" : header?.PlanNumber is null ? "AGRISAGE – THÔNG TIN NHẬP HÀNG" : "AGRISAGE – ĐƠN ĐẶT HÀNG", true);
         var fields = header?.Fields;
         (int Row, string Label, string Value, bool Editable)[] cells = [
-            (3, "Mã kế hoạch", header?.PlanNumber ?? "", false),
+            (3, "Mã kế hoạch", header?.PlanNumber ?? "", header?.PlanNumber is not null && header?.ReplacementReturnId is null),
             (4, "Cửa hàng", header?.StoreName ?? "", false),
             (5, "Nhà cung cấp", header?.SupplierName ?? "", header?.PlanNumber is null && header?.ReplacementReturnId is null),
             (6, "Ngày đặt hàng", header?.OrderedOn?.ToString("dd/MM/yyyy") ?? "", false),

@@ -39,7 +39,7 @@ internal static class ReceiptTemplateDesign
             Band(label.AsRange(), Grey, Muted);
             var value = sheet.Cell(row, 2);
             var editable = !value.Style.Protection.Locked;
-            Band(value.AsRange(), editable ? Yellow : row is 10 or 11 or >= 19 ? Grey : Pale, editable ? Brown : Ink, false);
+            Band(value.AsRange(), row == 3 ? Pale : editable ? Yellow : row is 10 or 11 or >= 19 ? Grey : Pale, editable ? Brown : Ink, false);
             sheet.Range(row, 1, row, 2).Style.Alignment.WrapText = true;
             BottomRule(sheet.Range(row, 1, row, 2));
             sheet.Row(row).Height = row == 15 ? 42 : row >= 19 ? 34 : 30;

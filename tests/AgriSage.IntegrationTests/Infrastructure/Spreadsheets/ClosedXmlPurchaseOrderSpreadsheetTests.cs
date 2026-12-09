@@ -19,6 +19,11 @@ public sealed class ClosedXmlPurchaseOrderSpreadsheetTests
         var sheet = book.Worksheet("Nhập hàng");
         var info = book.Worksheet("Thông tin đơn hàng");
         Assert.Equal(plan.PlanNumber, info.Cell("B3").GetString());
+        Assert.True(info.Protection.IsProtected);
+        Assert.False(info.Cell("B3").Style.Protection.Locked);
+        Assert.Equal(XLColor.FromHtml("#EAF3EE"), info.Cell("B3").Style.Fill.BackgroundColor);
+        Assert.Equal(XLColor.FromHtml("#134E3B"), info.Cell("B3").Style.Font.FontColor);
+        Assert.True(info.Cell("B3").Style.Font.Bold);
         Assert.Equal(plan.SupplierName, info.Cell("B5").GetString());
         Assert.Equal("0001", sheet.Cell("A6").GetString());
         Assert.Equal("Phân hữu cơ", sheet.Cell("B6").GetString());
@@ -52,5 +57,13 @@ public sealed class ClosedXmlPurchaseOrderSpreadsheetTests
         Assert.Equal("100", row.UnitCost);
         Assert.Equal("00001", row.LotNumber);
         Assert.Equal("2028-12-01", row.ExpiryDate);
+
+        info.Cell("B3").Value = "KH-20261208-0005";
+        using var reused = new MemoryStream();
+        book.SaveAs(reused);
+        reused.Position = 0;
+        var reusedHeader = reader.ReadHeader(reused)!;
+        Assert.Equal("KH-20261208-0005", reusedHeader.PlanNumber);
+        Assert.Equal(plan.SupplierName, reusedHeader.SupplierName);
     }
 }
