@@ -1,10 +1,22 @@
 using AgriSage.Infrastructure.Persistence.Migrations;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 
 namespace AgriSage.IntegrationTests.Infrastructure.Persistence;
 
 public sealed class SalesFulfillmentCodMigrationTests
 {
+    [Fact]
+    public void Target_model_retains_debt_extension_and_selected_payment_tables()
+    {
+        var tables = new SalesFulfillmentCod().TargetModel.GetEntityTypes()
+            .Select(entity => entity.GetTableName()).ToHashSet();
+        Assert.Contains("debt_extension_requests", tables);
+        Assert.Contains("payment_debt_selections", tables);
+        Assert.Contains("cod_collections", tables);
+        Assert.Contains("cod_remittances", tables);
+    }
+
     [Fact]
     public void Preserves_history_expands_cod_and_scopes_debt_idempotency_by_attempt()
     {
