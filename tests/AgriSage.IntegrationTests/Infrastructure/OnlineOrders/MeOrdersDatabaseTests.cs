@@ -79,6 +79,23 @@ public class MeOrdersDatabaseTests
     private static readonly CheckoutRequest Pickup = new("FARMER_WEB", "FULL_PAYMENT", "PICKUP");
 
     [RealDbFact]
+    public async Task Checkout_selected_lines_keeps_unselected_items_in_active_cart()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var (env, product, _) = await PrepareAsync(session);
+        await env.Carts.AddItemAsync(new(product.StoreProductId, product.BoxId, 2), Token);
+        var cart = await env.Carts.AddItemAsync(new(product.StoreProductId, product.BottleId, 3), Token);
+        var chosen = cart.Items.Single(i => i.ProductPackagingId == product.BoxId);
+        var order = await env.Orders.CheckoutAsync(Pickup with { CartItemIds = [chosen.Id] }, Token);
+        Assert.Single(order.Items);
+        Assert.Equal(110_000m, order.TotalAmount);
+        var remaining = await env.Carts.GetAsync(Token);
+        Assert.Equal(product.BottleId, Assert.Single(remaining.Items).ProductPackagingId);
+        Assert.Equal(cart.Id, remaining.Id);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Orders.CheckoutAsync(Pickup with { CartItemIds = [chosen.Id] }, Token));
+    }
+
+    [RealDbFact]
     public async Task Checkout_builds_the_order_from_the_cart_and_converts_the_cart_in_one_transaction()
     {
         await using var session = await RealDb.Session.StartAsync();

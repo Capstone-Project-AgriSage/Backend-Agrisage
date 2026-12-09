@@ -24,7 +24,7 @@ public sealed class MeOrderService(
 {
     public const string DefaultCancelReason = "Cancelled by the customer.";
 
-    // One transaction: the order from the ACTIVE cart's lines, and the cart CONVERTED with the order id.
+    // One transaction: order selected active lines; retain unselected lines, or convert the entire cart.
     public async Task<OrderResponse> CheckoutAsync(CheckoutRequest request, CancellationToken cancellationToken)
     {
         var farmer = await currentFarmer.GetAsync(cancellationToken);
@@ -40,8 +40,13 @@ public sealed class MeOrderService(
         var cart = await context.Carts.Include(c => c.Items)
             .FirstOrDefaultAsync(c => c.StoreId == storeId && c.FarmerProfileId == farmer.FarmerProfileId
                 && c.Status == CartStatus.Active, cancellationToken);
-        var lines = cart?.Items.Where(i => !i.IsDeleted).OrderBy(i => i.CreatedAt).ThenBy(i => i.Id)
-            .Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList() ?? [];
+        var activeItems = cart?.Items.Where(i => !i.IsDeleted).OrderBy(i => i.CreatedAt).ThenBy(i => i.Id).ToList() ?? [];
+        var selectedIds = request.CartItemIds?.ToHashSet();
+        if (selectedIds is not null && (selectedIds.Count == 0 || selectedIds.Count != request.CartItemIds!.Count
+            || selectedIds.Any(id => !activeItems.Any(i => i.Id == id))))
+            throw new BusinessRuleException("Sản phẩm đã chọn không còn trong giỏ. Vui lòng chọn lại.");
+        var selected = activeItems.Where(i => selectedIds is null || selectedIds.Contains(i.Id)).ToList();
+        var lines = selected.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList();
         if (lines.Count == 0)
         {
             throw new BusinessRuleException("The cart is empty.");
@@ -62,7 +67,8 @@ public sealed class MeOrderService(
             cancellationToken);
 
         context.Orders.Add(order);
-        cart!.MarkConverted(order.Id, clock.UtcNow);
+        if (selected.Count == activeItems.Count) cart!.MarkConverted(order.Id, clock.UtcNow);
+        else foreach (var item in selected) cart!.RemoveItem(item.Id, farmer.UserId, clock.UtcNow);
         audit.Record("ORDER_PLACED", "ORDER", order.Id, order.StoreId,
             newValues: new { order.OrderNumber, status = EnumText.Format(order.Status), source = EnumText.Format(order.Source) });
 

@@ -12,7 +12,7 @@ public static class BusinessNotificationPolicy
         or "DELIVERY_DISPATCHED" or "DELIVERY_ATTEMPT_COMPLETED" or "DELIVERY_CANCELLED"
         or "DELIVERY_CREATED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED"
         or "DEBT_CREATED" or "DEBT_MANUAL_ENTRY" or "CUSTOMER_CREDIT_LIMIT_CHANGED"
-        or "DEBT_DISPUTE" or "DEBT_ROLLOVER" or "DEBT_CHANGE_DUE_DATE" or "DEBT_ADJUST" or "DEBT_CANCEL" or "DEBT_KEEP"
+        or "DEBT_DISPUTE" or "DEBT_EXTENSION_REQUESTED" or "DEBT_EXTENSION_REJECTED" or "DEBT_ROLLOVER" or "DEBT_CHANGE_DUE_DATE" or "DEBT_ADJUST" or "DEBT_CANCEL" or "DEBT_KEEP"
         or "RETURN_REQUESTED" or "RETURN_APPROVED" or "RETURN_REJECTED" or "RETURN_CANCELLED"
         or "RETURN_INSPECTION_COMPLETED" or "REFUND_PENDING" or "REFUND_COMPLETED"
         or "REFUND_FAILED" or "REFUND_CANCELLED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED"
@@ -48,6 +48,10 @@ public static class BusinessNotificationPolicy
                 $"Đã nhận {Money(paid)}{(f.OrderNumber is null ? "" : $" cho đơn {f.OrderNumber}")}. Vui lòng xem chi tiết thanh toán.",
             "DEBT_DISPUTE" when f.Outstanding is { } owed =>
                 $"{f.FarmerName ?? "Nông dân"} khiếu nại {debt} ({Money(owed)}).{ReasonText(f.Reason)} Vui lòng kiểm tra và xử lý.",
+            "DEBT_EXTENSION_REQUESTED" when f.Outstanding is { } owedNow =>
+                $"{f.FarmerName ?? "Nông dân"} xin gia hạn {debt} ({Money(owedNow)}).{ReasonText(f.Reason)} Vui lòng xem và trả lời yêu cầu.",
+            "DEBT_EXTENSION_REJECTED" =>
+                $"Cửa hàng chưa đồng ý gia hạn {debt}.{ReasonText(f.Reason)} Vui lòng liên hệ cửa hàng nếu cần.",
             "DEBT_ROLLOVER" or "DEBT_CHANGE_DUE_DATE" when f.DueDate is { } newDue =>
                 $"Hạn trả {debt} đã đổi sang ngày {newDue:dd/MM/yyyy}. Vui lòng xem chi tiết công nợ.",
             "DEBT_ADJUST" when f.Outstanding is { } left =>
@@ -92,6 +96,8 @@ public static class BusinessNotificationPolicy
         "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" => ("PAYMENT_CONFIRMED", "Đã xác nhận thanh toán", "Khoản thanh toán đã được xác nhận."),
         "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED" => ("PAYMENT_FAILED", "Thanh toán không thành công", "Khoản thanh toán không thành công hoặc bị từ chối. Vui lòng kiểm tra chi tiết thanh toán."),
         "DEBT_CREATED" or "DEBT_MANUAL_ENTRY" => ("DEBT_CREATED", "Có khoản công nợ mới", "Một khoản công nợ mới đã phát sinh. Vui lòng kiểm tra số tiền và hạn thanh toán."),
+        "DEBT_EXTENSION_REQUESTED" => ("DEBT_EXTENSION_REQUESTED", "Nông dân xin gia hạn nợ", "Có yêu cầu gia hạn mới về một khoản công nợ. Vui lòng xem lý do và trả lời."),
+        "DEBT_EXTENSION_REJECTED" => ("DEBT_EXTENSION_REJECTED", "Cửa hàng chưa đồng ý gia hạn", "Cửa hàng đã xem yêu cầu gia hạn khoản nợ của bạn và chưa đồng ý. Vui lòng xem lý do hoặc liên hệ cửa hàng."),
         "DEBT_DISPUTE" => ("DEBT_DISPUTED", "Nông dân khiếu nại công nợ", "Có khiếu nại mới về khoản công nợ. Vui lòng kiểm tra lý do và xử lý."),
         // F3.14: the Farmer is told when the store changes a debt: new due date, reduced, forgiven, dispute kept.
         "DEBT_ROLLOVER" or "DEBT_CHANGE_DUE_DATE" => ("DEBT_DUE_DATE_CHANGED", "Hạn trả nợ đã thay đổi", "Cửa hàng đã cập nhật hạn trả của một khoản công nợ. Vui lòng xem hạn trả mới."),

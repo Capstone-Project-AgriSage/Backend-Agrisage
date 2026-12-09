@@ -1614,6 +1614,84 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AgriSage.Domain.Features.Debt.Entities.DebtExtensionRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("DebtEntryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_entry_id");
+
+                    b.Property<DateTimeOffset?>("DecidedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("decided_at");
+
+                    b.Property<Guid?>("DecidedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("decided_by");
+
+                    b.Property<string>("DecisionNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("decision_note");
+
+                    b.Property<Guid>("FarmerProfileId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("farmer_profile_id");
+
+                    b.Property<string>("Note")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("note");
+
+                    b.Property<string>("ReasonCode")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("reason_code");
+
+                    b.Property<DateTimeOffset>("RequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("requested_at");
+
+                    b.Property<Guid>("RequestedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("requested_by");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("status");
+
+                    b.Property<Guid>("StoreId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("store_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_debt_extension_requests");
+
+                    b.HasIndex("DebtEntryId")
+                        .HasDatabaseName("ix_debt_extension_requests_debt_entry_id");
+
+                    b.HasIndex("FarmerProfileId", "RequestedAt")
+                        .HasDatabaseName("ix_debt_extension_requests_farmer_profile_id_requested_at");
+
+                    b.HasIndex("StoreId", "Status", "RequestedAt")
+                        .HasDatabaseName("ix_debt_extension_requests_store_id_status_requested_at");
+
+                    b.HasIndex(new[] { "DebtEntryId" }, "ux_debt_extension_requests_pending")
+                        .IsUnique()
+                        .HasDatabaseName("ux_debt_extension_requests_debt_entry_id")
+                        .HasFilter("status = 'PENDING'");
+
+                    b.ToTable("debt_extension_requests", (string)null);
+                });
+
             modelBuilder.Entity("AgriSage.Domain.Features.Debt.Entities.DebtFollowUp", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9965,6 +10043,39 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AgriSage.Domain.Features.Payments.Entities.PaymentDebtSelection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<Guid>("DebtEntryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_entry_id");
+
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("payment_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_payment_debt_selections");
+
+                    b.HasIndex("DebtEntryId")
+                        .HasDatabaseName("ix_payment_debt_selections_debt_entry_id");
+
+                    b.HasIndex("PaymentId", "DebtEntryId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_payment_debt_selections_payment_id_debt_entry_id");
+
+                    b.ToTable("payment_debt_selections", (string)null);
+                });
+
             modelBuilder.Entity("AgriSage.Domain.Features.Pricing.Entities.CustomerGroupPriceList", b =>
                 {
                     b.Property<Guid>("Id")
@@ -12297,6 +12408,43 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_debt_entry_actions_old_crop_season_id");
                 });
 
+            modelBuilder.Entity("AgriSage.Domain.Features.Debt.Entities.DebtExtensionRequest", b =>
+                {
+                    b.HasOne("AgriSage.Domain.Features.Debt.Entities.DebtEntry", null)
+                        .WithMany()
+                        .HasForeignKey("DebtEntryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_debt_extension_requests_debt_entry_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("DecidedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_debt_extension_requests_decided_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Customers.Entities.FarmerProfile", null)
+                        .WithMany()
+                        .HasForeignKey("FarmerProfileId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_debt_extension_requests_farmer_profile_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("RequestedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_debt_extension_requests_requested_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Stores.Entities.Store", null)
+                        .WithMany()
+                        .HasForeignKey("StoreId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_debt_extension_requests_store_id");
+                });
+
             modelBuilder.Entity("AgriSage.Domain.Features.Debt.Entities.DebtFollowUp", b =>
                 {
                     b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
@@ -14043,6 +14191,23 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ReversedBy")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_payment_allocations_reversed_by");
+                });
+
+            modelBuilder.Entity("AgriSage.Domain.Features.Payments.Entities.PaymentDebtSelection", b =>
+                {
+                    b.HasOne("AgriSage.Domain.Features.Debt.Entities.DebtEntry", null)
+                        .WithMany()
+                        .HasForeignKey("DebtEntryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_payment_debt_selections_debt_entry_id");
+
+                    b.HasOne("AgriSage.Domain.Features.Payments.Entities.Payment", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_payment_debt_selections_payment_id");
                 });
 
             modelBuilder.Entity("AgriSage.Domain.Features.Pricing.Entities.CustomerGroupPriceList", b =>

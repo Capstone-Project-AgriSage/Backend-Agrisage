@@ -93,6 +93,7 @@ public interface IAgriSageDbContext
     DbSet<FinancialWriteOperation> FinancialWriteOperations { get; }
     DbSet<CodCollection> CodCollections { get; }
     DbSet<CodRemittance> CodRemittances { get; }
+    DbSet<PaymentDebtSelection> PaymentDebtSelections { get; }
     DbSet<PurchasePlan> PurchasePlans { get; }
     DbSet<PurchasePlanLine> PurchasePlanLines { get; }
 
@@ -161,6 +162,7 @@ public interface IAgriSageDbContext
     DbSet<DebtEntry> DebtEntries { get; }
 
     DbSet<DebtEntryAction> DebtEntryActions { get; }
+    DbSet<DebtExtensionRequest> DebtExtensionRequests { get; }
 
     DbSet<DebtFollowUp> DebtFollowUps { get; }
 

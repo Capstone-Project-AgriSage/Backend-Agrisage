@@ -301,7 +301,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
                 var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
                     ?? new StoreDebtPolicy(store);
                 exceedsTotalExtension = policy.ExceedsTotalExtension(entry.OriginalDueDate, dueDate.Value);
-                entry.ChangeDueDate(dueDate.Value, reason.Trim(), actor, code); break;
+                entry.ChangeDueDate(dueDate.Value, reason.Trim(), actor, code);
+                await db.ApproveOpenAsync(id, actor, clock.UtcNow, token); break;
             case "ADJUST": db.DebtTransactions.Add(account.AdjustEntry(entry, amount ?? 0, reason.Trim(), actor, clock.UtcNow, code)); break;
             case "CANCEL": db.DebtTransactions.Add(account.CancelEntry(entry, reason.Trim(), actor, clock.UtcNow, code)); break;
             default: throw new BusinessRuleException("Unknown debt action.");
