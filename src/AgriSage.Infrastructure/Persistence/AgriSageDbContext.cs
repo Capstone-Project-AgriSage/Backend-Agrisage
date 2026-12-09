@@ -159,6 +159,7 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
     public DbSet<DebtEntry> DebtEntries => Set<DebtEntry>();
 
     public DbSet<DebtEntryAction> DebtEntryActions => Set<DebtEntryAction>();
+    public DbSet<DebtExtensionRequest> DebtExtensionRequests => Set<DebtExtensionRequest>();
 
     public DbSet<DebtFollowUp> DebtFollowUps => Set<DebtFollowUp>();
 

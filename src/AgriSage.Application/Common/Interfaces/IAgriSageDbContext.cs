@@ -160,6 +160,7 @@ public interface IAgriSageDbContext
     DbSet<DebtEntry> DebtEntries { get; }
 
     DbSet<DebtEntryAction> DebtEntryActions { get; }
+    DbSet<DebtExtensionRequest> DebtExtensionRequests { get; }
 
     DbSet<DebtFollowUp> DebtFollowUps { get; }
 
