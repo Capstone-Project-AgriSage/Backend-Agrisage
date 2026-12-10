@@ -50,13 +50,34 @@ public class StocktakeAdjustmentHttpTests(StaffHttpTests.StaffApiFactory factory
     }
 
     [Theory]
-    [InlineData("/api/inventory/adjustments")]
+    [InlineData("/api/inventory/adjustments/{id}/approve")]
+    [InlineData("/api/inventory/adjustments/{id}/reject")]
     [InlineData("/api/stocktakes/{id}/complete")]
     [InlineData("/api/stocktakes/{id}/request-recount")]
     public async Task Sales_cannot_approve_stocktakes_or_post_manual_adjustments(string route)
     {
         using var client = ClientFor(factory, "SALES_STAFF");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(route.Replace("{id}", Id.ToString()), null, Token)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Sales_with_delegated_permission_can_reach_adjustment_request_validation()
+    {
+        await using var app = factory.WithWebHostBuilder(b => b.ConfigureServices(services => {
+            services.RemoveAll<AgriSage.Application.Features.Permissions.IPermissionEvaluator>();
+            services.AddScoped<AgriSage.Application.Features.Permissions.IPermissionEvaluator, AdjustmentPermission>();
+        }));
+        using var client = ClientFor(app, "SALES_STAFF");
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/inventory/adjustments",
+            new StockAdjustmentRequest("OTHER", "Counted stock", []), Token)).StatusCode);
+    }
+
+    private sealed class AdjustmentPermission(ICurrentUserService user) : AgriSage.Application.Features.Permissions.IPermissionEvaluator
+    {
+        public Task<AgriSage.Application.Features.Permissions.CurrentPermissionsResponse> CurrentAsync(CancellationToken token) =>
+            new BaselinePermissions(user).CurrentAsync(token);
+        public Task<bool> HasAsync(string code, CancellationToken token) => code == "STOCK_ADJUSTMENTS.CREATE"
+            ? Task.FromResult(true) : new BaselinePermissions(user).HasAsync(code, token);
     }
 
     [Theory]

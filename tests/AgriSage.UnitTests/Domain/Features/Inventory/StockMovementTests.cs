@@ -17,6 +17,35 @@ public class StockMovementTests
         new(Guid.NewGuid(), "SM-0001", type, Now, StaffId, reversalOfMovementId: reversalOf);
 
     [Fact]
+    public void Adjustment_request_cannot_post_before_finalization_and_rejection_is_terminal()
+    {
+        var lot = Guid.NewGuid();
+        var request = new StockMovement(Guid.NewGuid(), "ADJ-1", StockMovementType.AdjustmentOut, Now, StaffId, reasonCode: "REQUEST_LOST");
+        request.AddPendingAdjustment(lot, -4, 1000, 4000, "snapshot");
+        Assert.Equal(StockMovementStatus.Draft, request.Status);
+        Assert.Null(Assert.Single(request.Items).QuantityOnHandAfter);
+        Assert.Throws<DomainException>(() => request.Post(StaffId, Now));
+        request.Cancel();
+        Assert.Throws<DomainException>(() => request.FinalizeAdjustment(lot, Outflow));
+        Assert.Throws<DomainException>(() => request.RecordAdjustmentDecision(lot, "changed"));
+    }
+
+    [Fact]
+    public void Approved_adjustment_posts_exactly_once_and_preserves_request_snapshot()
+    {
+        var lot = Guid.NewGuid();
+        var request = new StockMovement(Guid.NewGuid(), "ADJ-2", StockMovementType.AdjustmentOut, Now, StaffId, reasonCode: "REQUEST_LOST");
+        request.AddPendingAdjustment(lot, -4, 1000, 4000, "snapshot");
+        request.FinalizeAdjustment(lot, Outflow);
+        request.RecordAdjustmentDecision(lot, "reviewed snapshot");
+        request.Post(StaffId, Now);
+        Assert.Equal(6, Assert.Single(request.Items).QuantityOnHandAfter);
+        Assert.Equal("reviewed snapshot", Assert.Single(request.Items).Note);
+        Assert.Throws<DomainException>(() => request.Post(StaffId, Now));
+        Assert.Throws<DomainException>(() => request.FinalizeAdjustment(lot, Outflow));
+    }
+
+    [Fact]
     public void Item_copies_the_lot_balance_change_snapshot()
     {
         var movement = CreateMovement(StockMovementType.StockIn);

@@ -82,6 +82,9 @@ public sealed class InventoryLot : SoftDeletableEntity
     // STOCK_IN, RETURN_IN, ADJUSTMENT_IN and reversal of an outflow.
     public LotBalanceChange ReceiveStock(long quantity, decimal unitCost) => Balance.Increase(quantity, unitCost);
 
+    public LotBalanceChange AdjustCount(long delta, decimal? unitCost, long? whole, long? loose) =>
+        Balance.AdjustCount(delta, unitCost, whole, loose);
+
     public LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion) =>
         Balance.ReceiveWholePackages(quantity, unitCost, packagingId, conversion);
 

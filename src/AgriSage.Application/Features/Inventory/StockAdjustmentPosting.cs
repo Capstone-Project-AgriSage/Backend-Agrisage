@@ -9,6 +9,7 @@ namespace AgriSage.Application.Features.Inventory;
 // A composable step: the endpoint owns the transaction, locks, SaveChanges and commit.
 public sealed class StockAdjustmentPosting(IAgriSageDbContext context, IDateTimeProvider clock)
 {
+    internal DateTimeOffset Now => clock.UtcNow;
     public sealed record Line(InventoryLot Lot, long Delta, decimal? UnitCost, string? Note = null);
 
     public async Task<IReadOnlyList<StockMovement>> PostAsync(Guid storeId, Guid actorId, IReadOnlyList<Line> lines,

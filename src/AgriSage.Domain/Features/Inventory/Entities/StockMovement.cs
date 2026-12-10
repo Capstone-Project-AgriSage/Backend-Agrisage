@@ -124,6 +124,35 @@ public sealed class StockMovement : SoftDeletableEntity
             new(-quantity, unitCost, estimatedValue, 0, 0), null, null, pending: true));
     }
 
+    public void AddPendingAdjustment(Guid lotId, long delta, decimal cost, decimal value, string snapshot)
+    {
+        EnsureStatus(StockMovementStatus.Draft);
+        EnsureAdjustmentRequest();
+        EnsureDirectionMatchesType(delta);
+        _items.Add(new StockMovementItem(Id, lotId, new(delta, cost, value, 0, 0), snapshot, null, pending: true));
+    }
+
+    public void FinalizeAdjustment(Guid lotId, LotBalanceChange change)
+    {
+        EnsureStatus(StockMovementStatus.Draft);
+        EnsureAdjustmentRequest();
+        _items.Single(i => i.InventoryLotId == lotId).FinalizeDisposal(change);
+    }
+
+    public void RecordAdjustmentDecision(Guid lotId, string metadata)
+    {
+        EnsureStatus(StockMovementStatus.Draft);
+        EnsureAdjustmentRequest();
+        _items.Single(i => i.InventoryLotId == lotId).SetDraftMetadata(metadata);
+    }
+
+    private void EnsureAdjustmentRequest()
+    {
+        if (MovementType is not (StockMovementType.AdjustmentIn or StockMovementType.AdjustmentOut)
+            || ReasonCode?.StartsWith("REQUEST_") != true)
+            throw new DomainException("This movement is not an adjustment request.");
+    }
+
     public void ConfirmDisposal(Guid postedBy, DateTimeOffset postedAt, LotBalanceChange actualChange)
     {
         EnsureStatus(StockMovementStatus.Draft);
