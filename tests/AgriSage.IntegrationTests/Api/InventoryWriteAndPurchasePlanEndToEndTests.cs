@@ -158,7 +158,11 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
             OperationKey: Guid.NewGuid());
         await CheckReplay("/api/counter-sales", sale, sale with { Note = "A different request" }, "order");
         var adjustment = new StockAdjustmentRequest("DAMAGED", "Test damage", [new(fixture.LotId, -3)], Guid.NewGuid());
-        await CheckReplay("/api/inventory/adjustments", adjustment, adjustment with { Note = "Changed" });
+        var adjustmentId = await CheckReplay("/api/inventory/adjustments", adjustment, adjustment with { Note = "Changed" });
+        // 2026-12-10: an adjustment is a DRAFT request until the owner approves it; approval posts it once.
+        var approved = await OkAsync(await client.PostAsJsonAsync($"/api/inventory/adjustments/{adjustmentId}/approve",
+            new StockAdjustmentDecision("Đã kiểm"), token), token);
+        Assert.Equal("APPROVED", approved.GetProperty("status").GetString());
         var supplier = await Supplier(client, token);
         var receipt = new CreateGoodsReceiptRequest(supplier, SupplierInvoiceNumber: "HD-01", OperationKey: Guid.NewGuid());
         await CheckReplay("/api/goods-receipts", receipt, receipt with { Note = "Changed" });
@@ -179,7 +183,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Equal(2, await db.GoodsReceipts.CountAsync(token));
         Assert.Equal(995, (await db.InventoryLotBalances.SingleAsync(b => b.InventoryLotId == fixture.LotId, token)).QuantityOnHand);
 
-        async Task CheckReplay<T>(string route, T request, T different, string? resourceProperty = null)
+        async Task<Guid> CheckReplay<T>(string route, T request, T different, string? resourceProperty = null)
         {
             var responses = await Task.WhenAll(client.PostAsJsonAsync(route, request, token),
                 client.PostAsJsonAsync(route, request, token));
@@ -195,6 +199,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
             Assert.Equal(Id(first), Id(second));
             using var conflict = await client.PostAsJsonAsync(route, different, token);
             Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+            return Id(first);
         }
     }
 

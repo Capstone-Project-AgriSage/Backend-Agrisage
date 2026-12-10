@@ -104,6 +104,8 @@ public sealed class MultiTripDeliveryEndToEndTests(StaffHttpTests.StaffApiFactor
         {
             reasonCode = "DAMAGED", note = "Chai bể khi giao (sự cố giao hàng)", lines = new[] { new { inventoryLotId = e.LotId, quantityDeltaBase = -1L } },
         }, token), token);
+        // 2026-12-10: the adjustment is a DRAFT request until the owner approves (posts) it.
+        await OkAsync(await owner.PostAsJsonAsync($"/api/inventory/adjustments/{Id(adjustment)}/approve", new { note = "Đã kiểm" }, token), token);
         var resolved = await OkAsync(await owner.PostAsJsonAsync($"/api/deliveries/{tripOneId}/incidents/{Id(incident)}/resolve", new
         {
             resolutionType = "WRITE_OFF", resolutionNote = "Hủy chai bể, giao chai khác", relatedStockMovementId = Id(adjustment),
