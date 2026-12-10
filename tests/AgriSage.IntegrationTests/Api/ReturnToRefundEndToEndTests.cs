@@ -131,9 +131,20 @@ public sealed class ReturnToRefundEndToEndTests(StaffHttpTests.StaffApiFactory f
         var bytes = new ByteArrayContent(Png);
         bytes.Headers.ContentType = new MediaTypeHeaderValue("image/png");
         photo.Add(bytes, "file", "refund.png");
-        var uploaded = await OkAsync(await owner.PostAsync("/api/files/delivery-proofs", photo, token), token);
-        await OkAsync(await owner.PostAsJsonAsync($"/api/returns/{returnId}/refunds/{refund.GetProperty("id").GetGuid()}/complete",
-            new { externalReference = "PC-E2E-0001", proofFileUrl = uploaded.GetProperty("url").GetString() }, token), token);
+        var uploaded = await OkAsync(await staff.PostAsync("/api/files/delivery-proofs", photo, token), token);
+        var completeUrl = $"/api/returns/{returnId}/refunds/{refund.GetProperty("id").GetGuid()}/complete";
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(completeUrl,
+            new { proofFileUrl = uploaded.GetProperty("url").GetString() }, token)).StatusCode);
+        using (var scope = e.Scope())
+        {
+            var permissionDb = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            var roleId = await permissionDb.Roles.Where(r => r.Code == RoleCode.SalesStaff).Select(r => r.Id).SingleAsync(token);
+            var permissionId = await permissionDb.Permissions.Where(p => p.Code == "REFUNDS.COMPLETE_RETURN").Select(p => p.Id).SingleAsync(token);
+            permissionDb.RolePermissions.Add(new AgriSage.Domain.Features.Identity.Entities.RolePermission(roleId, permissionId, true));
+            await permissionDb.SaveChangesAsync(token);
+        }
+        await OkAsync(await staff.PostAsJsonAsync(completeUrl,
+            new { proofFileUrl = uploaded.GetProperty("url").GetString() }, token), token);
 
         // The return is COMPLETED for the Farmer, and the 2 resellable bottles are back in the original lot.
         var final = await OkAsync(await farmer.GetAsync($"/api/me/returns/{returnId}", token), token);

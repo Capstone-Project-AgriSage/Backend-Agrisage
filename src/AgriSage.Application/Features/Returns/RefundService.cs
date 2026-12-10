@@ -56,9 +56,7 @@ public sealed class RefundService(IAgriSageDbContext context, IRowLockService lo
             var expected = payment.PaymentMethod == PaymentMethod.Cash ? RefundMethod.Cash : RefundMethod.BankTransfer;
             if (refund.RefundMethod != expected)
                 throw new BusinessRuleException("Khoản hoàn chưa đúng hình thức thanh toán gốc. Hãy hủy và tạo lại khoản hoàn.");
-            if (expected == RefundMethod.BankTransfer && (string.IsNullOrWhiteSpace(request.ExternalReference ?? refund.ExternalReference)
-                || string.IsNullOrWhiteSpace(request.ProofFileUrl) || !Texts.IsHttpsUrl(request.ProofFileUrl)))
-                throw new BusinessRuleException("Hoàn chuyển khoản cần mã giao dịch và ảnh chứng từ chuyển khoản đã tải lên.");
+            RequireTransferProof(expected, request.ProofFileUrl);
             r.CompleteRefund(refundId, actor, clock.UtcNow, Texts.Clean(request.ExternalReference), Texts.Clean(request.ProofFileUrl), Texts.Clean(request.Note));
             await UpdatePaymentAsync(refund!, token);
             if (r.Refunds.Where(f => !f.IsDeleted && f.Status == RefundStatus.Completed).Sum(f => f.Amount) == r.TotalRefundAmount)
@@ -96,6 +94,7 @@ public sealed class RefundService(IAgriSageDbContext context, IRowLockService lo
     public Task<RefundResponse> CompleteOrderAsync(Guid id, Guid refundId, CompleteRefundRequest request, CancellationToken token) =>
         OrderAsync(id, refundId, null, async (o, refund, actor) =>
         {
+            RequireTransferProof(refund!.RefundMethod, request.ProofFileUrl);
             o.CompleteCancellationRefund(refundId, actor, clock.UtcNow, Texts.Clean(request.ExternalReference), Texts.Clean(request.ProofFileUrl), Texts.Clean(request.Note));
             await UpdatePaymentAsync(refund!, token); return refund!;
         }, token);
@@ -232,6 +231,11 @@ public sealed class RefundService(IAgriSageDbContext context, IRowLockService lo
     {
         var actor = user.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
         if (user.Role is not ("ADMIN" or "STORE_OWNER") && (user.Role != "SALES_STAFF" || permissions is null || !await permissions.HasAsync(permission, token))) throw new ForbiddenException(); return actor;
+    }
+    private static void RequireTransferProof(RefundMethod method, string? proofUrl)
+    {
+        if (method == RefundMethod.BankTransfer && (string.IsNullOrWhiteSpace(proofUrl) || !Texts.IsHttpsUrl(proofUrl)))
+            throw new BusinessRuleException("Hoàn chuyển khoản cần ảnh chứng từ chuyển khoản đã tải lên.");
     }
     private static void EnsureCancelled(Order order)
     {

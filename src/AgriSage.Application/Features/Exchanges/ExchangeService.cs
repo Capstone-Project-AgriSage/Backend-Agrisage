@@ -52,6 +52,14 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         var result = await returnQueries.ReturnableAsync(orderId, farmer, token, forExchange: true);
         return mine ? FarmerReturnView.Redact(result) : result;
     }
+    public async Task CheckReplacementsAsync(CheckExchangeReplacementsRequest request, bool mine, CancellationToken token)
+    {
+        var farmer = await AccessAsync(mine, "CREATE", token);
+        var order = await returnQueries.OrderAsync(request.OrderId, await ActiveStore.GetIdAsync(db, token), farmer, false, token);
+        RequireCompleted(order);
+        var draft = await builder.BuildAsync(Draft(order, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
+        await CheckStockDemandAsync(draft.Items.Select(i => (i.StoreProductId, i.BaseQuantity)), token);
+    }
     public async Task<ExchangeResponse> CreateAsync(CreateExchangeRequest request, bool mine, CancellationToken token)
     {
         var farmer = await AccessAsync(mine, "CREATE", token); var store = await ActiveStore.GetIdAsync(db, token);
@@ -70,11 +78,15 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (AfterSalesLock.ExchangeReason(await AfterSalesLock.LoadAsync(db, order.Id, token), false) is { } blocked)
             throw new BusinessRuleException(blocked);
         var atHome = ParseMethod(request.Method) == ExchangeMethod.AtHome;
+        if (mine && string.IsNullOrWhiteSpace(request.EvidenceImageUrl))
+            throw new BusinessRuleException("Vui lòng chụp hoặc chọn ảnh tình trạng hàng để cửa hàng xem trước khi duyệt đổi.",
+                new Dictionary<string, string[]> { ["evidenceImageUrl"] = ["Ảnh tình trạng hàng là bắt buộc."] });
         if (atHome) RequireRegistered(order);
         // AT_HOME: the exchange's return is collected by a staff member at the given address (FLOW_4 pickup attempts).
         var returned = await returns.CreateCoreAsync(order, new(request.OrderId, request.Items, request.Reason,
             CollectionMethod: atHome ? SalesReturn.StaffPickup : SalesReturn.StoreDropOff,
-            PickupAddressId: request.PickupAddressId, PickupAddress: request.PickupAddress), actor, token);
+            PickupAddressId: request.PickupAddressId, PickupAddress: request.PickupAddress,
+            EvidenceImageUrl: request.EvidenceImageUrl), actor, token);
         var returnedItemIds = returned.Items.Select(i => i.OrderItemId).ToHashSet();
         var returnedProductIds = order.Items.Where(i => returnedItemIds.Contains(i.Id)).Select(i => i.StoreProductId).ToHashSet();
         if (request.Replacements.Any(i => returnedProductIds.Contains(i.StoreProductId)))
@@ -299,7 +311,7 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             var proof = proofUrls.Accept(request.RefundProofUrl, "refundProofUrl")
                 ?? throw new BusinessRuleException("Attach the screenshot of the transfer.",
                     new Dictionary<string, string[]> { ["refundProofUrl"] = ["Attach the screenshot of the transfer."] });
-            r.CompleteRefund(refund.Id, actor, clock.UtcNow, request.SettlementReference.Trim(), proof);
+            r.CompleteRefund(refund.Id, actor, clock.UtcNow, Texts.Clean(request.SettlementReference), proof);
             if (r.Refunds.Where(f => !f.IsDeleted && f.Status == RefundStatus.Completed).Sum(f => f.Amount) == r.TotalRefundAmount)
                 r.Complete(clock.UtcNow);
             audit.Record("REFUND_COMPLETED", "REFUND", refund.Id, e.StoreId, newValues: new { refund.Amount, refund.RefundMethod, exchangeId = e.Id });
@@ -320,12 +332,11 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (bankTransfer)
         {
             proof = proofUrls.Accept(request.RefundProofUrl, "refundProofUrl");
-            if (proof is null || reference is null)
-                throw new BusinessRuleException("A refund by bank transfer needs the transfer screenshot and its reference.",
+            if (proof is null)
+                throw new BusinessRuleException("A refund by bank transfer needs the transfer screenshot.",
                     new Dictionary<string, string[]>
                     {
-                        [proof is null ? "refundProofUrl" : "settlementReference"] =
-                            [proof is null ? "Attach the screenshot of the transfer." : "Enter the transfer reference."],
+                        ["refundProofUrl"] = ["Attach the screenshot of the transfer."],
                     });
         }
         if (o.FarmerProfileId is {} farmer) await locks.LockFarmerProfileAsync(farmer, token);
@@ -428,9 +439,11 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             EnumText.Format(e.Method), e.RefundMethod is { } refundMethod ? EnumText.Format(refundMethod) : null, bank, replacement,
             oneTripInfo);
     }
-    private async Task CheckStockAsync(SalesExchange e, CancellationToken token)
+    private Task CheckStockAsync(SalesExchange e, CancellationToken token) =>
+        CheckStockDemandAsync(e.Items.Select(i => (i.StoreProductId, i.BaseQuantity)), token);
+    private async Task CheckStockDemandAsync(IEnumerable<(Guid StoreProductId, long BaseQuantity)> items, CancellationToken token)
     {
-        var demand = e.Items.GroupBy(i => i.StoreProductId).ToList();
+        var demand = items.GroupBy(i => i.StoreProductId).ToList();
         var stock = await SellableStock.AvailableBaseAsync(db, demand.Select(g => g.Key).ToArray(), BusinessCalendar.Today(clock.UtcNow), token);
         if (demand.Any(g => g.Sum(i => i.BaseQuantity) > stock.GetValueOrDefault(g.Key))) throw new BusinessRuleException("Not enough sellable replacement stock.");
     }

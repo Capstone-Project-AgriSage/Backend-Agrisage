@@ -6,6 +6,26 @@ namespace AgriSage.UnitTests.Application.Exchanges;
 public class ExchangeValidationTests
 {
     [Fact]
+    public void Transfer_refund_requires_photo_but_reference_is_optional()
+    {
+        var validator = new CompleteExchangeRefundRequestValidator();
+        Assert.True(validator.Validate(new CompleteExchangeRefundRequest(null, "https://cdn.test/photo.png")).IsValid);
+        Assert.True(validator.Validate(new CompleteExchangeRefundRequest("", "https://cdn.test/photo.png")).IsValid);
+        Assert.False(validator.Validate(new CompleteExchangeRefundRequest("BANK-REF", "")).IsValid);
+        Assert.False(validator.Validate(new CompleteExchangeRefundRequest(new string('x', 201), "https://cdn.test/photo.png")).IsValid);
+    }
+
+    [Fact]
+    public void Replacement_check_rejects_empty_duplicate_and_invalid_quantities()
+    {
+        var id = Guid.NewGuid(); var validator = new CheckExchangeReplacementsRequestValidator();
+        Assert.True(validator.Validate(new CheckExchangeReplacementsRequest(id, [new(id, id, 1)])).IsValid);
+        Assert.False(validator.Validate(new CheckExchangeReplacementsRequest(id, [])).IsValid);
+        Assert.False(validator.Validate(new CheckExchangeReplacementsRequest(id, [new(id, id, 0)])).IsValid);
+        Assert.False(validator.Validate(new CheckExchangeReplacementsRequest(id, [new(id, id, 1111111111)])).IsValid);
+        Assert.False(validator.Validate(new CheckExchangeReplacementsRequest(id, [new(id, id, 1), new(id, id, 1)])).IsValid);
+    }
+    [Fact]
     public void Invalid_sources_duplicate_replacements_and_empty_reason_are_rejected()
     {
         var id = Guid.NewGuid();

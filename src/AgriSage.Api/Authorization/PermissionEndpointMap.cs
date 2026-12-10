@@ -10,6 +10,7 @@ public static class PermissionEndpointMap
     {
         ["Exchanges.Exchangeable"] = "EXCHANGES.READ",
         ["Exchanges.Create"] = "EXCHANGES.CREATE",
+        ["Exchanges.CheckReplacements"] = "EXCHANGES.CREATE",
         ["Exchanges.List"] = "EXCHANGES.READ",
         ["Exchanges.Get"] = "EXCHANGES.READ",
         ["Exchanges.Approve"] = "EXCHANGES.APPROVE",
@@ -25,6 +26,7 @@ public static class PermissionEndpointMap
         ["Exchanges.ChangeMethod"] = "EXCHANGES.RECEIVE",
         ["MeExchanges.Exchangeable"] = "MY_EXCHANGES.READ",
         ["MeExchanges.Create"] = "MY_EXCHANGES.CREATE",
+        ["MeExchanges.CheckReplacements"] = "MY_EXCHANGES.CREATE",
         ["MeExchanges.List"] = "MY_EXCHANGES.READ",
         ["MeExchanges.Get"] = "MY_EXCHANGES.READ",
         ["MeExchanges.Cancel"] = "MY_EXCHANGES.CANCEL",

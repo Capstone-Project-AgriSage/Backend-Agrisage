@@ -51,6 +51,8 @@ public sealed record OverrideOrderItemPriceRequest(decimal UnitPrice, string Rea
 // Search: order number, customer name or phone.
 public sealed record OrderListRequest : PaginationRequest
 {
+    public bool ExcludeExchangeReplacements { get; init; }
+
     public string? Status { get; init; }
 
     public string? CustomerType { get; init; }

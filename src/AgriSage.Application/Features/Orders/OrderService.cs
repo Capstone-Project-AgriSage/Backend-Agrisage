@@ -47,6 +47,8 @@ public sealed class OrderService(
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var query = context.Orders.AsNoTracking().Where(o => o.StoreId == storeId);
+        if (request.ExcludeExchangeReplacements)
+            query = query.Where(o => !context.SalesExchanges.Any(e => e.StoreId == storeId && e.ReplacementOrderId == o.Id));
 
         if (EnumText.TryParse<OrderStatus>(request.Status, out var status))
         {

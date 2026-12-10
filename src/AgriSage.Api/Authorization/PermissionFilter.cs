@@ -12,6 +12,10 @@ public sealed class PermissionFilter(IPermissionEvaluator permissions) : IAsyncA
         if (context.ActionDescriptor is not ControllerActionDescriptor action || PermissionEndpointMap.IsException(action)) return;
         if (context.HttpContext.User.Identity?.IsAuthenticated != true) { context.Result = new ChallengeResult(); return; }
         var code = PermissionEndpointMap.CodeFor(action);
-        if (code is null || !await permissions.HasAsync(code, context.HttpContext.RequestAborted)) context.Result = new ForbidResult();
+        var allowed = code is not null && await permissions.HasAsync(code, context.HttpContext.RequestAborted);
+        // Returns and exchanges share the farmer's evidence-photo upload.
+        if (!allowed && action.ControllerName == "Files" && action.ActionName == "UploadReturnEvidence")
+            allowed = await permissions.HasAsync("MY_EXCHANGES.CREATE", context.HttpContext.RequestAborted);
+        if (!allowed) context.Result = new ForbidResult();
     }
 }

@@ -709,7 +709,7 @@ debt-repayment allocations for that order. Cash sources require CASH; payOS/bank
 `GET /refund-payments` returns `{ paymentId, paymentNumber, paymentMethod, availableAmount, refundMethod }[]`.
 Both global payment capacity and the original order's allocated share subtract pending/completed refunds;
 creation rechecks under the payment lock. Omitting the id is accepted only when one eligible source covers the amount.
-Bank-transfer completion requires both `externalReference` and an HTTPS uploaded `proofFileUrl`. Staff transfer money
+Bank-transfer completion requires an HTTPS uploaded `proofFileUrl`; `externalReference` is optional. Staff transfer money
 outside the system; this endpoint only records it. Legacy pending refunds without a source must be cancelled and
 recreated with one. Debt is reduced first; only the already-paid excess is refunded, never added to a new wallet.
 
@@ -739,7 +739,7 @@ completes them (decision F-D4).
 
 - Completing refunds with an `originalPaymentId` sets the payment PARTIALLY_REFUNDED / REFUNDED by the completed
   refunded sum (F4.5 adds that `Payment` Domain method).
-- `proofFileUrl` (required for a bank-transfer sales-return refund, otherwise optional): an image uploaded with `POST /api/files/delivery-proofs` (decision C-D3); F4.5 extends
+- `proofFileUrl` (required for a bank-transfer refund of either a sales return or a cancelled order, otherwise optional): an image uploaded with `POST /api/files/delivery-proofs` (decision C-D3); F4.5 extends
   the delete guard of `DELETE /api/files/delivery-proofs` to `refunds.proof_file_url` (F2.6 adds attempts and
   incidents).
 

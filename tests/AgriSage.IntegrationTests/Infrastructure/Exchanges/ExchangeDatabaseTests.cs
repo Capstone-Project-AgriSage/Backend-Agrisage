@@ -44,7 +44,8 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
         var clock = new Clock(); var locks = new RowLockService(db); var audit = new AuditTrail(db, user, clock);
         var sources = new ReturnSources(db); var queries = new SalesReturnQueries(db, sources, clock);
         var permissions = new PermissionEvaluator(db, user);
-        var returns = new SalesReturnService(db, locks, user, clock, audit, queries, sources, new DebtReturnPosting(db, locks, clock, audit), permissions);
+        var returns = new SalesReturnService(db, locks, user, clock, audit, queries, sources, new DebtReturnPosting(db, locks, clock, audit), permissions,
+            AgriSage.IntegrationTests.Api.ReturnEvidenceFixture.ProofUrls());
         var ledger = new OrderPrepaymentLedger(db); var eligibility = new CreditEligibilityService(db, clock);
         return (new ExchangeService(db, locks, user, clock, audit, queries, returns,
             new OrderBuilder(db, new PriceResolver(db), user, clock, audit, eligibility),
@@ -131,7 +132,7 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             await setup.SaveChangesAsync(Token);
             var request = new CreateExchangeRequest(order.Id, Guid.NewGuid(), "Exchange reason",
                 [new(item.Id, 1, "OTHER", OriginalStockMovementItemId: saleLine.Id), new(item.Id, 1, "OTHER", OriginalStockMovementItemId: saleLine.Id)],
-                [new(newSp.Id, newPack.Id, 1)]);
+                [new(newSp.Id, newPack.Id, 1)], EvidenceImageUrl: AgriSage.IntegrationTests.Api.ReturnEvidenceFixture.Url);
             if (scenario == 1)
             {
                 var rejected = await Run(s => s.CreateAsync(request with { RequestKey = Guid.NewGuid() }, false, Token));

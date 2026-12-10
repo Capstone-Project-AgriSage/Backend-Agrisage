@@ -12,6 +12,11 @@ public sealed class ExchangesController(ExchangeService service) : ControllerBas
 {
     [HttpGet("/api/orders/{id:guid}/exchangeable")]
     public async Task<ActionResult<ReturnableResponse>> Exchangeable(Guid id, CancellationToken token) => await service.ExchangeableAsync(id, false, token);
+    [HttpPost("check-replacements")]
+    public async Task<IActionResult> CheckReplacements(CheckExchangeReplacementsRequest request, CancellationToken token)
+    {
+        await service.CheckReplacementsAsync(request, false, token); return NoContent();
+    }
     [HttpPost]
     public async Task<IActionResult> Create(CreateExchangeRequest request, CancellationToken token)
     {
@@ -52,6 +57,11 @@ public sealed class MeExchangesController(ExchangeService service) : ControllerB
 {
     [HttpGet("/api/me/orders/{id:guid}/exchangeable")]
     public async Task<ActionResult<ReturnableResponse>> Exchangeable(Guid id, CancellationToken token) => await service.ExchangeableAsync(id, true, token);
+    [HttpPost("check-replacements")]
+    public async Task<IActionResult> CheckReplacements(CheckExchangeReplacementsRequest request, CancellationToken token)
+    {
+        await service.CheckReplacementsAsync(request, true, token); return NoContent();
+    }
     [HttpPost]
     public async Task<IActionResult> Create(CreateExchangeRequest request, CancellationToken token)
     {

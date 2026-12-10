@@ -116,8 +116,8 @@ public class RefundDatabaseTests
         var refund = await env.Run(s => s.CreateReturnAsync(env.Return, new("BANK_TRANSFER", 1000m, env.Payment), Token));
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(refund.Id));
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(refund.Id, new(ExternalReference: "BANK-TEST")));
-        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Complete(refund.Id, new(ProofFileUrl: "https://example.test/proof.png")));
-        var done = await env.Complete(refund.Id, new(ExternalReference: "BANK-TEST", ProofFileUrl: "https://example.test/proof.png"));
+        var done = await env.Complete(refund.Id, new(ProofFileUrl: "https://example.test/proof.png"));
+        Assert.Null(done.ExternalReference);
         Assert.Equal("COMPLETED", done.Status);
         Assert.Equal(env.Payment, done.OriginalPaymentId);
     }
