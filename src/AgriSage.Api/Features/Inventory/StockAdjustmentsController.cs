@@ -11,7 +11,7 @@ namespace AgriSage.Api.Features.Inventory;
 public sealed class StockAdjustmentsController(IStockAdjustmentService service) : ControllerBase
 {
     [HttpGet]
-    public async Task<ActionResult<AgriSage.Application.Common.Models.PagedResult<StockAdjustmentView>>> List(
+    public async Task<ActionResult<StockAdjustmentPage>> List(
         [FromQuery] StockAdjustmentListRequest request, [FromServices] IStockAdjustmentReviewService review, CancellationToken token) => await review.ListAsync(request, token);
 
     [HttpGet("{id:guid}")]

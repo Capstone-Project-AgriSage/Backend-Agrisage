@@ -145,6 +145,20 @@ public class StocktakeAdjustmentDatabaseTests
         }
         await Assert.ThrowsAsync<ConflictException>(() => Call(s => s.ApproveAsync(stale.Id, new(), Token)));
         Assert.Equal(9, await OnHand());
+        var approvedPage = await Call(s => s.ListAsync(new() { InventoryLotId = env.LotIds[0], Search = pending.MovementNumber.ToLowerInvariant(), Status = "APPROVED", PageSize = 1 }, Token));
+        Assert.Equal(1, approvedPage.TotalCount);
+        Assert.Equal(new StockAdjustmentSummary(0, 1, 0), approvedPage.Summary);
+        Assert.Equal(pending.Id, Assert.Single(approvedPage.Items).Id);
+        var wrongStatus = await Call(s => s.ListAsync(new() { InventoryLotId = env.LotIds[0], Search = pending.MovementNumber, Status = "REJECTED" }, Token));
+        Assert.Empty(wrongStatus.Items);
+        Assert.Equal(new StockAdjustmentSummary(0, 0, 0), wrongStatus.Summary);
+        var byRequester = await Call(s => s.ListAsync(new() { InventoryLotId = env.LotIds[0], Search = "stocktake tester", PageSize = 1 }, Token));
+        Assert.Equal(3, byRequester.TotalCount);
+        Assert.Single(byRequester.Items);
+        Assert.Equal(new StockAdjustmentSummary(1, 1, 1), byRequester.Summary);
+        var lotNumber = approved.Lines[0].LotNumber;
+        var byLot = await Call(s => s.ListAsync(new() { InventoryLotId = env.LotIds[0], Search = lotNumber, Status = "PENDING_APPROVAL" }, Token));
+        Assert.Equal(stale.Id, Assert.Single(byLot.Items).Id);
     }
 
     [RealDbFact]

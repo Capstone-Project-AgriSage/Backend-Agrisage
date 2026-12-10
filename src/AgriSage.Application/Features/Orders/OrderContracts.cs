@@ -20,7 +20,9 @@ public sealed record OrderItemRequest(
     Guid ProductPackagingId,
     long Quantity,
     decimal? UnitPrice = null,
-    string? OverrideReason = null);
+    string? OverrideReason = null, OrderDiscountRequest? Discount = null);
+
+public sealed record OrderDiscountRequest(string Type, decimal Value, string Reason);
 
 // CustomerType: REGISTERED / WALK_IN. A walk-in name is optional (blank → "Khách lẻ").
 public sealed record CreateCounterOrderRequest(

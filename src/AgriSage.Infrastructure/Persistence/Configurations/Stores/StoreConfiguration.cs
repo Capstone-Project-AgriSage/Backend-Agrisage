@@ -13,6 +13,8 @@ internal sealed class StoreConfiguration : EntityConfiguration<Store>
     protected override void ConfigureEntity(EntityTypeBuilder<Store> builder)
     {
         builder.Property(store => store.Code).HasMaxLength(30);
+        builder.Property(store => store.StaffMaxDiscountPercent).HasPrecision(5, 2).HasDefaultValue(5m);
+        builder.HasCheck("staff_max_discount_percent", "staff_max_discount_percent BETWEEN 0 AND 100");
         builder.Property(store => store.Name).HasMaxLength(200);
         builder.Property(store => store.PhoneNumber).HasMaxLength(20);
         builder.Property(store => store.Email).HasMaxLength(255);

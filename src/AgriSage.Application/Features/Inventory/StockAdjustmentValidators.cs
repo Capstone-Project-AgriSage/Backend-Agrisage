@@ -51,5 +51,7 @@ public sealed class StockAdjustmentListRequestValidator : AbstractValidator<Stoc
     {
         Include(new AgriSage.Application.Common.Validators.PaginationRequestValidator());
         RuleFor(r => r.InventoryLotId).NotEqual(Guid.Empty).When(r => r.InventoryLotId.HasValue);
+        RuleFor(r => r.Search).MaximumLength(150);
+        RuleFor(r => r.Status).Must(s => s is null or "" or "PENDING_APPROVAL" or "APPROVED" or "REJECTED");
     }
 }

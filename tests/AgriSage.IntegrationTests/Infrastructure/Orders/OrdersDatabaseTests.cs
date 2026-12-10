@@ -83,9 +83,9 @@ public class OrdersDatabaseTests
     private sealed record Priced(ProductResponse Product, Guid StoreProductId, Guid BottleId, Guid BoxId, Guid CartonId);
 
     // A walk-in default list is created and activated, so a counter order can be priced from the start.
-    private static async Task<Env> PrepareAsync(RealDb.Session session)
+    private static async Task<Env> PrepareAsync(RealDb.Session session, bool owner = false)
     {
-        var user = new RealDb.MutableUser { Role = "SALES_STAFF" };
+        var user = new RealDb.MutableUser { Role = owner ? "STORE_OWNER" : "SALES_STAFF" };
         var env = new Env(session.NewContext(), user);
         var context = env.Context;
 
@@ -106,7 +106,7 @@ public class OrdersDatabaseTests
         env.Box = await UnitAsync("BOX", "Box");
         env.Carton = await UnitAsync("CARTON", "Carton");
 
-        env.Actor = new User(await RoleIdAsync(context, RoleCode.SalesStaff), "Orders Tester", "hash", $"{Tag()}@example.test", null);
+        env.Actor = new User(await RoleIdAsync(context, owner ? RoleCode.StoreOwner : RoleCode.SalesStaff), "Orders Tester", "hash", $"{Tag()}@example.test", null);
         context.Users.Add(env.Actor);
         user.UserId = env.Actor.Id;
 
@@ -339,7 +339,7 @@ public class OrdersDatabaseTests
     public async Task A_price_override_keeps_the_suggested_price_actor_and_reason_and_is_audited()
     {
         await using var session = await RealDb.Session.StartAsync();
-        await using var env = await PrepareAsync(session);
+        await using var env = await PrepareAsync(session, owner: true);
         var priced = await NewProductAsync(env);
 
         var created = await env.Orders.CreateAsync(
@@ -432,7 +432,7 @@ public class OrdersDatabaseTests
         await Assert.ThrowsAsync<DomainException>(() => env.Orders.UpdateAsync(created.Id, new UpdateOrderRequest(Note: "late"), Token));
         await Assert.ThrowsAsync<DomainException>(() => env.Orders.AddItemAsync(created.Id, Line(priced.StoreProductId, priced.BoxId, 1), Token));
         await Assert.ThrowsAsync<DomainException>(() => env.Orders.ChangeItemQuantityAsync(created.Id, itemId, new ChangeOrderItemQuantityRequest(3), Token));
-        await Assert.ThrowsAsync<DomainException>(() => env.Orders.OverrideItemPriceAsync(created.Id, itemId, new OverrideOrderItemPriceRequest(1m, "x"), Token));
+        await Assert.ThrowsAsync<DomainException>(() => env.Orders.OverrideItemPriceAsync(created.Id, itemId, new OverrideOrderItemPriceRequest(10_000m, "x"), Token));
         await Assert.ThrowsAsync<DomainException>(() => env.Orders.RestoreItemPriceAsync(created.Id, itemId, Token));
         await Assert.ThrowsAsync<DomainException>(() => env.Orders.RemoveItemAsync(created.Id, itemId, Token));
         Assert.Equal(("CONFIRMED", 20_000m), ((await env.Orders.GetAsync(created.Id, Token)).Status, (await env.Orders.GetAsync(created.Id, Token)).TotalAmount));

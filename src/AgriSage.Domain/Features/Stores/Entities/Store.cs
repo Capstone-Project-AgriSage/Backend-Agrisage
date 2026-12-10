@@ -47,6 +47,14 @@ public sealed class Store : SoftDeletableEntity
     public string Province { get; private set; } = null!;
 
     public StoreStatus Status { get; private set; }
+    public decimal StaffMaxDiscountPercent { get; private set; } = 5m;
+
+    public void ConfigureStaffDiscount(decimal percent)
+    {
+        if (percent < 0 || percent > 100 || percent != decimal.Round(percent, 2))
+            throw new AgriSage.Domain.Common.Exceptions.DomainException("Giới hạn giảm giá phải từ 0 đến 100%, tối đa 2 chữ số thập phân.");
+        StaffMaxDiscountPercent = percent;
+    }
 
     public void UpdateDetails(
         string name,

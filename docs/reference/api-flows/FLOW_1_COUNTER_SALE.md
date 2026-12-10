@@ -1,5 +1,19 @@
 # Flow L1 — Counter Sale, Pay Now (owner: Lead)
 
+## POS discounts (2026-12-10)
+
+POS replaces direct price editing with optional line `discount { type: PERCENT | AMOUNT, value, reason }`.
+AMOUNT is the discount per selling unit; quantity multiplies the resulting unit price. A reason is mandatory.
+The server resolves the original price and computes the discount (truncate to two monetary decimals).
+Discounts must be positive and leave a positive selling price. SALES_STAFF cannot submit a direct changed
+`unitPrice` through creation, preview, line-add or the existing price endpoint. Staff discounts cannot exceed
+the active store's ceiling; owner/admin discounts may exceed the staff ceiling. Discount and direct price
+fields cannot be combined. Farmer checkout cannot submit discounts. Original price, applied price, actor
+and reason continue to be recorded in the order item's price snapshot and audit.
+`GET /api/counter-sales/discount-policy` returns `{ staffMaxDiscountPercent, updatedAt }` for operators.
+`PUT` accepts `{ staffMaxDiscountPercent, expectedUpdatedAt }`; only STORE_OWNER may update it,
+even if another role has a delegated permission. The update is audited and rejects stale configuration.
+
 Version 2.0 — 2026-10-03. Conventions, shared shapes (`OrderResponse`, `PaymentResponse`, `DeliveryAddressRequest`),
 interfaces and ownership rules: [README.md](README.md). Sources: `DATABASE_DESIGN.md` §18–19, §30–37, §7.2–7.4,
 §XVI-A, §XVIII, §35.3–35.4, §35.7, §35.18; `BUSINESS_RULES.md` rules 6–21, 25.

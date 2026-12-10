@@ -291,6 +291,10 @@ Maximum one active default address per user.
 
 ## 5. `stores`
 
+POS discount extension (2026-12-10): `staff_max_discount_percent numeric(5,2) NOT NULL DEFAULT 5`,
+CHECK between 0 and 100. Only STORE_OWNER may configure this ceiling. Staff discounts are calculated
+from the server-resolved listed price; the original listed price is never modified.
+
 ```text
 stores
 ------

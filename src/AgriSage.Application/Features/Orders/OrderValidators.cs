@@ -32,6 +32,19 @@ public sealed class OrderItemRequestValidator : AbstractValidator<OrderItemReque
         RuleFor(i => i.Quantity).InclusiveBetween(1, MaxQuantity);
         RuleFor(i => i.UnitPrice!.Value).MustBeMoney().When(i => i.UnitPrice is not null).OverridePropertyName("UnitPrice");
         RuleFor(i => i.OverrideReason).MaximumLength(500);
+        RuleFor(i => i.Discount!).SetValidator(new OrderDiscountRequestValidator()).When(i => i.Discount is not null);
+        RuleFor(i => i).Must(i => i.Discount is null || (!i.UnitPrice.HasValue && string.IsNullOrWhiteSpace(i.OverrideReason)))
+            .WithMessage("Không được gửi đồng thời giảm giá và giá bán trực tiếp.");
+    }
+}
+
+public sealed class OrderDiscountRequestValidator : AbstractValidator<OrderDiscountRequest>
+{
+    public OrderDiscountRequestValidator()
+    {
+        RuleFor(r => r.Type).Must(t => t is "PERCENT" or "AMOUNT");
+        RuleFor(r => r.Value).GreaterThan(0).LessThan(1_000_000_000_000_000m).PrecisionScale(18, 2, true);
+        RuleFor(r => r.Reason).NotEmpty().MaximumLength(500);
     }
 }
 

@@ -101,6 +101,7 @@ public static class DependencyInjection
         services.AddScoped<IGoodsReceiptImportService, GoodsReceiptImportService>();
         services.AddScoped<IInventoryService, InventoryService>();
         services.AddScoped<LotPackagingService>();
+        services.AddScoped<CounterDiscountPolicy>();
         services.AddScoped<InventoryPlanningData>();
         services.AddScoped<IReplenishmentService, ReplenishmentService>();
         services.AddScoped<PurchasePlanService>();

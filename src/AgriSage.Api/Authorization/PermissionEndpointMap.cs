@@ -272,6 +272,8 @@ public static class PermissionEndpointMap
         ["Inventory.ListMovements"] = "INVENTORY.READ",
         ["Inventory.GetMovement"] = "INVENTORY.READ",
         ["StockAdjustments.Create"] = "STOCK_ADJUSTMENTS.CREATE",
+        ["CounterDiscountPolicy.Get"] = "COUNTER_SALES.PREVIEW",
+        ["CounterDiscountPolicy.Update"] = "STORE.UPDATE",
         ["Files.UploadStockAdjustmentProof"] = "STOCK_ADJUSTMENTS.CREATE",
         ["StockAdjustments.List"] = "INVENTORY.READ",
         ["StockAdjustments.Get"] = "INVENTORY.READ",

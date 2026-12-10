@@ -100,15 +100,38 @@ public sealed partial class StockAdjustmentService
                     packs.FirstOrDefault(p => p.Id == l.Balance.StockPackagingId)?.Unit.Code, i.QuantityDeltaBase, i.TotalCostSnapshot, Decode(i.Note));
             }).ToArray(), evidence);
     }
-    public async Task<PagedResult<StockAdjustmentView>> ListAsync(StockAdjustmentListRequest request, CancellationToken token)
+    public async Task<StockAdjustmentPage> ListAsync(StockAdjustmentListRequest request, CancellationToken token)
     {
+        await using var read = await context.BeginSnapshotReadAsync(token);
         var store = await ActiveStore.GetIdAsync(context, token);
         var query = Documents(store).AsNoTracking();
         if (request.InventoryLotId is { } lot) query = query.Where(m => m.Items.Any(i => i.InventoryLotId == lot));
-        var count = await query.LongCountAsync(token);
+        if (!string.IsNullOrWhiteSpace(request.Search))
+        {
+            var term = request.Search.Trim().ToLowerInvariant();
+            query = query.Where(m => m.MovementNumber.ToLower().Contains(term)
+                || context.Users.IgnoreQueryFilters().Any(u => u.Id == m.CreatedBy && u.FullName.ToLower().Contains(term))
+                || (from i in context.StockMovementItems join l in context.InventoryLots on i.InventoryLotId equals l.Id
+                    where i.StockMovementId == m.Id && (l.StoreProduct.Product.Name.ToLower().Contains(term)
+                        || (l.LotNumber != null && l.LotNumber.ToLower().Contains(term))) select i.Id).Any());
+        }
+        query = request.Status switch
+        {
+            "PENDING_APPROVAL" => query.Where(m => m.Status == StockMovementStatus.Draft),
+            "APPROVED" => query.Where(m => m.Status == StockMovementStatus.Posted || m.Status == StockMovementStatus.Reversed),
+            "REJECTED" => query.Where(m => m.Status == StockMovementStatus.Cancelled),
+            _ => query
+        };
+        var counts = await query.GroupBy(m => m.Status).Select(g => new { Status = g.Key, Count = g.LongCount() })
+            .ToDictionaryAsync(g => g.Status, g => g.Count, token);
+        var count = counts.Values.Sum();
+        var summary = new StockAdjustmentSummary(counts.GetValueOrDefault(StockMovementStatus.Draft),
+            counts.GetValueOrDefault(StockMovementStatus.Posted) + counts.GetValueOrDefault(StockMovementStatus.Reversed),
+            counts.GetValueOrDefault(StockMovementStatus.Cancelled));
         var ids = await query.OrderByDescending(m => m.OccurredAt).ThenByDescending(m => m.Id).Skip(request.Skip).Take(request.PageSize).Select(m => m.Id).ToArrayAsync(token);
         var rows = new List<StockAdjustmentView>();
         foreach (var id in ids) rows.Add(await Read(store, id, token));
-        return new(rows, request.Page, request.PageSize, count);
+        await read.CommitAsync(token);
+        return new(rows, request.Page, request.PageSize, count, summary);
     }
 }

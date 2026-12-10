@@ -72,6 +72,15 @@ public class StocktakeAdjustmentHttpTests(StaffHttpTests.StaffApiFactory factory
             new StockAdjustmentRequest("OTHER", "Counted stock", []), Token)).StatusCode);
     }
 
+    [Theory]
+    [InlineData("status=UNKNOWN")]
+    [InlineData("pageSize=101")]
+    public async Task Adjustment_list_rejects_invalid_filters(string query)
+    {
+        using var client = ClientFor(factory, "STORE_OWNER");
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/inventory/adjustments?" + query, Token)).StatusCode);
+    }
+
     private sealed class AdjustmentPermission(ICurrentUserService user) : AgriSage.Application.Features.Permissions.IPermissionEvaluator
     {
         public Task<AgriSage.Application.Features.Permissions.CurrentPermissionsResponse> CurrentAsync(CancellationToken token) =>

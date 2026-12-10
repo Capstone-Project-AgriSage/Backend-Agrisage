@@ -158,6 +158,9 @@ public sealed class OrderBuilder(
             cancellationToken);
 
         var errors = new Dictionary<string, string[]>();
+        var maximumDiscount = currentUser.Role == "SALES_STAFF"
+            ? await context.Stores.AsNoTracking().Where(s => s.Id == storeId).Select(s => s.StaffMaxDiscountPercent).SingleAsync(cancellationToken)
+            : 100m;
         var resolved = new List<ResolvedOrderLine>(lines.Count);
         for (var index = 0; index < lines.Count; index++)
         {
@@ -165,10 +168,24 @@ public sealed class OrderBuilder(
             var problem = Check(line, storeProducts, packagings, suggested, out var storeProduct, out var packaging, out var price);
 
             PriceOverride? priceOverride = null;
+            if (problem is null && line.Discount is { } discount)
+            {
+                if (!allowPriceOverride) problem = "Khách hàng không được tự áp dụng giảm giá.";
+                else if (line.UnitPrice.HasValue || !string.IsNullOrWhiteSpace(line.OverrideReason)) problem = "Không được gửi đồng thời giảm giá và giá bán trực tiếp.";
+                else
+                {
+                    try { priceOverride = new PriceOverride(OrderDiscounts.Apply(price, discount, maximumDiscount), actor, discount.Reason.Trim()); }
+                    catch (BusinessRuleException e) { problem = e.Message; }
+                }
+            }
             if (problem is null && allowPriceOverride && line.UnitPrice is { } unitPrice && unitPrice != price)
             {
                 var reason = Texts.Clean(line.OverrideReason);
-                if (reason is null)
+                if (currentUser.Role == "SALES_STAFF")
+                {
+                    problem = "Nhân viên không được sửa trực tiếp giá bán. Hãy sử dụng giảm giá trong giới hạn cho phép.";
+                }
+                else if (reason is null)
                 {
                     problem = "A price different from the suggested price needs a reason.";
                 }

@@ -1,5 +1,10 @@
 # Hướng dẫn FE tích hợp API — Luồng 1: Bán hàng tại quầy
 
+POS giảm giá (2026-12-10): thay Sửa giá bằng panel Giảm giá ngay trong cột đơn đang soạn của POS, không dùng popup. Gửi `discount { type: PERCENT | AMOUNT,
+value, reason }` trong mỗi dòng; không gửi giá bán mới. AMOUNT là số tiền giảm mỗi đơn vị bán.
+Đọc `GET /api/counter-sales/discount-policy` để hiển thị giới hạn. Chỉ STORE_OWNER có ô cấu hình
+ngay trong panel và được gọi PUT cùng route; không mở popup cấu hình riêng. Nhân viên chỉ đọc giới hạn.
+
 Viết cho: đội FE (React) của các app **Bán hàng (Sales staff)**, **Đại lý (Agent)** và **Admin**. Tài liệu chỉ nói về luồng 1 (bán hàng tại quầy):
 luồng nghiệp vụ, các màn hình **cần có để thể hiện đúng luồng**, và API của từng màn.
 

@@ -257,7 +257,11 @@ minStockLevelBase | null`.
 pending DRAFT movement, without changing stock. Optional line fields `wholePackageCount` and
 `looseBaseQuantity` describe the counted physical stock. The server snapshots the balance version,
 quantity and packaging in the draft item's note (compact JSON, max 500 characters).
-`GET /api/inventory/adjustments?inventoryLotId=&page=&pageSize=` lists these requests; `GET /{id}`
+`GET /api/inventory/adjustments?inventoryLotId=&search=&status=&page=&pageSize=` lists these requests;
+search matches request number, product name, lot number or requester name, and status accepts
+`PENDING_APPROVAL`, `APPROVED` or `REJECTED`. Filters apply before pagination. The response adds
+`summary { pendingApproval, approved, rejected }` counting all matching requests across all pages.
+`GET /{id}`
 returns requester, snapshots and decision. Only STORE_OWNER/ADMIN may `POST /{id}/approve` or
 `POST /{id}/reject` with `{ note }` (max 150 characters, required for rejection).
 Approval locks store and balances, rejects stale snapshots, rechecks reserved quantities and posts the
