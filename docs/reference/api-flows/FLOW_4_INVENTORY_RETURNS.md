@@ -58,6 +58,13 @@ quantity and estimated unit cost all refer to that same selection. For example, 
 10 boxes = 200 packets: a shortage of 870 packets suggests 5 cartons (1,000 packets).
 Inactive, deleted and non-purchase packagings are excluded. Existing plan/receipt snapshots
 retain their original packaging; selecting a carton never changes stock or physical lot counts.
+Purchase-plan list `GET /api/inventory/purchase-plans` accepts optional `storeProductId` and
+`pendingOnly` filters. Search matches plan number, supplier, product name, catalog SKU and store SKU.
+`pendingOnly=true` includes COMMITTED, ORDERED and PARTIALLY_RECEIVED plans with an outstanding
+line for the selected product (or any product when no ID is selected). It uses the same scope as
+replenishment's pending quantity. Pagination and summaries apply after these filters.
+The replenishment pending quantity links to this filtered list; historical/reversed receipts
+do not hide the plan or count as received stock.
 An enabled seasonal rule applies from `startsOn − prepareDays` through `endsOn`, inclusive.
 Listed products below their effective target are marked `SEASONAL` and appear before ordinary shortage rows
 in the default suggestions sort. Within the seasonal group, sort by the highest priority among active rules
