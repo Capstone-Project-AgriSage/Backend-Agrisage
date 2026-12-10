@@ -22,6 +22,10 @@ public sealed class DeliveryProofUsage(IAgriSageDbContext context) : IProofPhoto
                    .AnyAsync(a => a.ProofImageUrl != null
                        && (a.ProofImageUrl.EndsWith(suffix) || a.ProofImageUrl.Contains(query) || a.ProofImageUrl.Contains(fragment)),
                        cancellationToken)
+               || await context.SalesReturns.IgnoreQueryFilters().AsNoTracking()
+                   .AnyAsync(r => r.EvidenceImageUrl != null
+                       && (r.EvidenceImageUrl.EndsWith(suffix) || r.EvidenceImageUrl.Contains(query) || r.EvidenceImageUrl.Contains(fragment)),
+                       cancellationToken)
                || await context.SalesReturnPickups.IgnoreQueryFilters().AsNoTracking()
                    .AnyAsync(p => p.ProofImageUrl != null
                        && (p.ProofImageUrl.EndsWith(suffix) || p.ProofImageUrl.Contains(query) || p.ProofImageUrl.Contains(fragment)),

@@ -29,6 +29,8 @@ public sealed class CreateReturnRequestValidator : AbstractValidator<CreateRetur
         RuleFor(r => r.OrderId).NotEmpty();
         RuleFor(r => r.Note).MaximumLength(1000);
         RuleFor(r => r.ReasonSummary).MaximumLength(1000);
+        RuleFor(r => r.EvidenceImageUrl).MaximumLength(SalesReturnPickup.MaxProofUrlLength)
+            .WithMessage("A photo of the returned goods is required.");
         RuleFor(r => r.Items).NotEmpty();
         RuleForEach(r => r.Items).NotNull().SetValidator(new ReturnItemRequestValidator());
         RuleFor(r => r.CollectionMethod).Must(v => v?.Trim().ToUpperInvariant() is "STORE_DROP_OFF" or "STAFF_PICKUP");

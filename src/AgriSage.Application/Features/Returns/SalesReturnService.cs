@@ -3,6 +3,7 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Debt;
+using AgriSage.Application.Features.Deliveries;
 using AgriSage.Application.Features.Orders;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Stores.Enums;
@@ -18,7 +19,9 @@ namespace AgriSage.Application.Features.Returns;
 // All mutations serialize on the original order, then the return. The order is read but never rewritten.
 public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockService locks, ICurrentUserService currentUser,
     IDateTimeProvider clock, AuditTrail audit, SalesReturnQueries queries, ReturnSources sources,
-    IDebtReturnPosting debtPosting, AgriSage.Application.Features.Permissions.IPermissionEvaluator? permissions = null) : ISalesReturnService
+    IDebtReturnPosting debtPosting,
+    AgriSage.Application.Features.Permissions.IPermissionEvaluator? permissions = null,
+    DeliveryProofUrls? proofUrls = null) : ISalesReturnService
 {
     public Task<ReturnableResponse> ReturnableAsync(Guid orderId, CancellationToken token) => queries.ReturnableAsync(orderId, null, token);
     public Task<PagedResult<SalesReturnListItem>> ListAsync(SalesReturnListRequest request, CancellationToken token) => queries.ListAsync(request, null, token);
@@ -136,6 +139,8 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
     internal async Task<SalesReturnResponse> CreateForAsync(CreateReturnRequest request, Guid? farmerId, CancellationToken token)
     {
         var actor = await ActorAsync(farmerId, false, null, token);
+        if (farmerId != null && string.IsNullOrWhiteSpace(request.EvidenceImageUrl))
+            throw new BusinessRuleException("Vui lòng gửi ảnh tình trạng hàng trả để cửa hàng xem trước khi duyệt.");
         var storeId = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockOrderAsync(request.OrderId, token);
@@ -162,7 +167,10 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         var salesReturn = new SalesReturn(order,
             await DocumentNumbers.NextAsync(context.SalesReturns.IgnoreQueryFilters().AsNoTracking().Where(r => r.StoreId == storeId)
                 .Select(r => r.ReturnNumber), DocumentNumbers.SalesReturn, BusinessCalendar.Today(clock.UtcNow), token),
-            actor, clock.UtcNow, Texts.Clean(request.ReasonSummary), Texts.Clean(request.Note));
+            actor, clock.UtcNow, Texts.Clean(request.ReasonSummary), Texts.Clean(request.Note),
+            string.IsNullOrWhiteSpace(request.EvidenceImageUrl) ? null
+                : (proofUrls ?? throw new InvalidOperationException("Return evidence storage is not configured."))
+                    .Accept(request.EvidenceImageUrl, "evidenceImageUrl"));
         if (request.CollectionMethod.Trim().ToUpperInvariant() == "STAFF_PICKUP")
         {
             var customerUser = await context.FarmerProfiles.AsNoTracking().Where(f => f.Id == order.FarmerProfileId)
