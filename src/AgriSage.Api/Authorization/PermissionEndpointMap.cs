@@ -308,7 +308,7 @@ public static class PermissionEndpointMap
         ["GoodsReceipts.Reject"] = "GOODS_RECEIPTS.CONFIRM",
         ["GoodsReceipts.Confirm"] = "GOODS_RECEIPTS.CONFIRM",
         ["GoodsReceipts.ReturnToSupplier"] = "GOODS_RECEIPTS.CONFIRM",
-        ["GoodsReceipts.ReturnRejected"] = "GOODS_RECEIPTS.CONFIRM",
+        ["GoodsReceipts.ReturnRejected"] = "GOODS_RECEIPTS.UPDATE",
         ["GoodsReceipts.Reverse"] = "GOODS_RECEIPTS.CONFIRM",
         ["Files.UploadProductImage"] = "FILES.UPLOAD_PRODUCT_IMAGE",
         ["Files.DeleteProductImage"] = "FILES.DELETE_PRODUCT_IMAGE",

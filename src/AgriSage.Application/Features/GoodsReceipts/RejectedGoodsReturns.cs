@@ -30,7 +30,7 @@ public sealed class RejectedGoodsReturns(IAgriSageDbContext context, IRowLockSer
         if (request.Lines is not { Count: > 0 and <= 500 } || request.Lines.Any(line => line.Quantity <= 0) ||
             request.Lines.Select(line => line.ReceiptItemId).Distinct().Count() != request.Lines.Count)
             throw new BusinessRuleException("Chọn từng lô một lần với số lượng xử lý nguyên dương.");
-        var actor = InventoryActors.Require(user, manage: true);
+        var actor = InventoryActors.Require(user);
         var store = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockStoreAsync(store, token);
