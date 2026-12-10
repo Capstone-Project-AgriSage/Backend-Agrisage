@@ -1019,3 +1019,10 @@ Updating a crop season synchronizes the calendar of its linked inventory rule; d
 Purchase-plan cancellation (`POST /api/inventory/purchase-plans/{id}/cancel`) requires a JSON
 `{ "reason": "..." }` body with a nonblank reason of at most 1000 characters. It records
 `PURCHASE_PLAN_CANCELLED` with the reason in the approval history; cancelled plans cannot receive more goods.
+
+### Chuẩn hóa giá kế hoạch và ưu tiên mở thùng theo FEFO (2026-12-10)
+
+- Giá nhập dự kiến trong gợi ý và kế hoạch được làm tròn đến 1.000 đồng gần nhất, mốc 500 làm tròn lên; số dương tối thiểu 1.000 đồng. Giá vốn bình quân và sổ kho giữ nguyên độ chính xác.
+- Hàng đếm (chai/gói) có cơ cấu thùng đã xác nhận được quản lý thùng nguyên và hàng lẻ như hàng đo lường. Hàng đếm chưa xác nhận tiếp tục theo đơn vị cơ sở.
+- Khi bán lẻ, ưu tiên hàng lẻ trong lô hạn gần nhất, rồi đề xuất mở thùng của chính lô đó trước khi chuyển sang hàng lẻ ở lô hạn xa hơn. Không tự mở thùng; nhân viên xác nhận thao tác thực tế.
+- Số thùng bán nguyên trong cùng giỏ được giữ lại trước khi tính số thùng cần mở.

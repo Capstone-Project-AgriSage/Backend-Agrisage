@@ -15,7 +15,7 @@ public static class LotPackagingPolicy
         (!l.StoreProduct.Product.Packagings.Any(p => p.IsBaseUnit && InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit.Code))
          || !l.StoreProduct.Product.Packagings.Any(p => !p.IsBaseUnit && p.Status == "ACTIVE" && (p.IsSaleUnit || p.IsPurchaseUnit)
              && !InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit.Code)))
-        ? l.Balance.WholePackageCount == null
+        ? l.Balance.WholePackageCount == null || l.Balance.StockPackagingId != null
         : l.Balance.WholePackageCount != null && l.Balance.LooseBaseQuantity != null
           && l.Balance.StockPackagingId == l.StoreProduct.Product.Packagings
               .Where(p => !p.IsBaseUnit && p.Status == "ACTIVE" && (p.IsSaleUnit || p.IsPurchaseUnit)
@@ -35,7 +35,12 @@ public static class LotPackagingPolicy
                     .OrderByDescending(u => u.IsSaleUnit).ThenBy(u => u.ConversionToBase).ThenBy(u => u.Id)
                     .Select(u => new { u.Id, u.ConversionToBase, Unit = u.Unit.Code }).FirstOrDefault()
             }).ToListAsync(token);
-        return rows.Where(p => InventoryDisplayUnits.MeasuredUnits.Contains(p.BaseUnit) && p.Packaging?.ConversionToBase > 1)
+        // Counted goods opt into physical carton tracking once their packaging has been confirmed.
+        var confirmedProducts = await context.InventoryLots.AsNoTracking()
+            .Where(l => productIds.Contains(l.StoreProductId) && l.Balance.WholePackageCount != null)
+            .Select(l => l.StoreProductId).Distinct().ToListAsync(token);
+        return rows.Where(p => (InventoryDisplayUnits.MeasuredUnits.Contains(p.BaseUnit) || confirmedProducts.Contains(p.Id))
+                && p.Packaging?.ConversionToBase > 1)
             .ToDictionary(p => p.Id, p => new LotPackagingMode(p.Id, p.Packaging!.Id, p.Packaging.ConversionToBase, p.Packaging.Unit, p.BaseUnit));
     }
 

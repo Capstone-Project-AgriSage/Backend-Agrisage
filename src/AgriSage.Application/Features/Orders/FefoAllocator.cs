@@ -32,7 +32,10 @@ public static class FefoAllocator
         var looseLeft = ordered.ToDictionary(l => l.LotId, l => l.LooseAvailableBaseQuantity ?? 0);
 
         var result = new List<FefoAllocation>(demands.Count);
-        foreach (var demand in demands)
+        // Protect cartons sold whole in this cart before planning loose sales.
+        foreach (var demand in demands.OrderByDescending(d => ordered.Any(l => l.StoreProductId == d.StoreProductId
+                     && l.RequiresPackaging && d.ProductPackagingId == l.TrackedPackagingId
+                     && d.ConversionToBase == l.PackagingConversion)))
         {
             var need = demand.BaseQuantity;
             var picks = new List<FefoPick>();
@@ -52,6 +55,7 @@ public static class FefoAllocator
                 if (whole) take -= take % lot.PackagingConversion;
                 if (take <= 0)
                 {
+                    if (lot.RequiresPackaging && !whole && wholeLeft[lot.LotId] > 0) break;
                     continue;
                 }
 
@@ -62,11 +66,14 @@ public static class FefoAllocator
                     if (whole) wholeLeft[lot.LotId] -= take; else looseLeft[lot.LotId] -= take;
                 }
                 need -= take;
+                // Keep FEFO even when the earlier lot must be physically opened first.
+                if (need > 0 && lot.RequiresPackaging && !whole && wholeLeft[lot.LotId] > 0) break;
             }
 
             result.Add(new FefoAllocation(demand.OrderItemId, picks, need));
         }
 
-        return result;
+        var byItem = result.ToDictionary(a => a.OrderItemId);
+        return demands.Select(d => byItem[d.OrderItemId]).ToList();
     }
 }

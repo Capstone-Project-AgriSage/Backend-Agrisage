@@ -84,7 +84,10 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Equal(HttpStatusCode.Forbidden, directCommit.StatusCode);
         var draft = await OkAsync(await staff.PostAsJsonAsync(root, input, token), token);
         Assert.Equal("DRAFT", draft.GetProperty("status").GetString());
-        Assert.Equal(7_390_000m, draft.GetProperty("estimatedTotal").GetDecimal());
+        Assert.Equal(7_450_000m, draft.GetProperty("estimatedTotal").GetDecimal());
+        Assert.Contains(draft.GetProperty("lines").EnumerateArray(), line =>
+            line.GetProperty("storeProductId").GetGuid() == secondProductId &&
+            line.GetProperty("estimatedUnitCost").GetDecimal() == 10_000m);
         var number = draft.GetProperty("planNumber").GetString()!;
         Assert.Matches("^KH-[0-9]{8}-[0-9]{4,}$", number);
         var route = root + "/" + Id(draft);
@@ -119,16 +122,16 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         {
             var sheet = workbook.Worksheet("Nhập hàng");
             Assert.Equal(number, workbook.Worksheet("Thông tin đơn hàng").Cell("B3").GetString());
-            Assert.Equal(7_390_000m, sheet.Cell("D6").GetValue<decimal>() * sheet.Cell("E6").GetValue<decimal>() + sheet.Cell("D7").GetValue<decimal>() * sheet.Cell("E7").GetValue<decimal>());
+            Assert.Equal(7_450_000m, sheet.Cell("D6").GetValue<decimal>() * sheet.Cell("E6").GetValue<decimal>() + sheet.Cell("D7").GetValue<decimal>() * sheet.Cell("E7").GetValue<decimal>());
         }
         Assert.Equal(4, committed.GetProperty("approvalHistory").GetArrayLength());
         var list = await OkAsync(await staff.GetAsync(root + $"?search={number}&supplierId={supplier}&status=COMMITTED", token), token);
         var listRow = list.GetProperty("items")[0];
         Assert.Equal(2, listRow.GetProperty("itemCount").GetInt32());
-        Assert.Equal(7_390_000m, listRow.GetProperty("estimatedTotal").GetDecimal());
+        Assert.Equal(7_450_000m, listRow.GetProperty("estimatedTotal").GetDecimal());
         Assert.Equal("Nhân viên lập kế hoạch", listRow.GetProperty("createdByName").GetString());
         Assert.Equal(1, list.GetProperty("summary").GetProperty("committed").GetInt32());
-        Assert.Equal(7_390_000m, list.GetProperty("summary").GetProperty("remainingEstimatedTotal").GetDecimal());
+        Assert.Equal(7_450_000m, list.GetProperty("summary").GetProperty("remainingEstimatedTotal").GetDecimal());
         var ordered = await OkAsync(await owner.PostAsJsonAsync(route + "/order", new PurchasePlanSchedule(expectedOn), token), token);
         Assert.Equal("ORDERED", ordered.GetProperty("status").GetString());
         using var blankCancellation = await owner.PostAsJsonAsync(route + "/cancel", new PurchasePlanDecision("   "), token);
@@ -388,7 +391,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Equal(HttpStatusCode.UnprocessableEntity, beforeOrder.StatusCode);
         await OkAsync(await owner.PostAsJsonAsync(planUrl + "/order", new PurchasePlanSchedule(today), token), token);
 
-        var line = new GoodsReceiptItemRequest(fixture.StoreProductId, fixture.PackagingId, 3, 101, "EXCEPTION", ExpiryDate: today.AddYears(1));
+        var line = new GoodsReceiptItemRequest(fixture.StoreProductId, fixture.PackagingId, 3, 1_001, "EXCEPTION", ExpiryDate: today.AddYears(1));
         var linked = new CreateGoodsReceiptRequest(supplier, PurchasePlanId: planId, Items:
             [line, new(offPlanProduct, offPlanPackaging, 1, 20, "OFF-PLAN-LOT", ExpiryDate: today.AddYears(1))]);
         var draft = await OkAsync(await staff.PostAsJsonAsync(receipts, linked, token), token);
@@ -476,8 +479,8 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         sheet.Cell("D7").Value = 10; // Another prefilled line with no actual data is skipped.
         sheet.Cell("A8").Value = "SKU";
         sheet.Cell("C8").Value = "Bottle";
-        Fill(6, 6, 100, "FIRST");
-        Fill(8, 5, 125, "SECOND");
+        Fill(6, 6, 1_000, "FIRST");
+        Fill(8, 5, 1_250, "SECOND");
         var header = workbook.Worksheet("Thông tin đơn hàng");
         header.Cell(10, 2).Value = today.ToString("yyyy-MM-dd");
         header.Cell(11, 2).Value = "00:00";

@@ -62,4 +62,18 @@ public class LotOpeningPlanTests
         Assert.Empty(plan.Lines);
         Assert.Equal(0, plan.Shortage);
     }
+    [Fact]
+    public void Older_cartons_are_opened_before_newer_loose_bottles_are_used()
+    {
+        var old = new InventoryLot(product, "OLD", expiryDate: today.AddDays(30));
+        old.ReceiveStock(168, 1000); old.ConfirmPackaging(bag, 12, 14, 0);
+        var recent = new InventoryLot(product, "NEW", expiryDate: today.AddDays(60));
+        recent.ReceiveStock(4, 1000); recent.ConfirmPackaging(bag, 12, 0, 4);
+        var plan = LotPackagingService.PlanOpening(product, new(product, bag, 12, "CARTON", "BOTTLE"),
+            [recent, old], today, 4, 0);
+        Assert.Equal(4, plan.AvailableLoose);
+        Assert.Equal(0, plan.Shortage);
+        Assert.Equal(old.Id, Assert.Single(plan.Lines).LotId);
+        Assert.Equal(1, plan.Lines[0].PackageCount);
+    }
 }

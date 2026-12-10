@@ -74,7 +74,7 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
             var stockPosition = pending > long.MaxValue - sellable ? long.MaxValue : sellable + pending;
             var averageBaseCost = onHand > 0 ? productLots.Sum(l => l.Value) / onHand : (decimal?)null;
             var estimatedPurchaseUnitCost = averageBaseCost is { } cost && p.PackagingId.HasValue && p.Multiple > 0 &&
-                cost <= 9_999_999_999_999_999.99m / p.Multiple ? CostRounding.RoundMoney(cost * p.Multiple) : (decimal?)null;
+                cost <= 9_999_999_999_999_999.99m / p.Multiple ? CostRounding.RoundPurchasePrice(cost * p.Multiple) : (decimal?)null;
             var sold = Math.Max(0, sales[p.Id].Sum(s => s.NetQuantity));
             var days = observed.TryGetValue(p.Id, out var first) ? Math.Clamp(today.DayNumber - first.DayNumber, 0, request.HistoryDays) : 0;
             var saleDays = sales[p.Id].Count(s => s.SaleQuantity > 0);

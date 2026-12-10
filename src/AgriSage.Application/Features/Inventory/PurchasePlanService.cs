@@ -272,7 +272,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
             if (line.PurchaseQuantity <= 0 || line.PurchaseQuantity > long.MaxValue / packaging.ConversionToBase)
                 throw new BusinessRuleException("The purchase quantity or its base conversion is invalid.");
             if (line.EstimatedUnitCost is { } cost &&
-                (cost < 0 || cost != decimal.Round(cost, 2) || cost > 9_999_999_999_999_999.99m / line.PurchaseQuantity))
+                (cost < 0 || cost != decimal.Round(cost, 2) || AgriSage.Domain.Common.CostRounding.RoundPurchasePrice(cost) > 9_999_999_999_999_999.99m / line.PurchaseQuantity))
                 throw new BusinessRuleException("Enter a nonnegative estimated unit cost and a valid line amount, with up to two decimal places.");
         }
         return packagings.ToDictionary(entry => entry.Key, entry => entry.Value.ConversionToBase);

@@ -67,7 +67,7 @@ public sealed partial class LotPackagingService
         var lots = candidates.Where(l => l.StoreProductId == product && l.IsEligibleForSale(today) && LotPackagingPolicy.Confirmed(l, mode))
             .OrderBy(l => l.ExpiryDate ?? DateOnly.MaxValue).ThenBy(l => l.CreatedAt).ThenBy(l => l.Id).ToList();
         var loose = lots.Sum(l => l.Balance.AvailableLooseBaseQuantity);
-        var need = Math.Max(0, quantity - loose);
+        var need = quantity;
         var wholeLeft = wholeDemand;
         var lines = new List<LotOpeningLine>();
         foreach (var lot in lots)
@@ -77,6 +77,8 @@ public sealed partial class LotPackagingService
             // Preserve packages needed by whole-package lines in the same cart.
             keep = Math.Min(available, checked((keep / mode.Conversion + (keep % mode.Conversion > 0 ? 1 : 0)) * mode.Conversion));
             wholeLeft -= Math.Min(wholeLeft, keep);
+            // Consume this lot's loose stock, then open this older lot before using a later lot's loose stock.
+            need = Math.Max(0, need - lot.Balance.AvailableLooseBaseQuantity);
             var count = Math.Min((available - keep) / mode.Conversion, need / mode.Conversion + (need % mode.Conversion > 0 ? 1 : 0));
             if (count > 0)
             {

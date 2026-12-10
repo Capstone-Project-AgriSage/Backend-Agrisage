@@ -93,4 +93,33 @@ public class FefoAllocatorTests
         Assert.Equal(2, both[0].ShortageBaseQuantity);
         Assert.Equal(new FefoPick(NamedId("1"), 5), Assert.Single(both[1].Picks));
     }
+    [Fact]
+    public void A_newer_loose_lot_is_not_proposed_while_an_older_carton_needs_opening()
+    {
+        var carton = Guid.NewGuid();
+        var old = new FefoLot(Guid.NewGuid(), Product, Day(30), Created, 168, carton, 12, 168, 0, true);
+        var recent = new FefoLot(Guid.NewGuid(), Product, Day(60), Created, 4, carton, 12, 0, 4, true);
+        var demand = new FefoDemand(Guid.NewGuid(), Product, 4, Guid.NewGuid(), 1);
+        var before = Assert.Single(FefoAllocator.Allocate([demand], [recent, old]));
+        Assert.Empty(before.Picks);
+        Assert.Equal(4, before.ShortageBaseQuantity);
+        var opened = old with { WholeAvailableBaseQuantity = 156, LooseAvailableBaseQuantity = 12 };
+        var after = Assert.Single(FefoAllocator.Allocate([demand], [recent, opened]));
+        Assert.Equal(new FefoPick(old.LotId, 4), Assert.Single(after.Picks));
+        Assert.Equal(0, after.ShortageBaseQuantity);
+    }
+    [Fact]
+    public void Whole_cartons_in_the_same_cart_are_protected_even_when_loose_line_comes_first()
+    {
+        var carton = Guid.NewGuid();
+        var old = new FefoLot(Guid.NewGuid(), Product, Day(30), Created, 168, carton, 12, 168, 0, true);
+        var recent = new FefoLot(Guid.NewGuid(), Product, Day(60), Created, 4, carton, 12, 0, 4, true);
+        var loose = new FefoDemand(Guid.NewGuid(), Product, 4, Guid.NewGuid(), 1);
+        var whole = new FefoDemand(Guid.NewGuid(), Product, 168, carton, 12);
+        var result = FefoAllocator.Allocate([loose, whole], [recent, old]);
+        Assert.Equal(loose.OrderItemId, result[0].OrderItemId);
+        Assert.Equal(new FefoPick(recent.LotId, 4), Assert.Single(result[0].Picks));
+        Assert.Equal(new FefoPick(old.LotId, 168), Assert.Single(result[1].Picks));
+        Assert.All(result, line => Assert.Equal(0, line.ShortageBaseQuantity));
+    }
 }
