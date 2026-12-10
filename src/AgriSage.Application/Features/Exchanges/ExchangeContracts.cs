@@ -16,14 +16,15 @@ public sealed record ExchangeRefundBankRequest(string BankName, string AccountNu
 public sealed record CreateExchangeRequest(Guid OrderId, Guid RequestKey, string Reason,
     IReadOnlyList<ReturnItemRequest> Items, IReadOnlyList<ReplacementRequest> Replacements,
     string? Method = null, Guid? PickupAddressId = null, DeliveryAddressRequest? PickupAddress = null,
-    string? RefundMethod = null, ExchangeRefundBankRequest? RefundBank = null);
+    string? RefundMethod = null, ExchangeRefundBankRequest? RefundBank = null, string? EvidenceImageUrl = null);
+public sealed record CheckExchangeReplacementsRequest(Guid OrderId, IReadOnlyList<ReplacementRequest> Replacements);
 // Staff switch IN_STORE ↔ AT_HOME, or change the refund choice of an AT_HOME exchange, before the goods are collected.
 // Switching to AT_HOME needs the address; staying AT_HOME keeps the address (switch to IN_STORE and back to move it).
 public sealed record ExchangeMethodRequest(string Method, Guid? PickupAddressId = null, DeliveryAddressRequest? PickupAddress = null,
     string? RefundMethod = null, ExchangeRefundBankRequest? RefundBank = null);
 public sealed record ExchangeLotRequest(Guid ReplacementItemId, Guid InventoryLotId, long BaseQuantity);
-// IN_STORE: settlementReference and lots required. AT_HOME: no lots; settlementReference required for a bank transfer
-// refund (with refundProofUrl, the transfer screenshot), otherwise optional (default: the replacement order number).
+// IN_STORE: settlementReference and lots required. AT_HOME: no lots; refundProofUrl is required for a bank transfer
+// refund; settlementReference is optional (default: the replacement order number).
 public sealed record CompleteExchangeRequest(decimal ConfirmedDifference, string? SettlementReference = null,
     IReadOnlyList<ExchangeLotRequest>? Lots = null, string? RefundProofUrl = null);
 public sealed record ExchangeListRequest : PaginationRequest
@@ -62,8 +63,8 @@ public sealed record ExchangeResponse(Guid Id, Guid OrderId, string OrderNumber,
 // the driver hands over.
 public sealed record ExchangeOneTripResponse(bool OneTrip, string? OriginalSettlement, DateTimeOffset? PaymentDueAt,
     string? DoorDecidedByName, string? DoorFailureReason, string? DoorProofUrl, decimal TransferDue, decimal CashAtDoor);
-// The store's transfer of a one-trip exchange refund: reference + transfer screenshot (a delivery-proofs upload).
-public sealed record CompleteExchangeRefundRequest(string SettlementReference, string RefundProofUrl);
+// The store's transfer of a one-trip exchange refund: transfer screenshot required, reference optional.
+public sealed record CompleteExchangeRefundRequest(string? SettlementReference, string RefundProofUrl);
 
 public sealed class CreateExchangeRequestValidator : AbstractValidator<CreateExchangeRequest>
 {
@@ -71,6 +72,7 @@ public sealed class CreateExchangeRequestValidator : AbstractValidator<CreateExc
     {
         RuleFor(x => x.OrderId).NotEmpty(); RuleFor(x => x.RequestKey).NotEmpty();
         RuleFor(x => x.Reason).NotEmpty().MaximumLength(1000);
+        RuleFor(x => x.EvidenceImageUrl).MaximumLength(1000);
         RuleFor(x => x.Items).NotEmpty().Must(x => x == null || x.Count <= 100);
         RuleForEach(x => x.Items).NotNull().SetValidator(new ReturnItemRequestValidator());
         RuleFor(x => x.Replacements).NotEmpty().Must(x => x == null || x.Count <= 100)
@@ -82,6 +84,20 @@ public sealed class CreateExchangeRequestValidator : AbstractValidator<CreateExc
         });
         Include(new ExchangeMethodRules<CreateExchangeRequest>(x => x.Method, x => x.PickupAddressId, x => x.PickupAddress,
             x => x.RefundMethod, x => x.RefundBank, addressRequiredForAtHome: true));
+    }
+}
+public sealed class CheckExchangeReplacementsRequestValidator : AbstractValidator<CheckExchangeReplacementsRequest>
+{
+    public CheckExchangeReplacementsRequestValidator()
+    {
+        RuleFor(x => x.OrderId).NotEmpty();
+        RuleFor(x => x.Replacements).NotEmpty().Must(x => x == null || x.Count <= 100)
+            .Must(x => x == null || x.All(i => i != null) && x.Select(i => (i.StoreProductId, i.ProductPackagingId)).Distinct().Count() == x.Count);
+        RuleForEach(x => x.Replacements).NotNull().ChildRules(i =>
+        {
+            i.RuleFor(x => x.StoreProductId).NotEmpty(); i.RuleFor(x => x.ProductPackagingId).NotEmpty();
+            i.RuleFor(x => x.Quantity).InclusiveBetween(1, OrderItemRequestValidator.MaxQuantity);
+        });
     }
 }
 public sealed class ExchangeMethodRequestValidator : AbstractValidator<ExchangeMethodRequest>
@@ -154,7 +170,7 @@ public sealed class CompleteExchangeRefundRequestValidator : AbstractValidator<C
 {
     public CompleteExchangeRefundRequestValidator()
     {
-        RuleFor(x => x.SettlementReference).NotEmpty().MaximumLength(200);
+        RuleFor(x => x.SettlementReference).MaximumLength(200);
         RuleFor(x => x.RefundProofUrl).NotEmpty().MaximumLength(1000);
     }
 }

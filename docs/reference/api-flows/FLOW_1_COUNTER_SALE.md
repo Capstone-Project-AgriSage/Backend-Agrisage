@@ -164,7 +164,7 @@ step, by reading the group tables directly (L3 only builds the screens that fill
 
 `OrderListRequest` (query): `status`, `customerType`, `settlementType`, `fulfillmentType`, `source`,
 `farmerProfileId`, `fromDate`, `toDate` (Vietnam days, on `createdAt`), `search` (order number, customer
-name or phone), `page`, `pageSize`. Sorted newest first.
+name or phone), `page`, `pageSize`. Sorted newest first. Optional `excludeExchangeReplacements=true` excludes orders created as exchange replacements before counting/pagination; return/exchange pickers use it, while the ordinary order list keeps these orders visible.
 
 `UpdateOrderRequest`: `{ addressId?, deliveryAddress?, note? }` — only while `PENDING_CONFIRMATION`.
 
