@@ -108,6 +108,7 @@ public sealed class AuthSecurityDatabaseTests
     {
         await using var e = await OperationsTestEnvironment.CreateAsync();
         e.User.UpdateContact(e.User.Email, "09" + Random.Shared.Next(10_000_000, 99_999_999));
+        e.User.MarkEmailVerified();
         await e.Context.SaveChangesAsync(Token);
         await e.Challenges.RequestResetAsync(e.User.Email!, Token);
         var mail = Assert.Single(e.Messages.Sent);
@@ -119,6 +120,8 @@ public sealed class AuthSecurityDatabaseTests
     public async Task Anonymous_reset_acknowledges_unknown_and_delivery_failure_without_revealing_existence()
     {
         await using var e = await OperationsTestEnvironment.CreateAsync();
+        e.User.MarkEmailVerified();
+        await e.Context.SaveChangesAsync(Token);
         e.Messages.Fail = true;
         await e.Challenges.RequestResetAsync(e.User.Email!, Token);
         await e.Challenges.RequestResetAsync($"{Guid.NewGuid():N}@example.test", Token);
@@ -209,6 +212,8 @@ public sealed class AuthSecurityDatabaseTests
     {
         await using var e = await OperationsTestEnvironment.CreateAsync();
         var session = await e.StartAsync(); var version = e.User.SecurityVersion;
+        e.User.MarkEmailVerified();
+        await e.Context.SaveChangesAsync(Token);
         await e.Challenges.RequestResetAsync(e.User.Email!, Token);
         var mail = Assert.Single(e.Messages.Sent);
         await e.Challenges.ResetPasswordAsync(mail.Token, "reset-password", Token);
@@ -264,6 +269,30 @@ public sealed class AuthSecurityDatabaseTests
         await e.Challenges.RequestResetAsync($"{Guid.NewGuid():N}@example.test", Token);
         Assert.Empty(e.Messages.Sent);
         Assert.False(await e.Context.AuthChallenges.AnyAsync(c => c.UserId == e.User.Id, Token));
+    }
+    [RealDbFact]
+    public async Task Reset_by_an_unconfirmed_email_sends_nothing_while_the_phone_and_a_confirmed_email_still_work()
+    {
+        await using var e = await OperationsTestEnvironment.CreateAsync();
+        e.User.UpdateContact(e.User.Email, "09" + Random.Shared.Next(10_000_000, 99_999_999));
+        await e.Context.SaveChangesAsync(Token);
+        Assert.False(e.User.EmailVerified);
+
+        // An email typed in by staff (or mistyped) has not been confirmed by its owner: it must not unlock the account.
+        await e.Challenges.RequestResetAsync(e.User.Email!, Token);
+        Assert.Empty(e.Messages.Sent);
+        Assert.False(await e.Context.AuthChallenges.AnyAsync(c => c.UserId == e.User.Id, Token));
+
+        await e.Challenges.RequestResetAsync(e.User.PhoneNumber!, Token);
+        Assert.Equal(AuthDeliveryChannel.Sms, Assert.Single(e.Messages.Sent).Channel);
+
+        // Once the owner has confirmed the email it works again (after the resend cooldown).
+        e.Time.UtcNow = e.Time.UtcNow.AddSeconds(61);
+        e.User.MarkEmailVerified();
+        await e.Context.SaveChangesAsync(Token);
+        await e.Challenges.RequestResetAsync(e.User.Email!, Token);
+        Assert.Equal(AuthDeliveryChannel.Email, e.Messages.Sent[^1].Channel);
+        Assert.Equal(2, e.Messages.Sent.Count);
     }
     [RealDbFact]
     public async Task Delivery_failure_invalidates_unsent_challenge_and_allows_retry()
