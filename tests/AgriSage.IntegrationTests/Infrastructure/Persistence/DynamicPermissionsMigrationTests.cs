@@ -26,6 +26,7 @@ public sealed class DynamicPermissionsMigrationTests
                 && !ReturnPickupAttemptsMigrationTests.NewCodes.Contains(p.Code)
                 && !StoreInformationPermissionsMigrationTests.NewCodes.Contains(p.Code)
                 && p.Code != "INVENTORY.CONFIRM_PACKAGING" && p.Code != "INVENTORY.OPEN_PACKAGES"
+                && p.Code != "STOCK_DISPOSALS.CREATE"
                 && p.Module != "INVOICES" && p.Module != "EXCHANGES" && p.Module != "MY_EXCHANGES")
             .ToList();
         var seed = Assert.Single(ops.OfType<InsertDataOperation>());
