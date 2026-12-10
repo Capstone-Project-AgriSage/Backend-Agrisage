@@ -158,7 +158,20 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
             OperationKey: Guid.NewGuid());
         await CheckReplay("/api/counter-sales", sale, sale with { Note = "A different request" }, "order");
         var adjustment = new StockAdjustmentRequest("DAMAGED", "Test damage", [new(fixture.LotId, -3)], Guid.NewGuid());
-        await CheckReplay("/api/inventory/adjustments", adjustment, adjustment with { Note = "Changed" });
+        var pending = await CheckReplay("/api/inventory/adjustments", adjustment, adjustment with { Note = "Changed" });
+        Assert.Equal("DRAFT", pending.GetProperty("status").GetString());
+        using (var pendingScope = fixture.Scope())
+        {
+            var pendingDb = pendingScope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            Assert.Equal(998, (await pendingDb.InventoryLotBalances.SingleAsync(b => b.InventoryLotId == fixture.LotId, token)).QuantityOnHand);
+        }
+        var approvals = await Task.WhenAll(
+            client.PostAsJsonAsync($"/api/inventory/adjustments/{Id(pending)}/approve", new StockAdjustmentDecision("Verified damage"), token),
+            client.PostAsJsonAsync($"/api/inventory/adjustments/{Id(pending)}/approve", new StockAdjustmentDecision("Verified damage"), token));
+        foreach (var response in approvals)
+        {
+            using (response) Assert.Equal("APPROVED", (await OkAsync(response, token)).GetProperty("status").GetString());
+        }
         var supplier = await Supplier(client, token);
         var receipt = new CreateGoodsReceiptRequest(supplier, SupplierInvoiceNumber: "HD-01", OperationKey: Guid.NewGuid());
         await CheckReplay("/api/goods-receipts", receipt, receipt with { Note = "Changed" });
@@ -179,7 +192,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
         Assert.Equal(2, await db.GoodsReceipts.CountAsync(token));
         Assert.Equal(995, (await db.InventoryLotBalances.SingleAsync(b => b.InventoryLotId == fixture.LotId, token)).QuantityOnHand);
 
-        async Task CheckReplay<T>(string route, T request, T different, string? resourceProperty = null)
+        async Task<System.Text.Json.JsonElement> CheckReplay<T>(string route, T request, T different, string? resourceProperty = null)
         {
             var responses = await Task.WhenAll(client.PostAsJsonAsync(route, request, token),
                 client.PostAsJsonAsync(route, request, token));
@@ -195,6 +208,7 @@ public sealed class InventoryWriteAndPurchasePlanEndToEndTests(StaffHttpTests.St
             Assert.Equal(Id(first), Id(second));
             using var conflict = await client.PostAsJsonAsync(route, different, token);
             Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+            return first;
         }
     }
 
