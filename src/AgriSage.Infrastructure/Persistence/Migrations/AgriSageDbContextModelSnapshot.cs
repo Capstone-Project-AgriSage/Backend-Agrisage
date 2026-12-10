@@ -6246,6 +6246,15 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         },
                         new
                         {
+                            Id = new Guid("13c9f632-f4da-40de-9db9-98ef61211001"),
+                            Code = "STOCK_DISPOSALS.CREATE",
+                            IsActive = true,
+                            IsDelegable = true,
+                            Module = "INVENTORY",
+                            Name = "Lập phiếu xuất hủy chờ duyệt"
+                        },
+                        new
+                        {
                             Id = new Guid("c48577a4-3bb4-7295-cacd-3070237f8929"),
                             Code = "STOCKTAKES.CANCEL",
                             IsActive = true,

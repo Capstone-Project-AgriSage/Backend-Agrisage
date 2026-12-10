@@ -78,7 +78,8 @@ public class InitialCreateMigrationTests
                 "20261209145235_DebtExtensionRequests",
                 "20261209145951_SalesFulfillmentCod",
                 "20261210161500_AddSalesReturnEvidenceImage",
-                "20261210161600_StaffDiscountLimit"
+                "20261210161600_StaffDiscountLimit",
+                "20261210200401_StaffStockDisposalPermission"
             ],
             context.Database.GetMigrations());
     }

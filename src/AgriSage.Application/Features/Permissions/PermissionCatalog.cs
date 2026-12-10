@@ -216,6 +216,7 @@ public static class PermissionCatalog
         new(new Guid("b17cd918-5c80-35d2-35ff-981f1fb68e87"), "STAFF.UNLOCK", "STAFF", "Unlock", false, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("7d1e1776-d7e3-07d4-177c-dc3056869e3e"), "STAFF.UPDATE", "STAFF", "Sửa", false, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("35e0940f-be02-5b42-7162-98fc4351b996"), "STOCK_ADJUSTMENTS.CREATE", "STOCK_ADJUSTMENTS", "Tạo", true, ["ADMIN", "STORE_OWNER"]),
+        new(new Guid("13c9f632-f4da-40de-9db9-98ef61211001"), "STOCK_DISPOSALS.CREATE", "INVENTORY", "Lập phiếu xuất hủy chờ duyệt", true, ["ADMIN", "STORE_OWNER", "SALES_STAFF"]),
         new(new Guid("c48577a4-3bb4-7295-cacd-3070237f8929"), "STOCKTAKES.CANCEL", "STOCKTAKES", "Hủy", true, ["ADMIN", "SALES_STAFF", "STORE_OWNER"]),
         new(new Guid("f0dd03c9-0719-605f-e12c-77551a80be86"), "STOCKTAKES.COMPLETE", "STOCKTAKES", "Hoàn tất", true, ["ADMIN", "STORE_OWNER"]),
         new(new Guid("e548b376-cc38-8ac3-23c2-5ced81b89554"), "STOCKTAKES.CREATE", "STOCKTAKES", "Tạo", true, ["ADMIN", "SALES_STAFF", "STORE_OWNER"]),
