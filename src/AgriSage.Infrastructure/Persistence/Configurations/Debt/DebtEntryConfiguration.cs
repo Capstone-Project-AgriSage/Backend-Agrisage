@@ -37,7 +37,10 @@ internal sealed class DebtEntryConfiguration : EntityConfiguration<DebtEntry>
 
         builder.HasIndex(entry => entry.EntryNumber).IsUnique();
         builder.HasIndex(entry => entry.SourceStockMovementId, "ux_debt_entries_fulfillment_source")
-            .HasDatabaseName("ux_debt_entries_fulfillment_source").IsUnique().HasFilter("source_stock_movement_id IS NOT NULL");
+            .HasDatabaseName("ux_debt_entries_fulfillment_source").IsUnique()
+            .HasFilter("source_stock_movement_id IS NOT NULL AND delivery_attempt_id IS NULL");
+        builder.HasIndex(entry => entry.DeliveryAttemptId, "ux_debt_entries_delivery_attempt")
+            .IsUnique().HasFilter("delivery_attempt_id IS NOT NULL");
         builder.HasIndex(entry => new { entry.DebtAccountId, entry.Status, entry.DueDate });
         builder.HasIndex(entry => new { entry.Status, entry.DueDate });
 

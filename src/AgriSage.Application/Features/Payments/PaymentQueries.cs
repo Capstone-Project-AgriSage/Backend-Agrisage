@@ -149,7 +149,8 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var order = await context.Orders.AsNoTracking()
             .Where(o => o.Id == orderId && o.StoreId == storeId)
-            .Select(o => new { o.TotalAmount, o.FarmerProfileId })
+            .Select(o => new { o.TotalAmount, o.FarmerProfileId,
+                CancelledValue = o.Items.Sum(i => i.CancelledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot) })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (order is null || (farmerProfileId is { } own && order.FarmerProfileId != own))
@@ -174,7 +175,8 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
             .OrderBy(r => r.RequestedAt).ThenBy(r => r.Id).ToListAsync(cancellationToken);
 
         return new OrderPaymentSummary(
-            orderId, order.TotalAmount, paid, paid - consumed, consumed, Math.Max(0m, order.TotalAmount - paid), payments,
+            orderId, order.TotalAmount - order.CancelledValue, paid, paid - consumed, consumed,
+            Math.Max(0m, order.TotalAmount - order.CancelledValue - paid), payments,
             refunds.Select(RefundResponse.From).ToList());
     }
 

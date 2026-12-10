@@ -1,0 +1,20 @@
+# Sales and fulfillment revision — 2026-12-09
+
+The user's December 9 acceptance criteria supersede the optional preparing/ready UI steps and the old prepaid-only delivery restriction. Existing routes and enum values remain supported.
+
+* `COD` is a delivery-only settlement, distinct from `CREDIT`; it never reserves credit or creates customer debt. Walk-in customers may use COD with a typed address.
+* `POST /api/counter-sales/checkout`: `PosCheckoutRequest(order: CreateCounterOrderRequest, operationKey: UUID, collectCash: bool=false, handOver: bool=false, defer: bool=false)`. One transaction creates the order, optionally receives cash, confirms/reserves, and optionally hands over a pickup. Deferred orders remain pending. Every retry uses the same key and payload.
+* `POST /api/counter-sales/{orderId}/finish`: `FinishCheckoutRequest(collectCash=false, handOver=false)`. Locks the existing order, checks verified payments, and resumes confirmation/fulfillment without charging twice. Payment success is retained if a later confirmation fails. payOS callbacks/return URLs never authorize cash or payment status.
+* `POST /api/deliveries` accepts optional `assignedToUserId` and `operationKey`; each line optionally accepts `lots: [{inventoryLotId, baseQuantity}]`. Create, physical lot validation/reservation, appointment, note and assignment share one transaction. Invalid drivers/lots roll back the whole note. Selected physical lots require DELIVERIES.UPDATE in addition to CREATE; assignment requires ASSIGN.
+* Delivery progress: Confirm → Prepare → Deliver → Complete. Existing intermediate statuses are displayed in these four phases. Partial deliveries remain open.
+* Physical issue occurs at dispatch for new notes. Historical dispatched notes without an issue marker retain their original completion posting behavior. Completing a new note records fulfillment/financial posting against its issue, never issues again. Retries retain issued goods. Cancellation/reassignment/lot changes with goods in transit require physical return first.
+* COD cash collected by the assigned driver is a customer payment once, with a separate cash-custody record. Remittance only changes custody and writes an audit log; never creates another payment, sale, or debt. Verified payOS funds go directly to the store.
+* COD completion requires all noncancelled goods delivered and their value covered by verified customer payments. Undercollection stays open for authorized exception handling.
+
+Schema additions and migration review are documented with implementation/test results. No shared database is migrated automatically.
+
+Additional routes: GET `/api/deliveries/drivers` (ASSIGN), PUT `/api/deliveries/{id}/schedule` (ASSIGN), POST `/api/deliveries/{id}/receive-remainder` with `{reason, receivedAll:true}` (CANCEL), POST `/api/deliveries/{id}/cod-payment` (DELIVERY_ATTEMPTS.COMPLETE, delivery ownership enforced). The COD provider link accepts no client amount/order id; the server derives both. Completion accepts `codCashCollected` and rejects overcollection or collecting when nothing was delivered.
+
+GET `/api/payments/cod`, `/history`, `/summary` require PAYMENTS.READ; POST `/api/payments/cod/remit` requires PAYMENTS.RECEIVE_CASH and accepts `{operationKey, items:[{collectionId,amount}], note}`. Store lock + replay marker make partial/batch remittance atomic and idempotent. Cash custody is recorded once per attempt/payment. Lists/history currently return the latest 1000 records; driver summaries aggregate all matching deliveries.
+
+Verified payOS payments for new POS checkout orders automatically resume confirmation in a separate transaction after payment commit. A durable review notification and the reconciliation worker recover stock-confirmation failures without charging again. Existing pending orders without a POS_CHECKOUT marker retain their historical confirmation workflow. COD shortfalls create an open delivery incident; the order stays open, and a permitted cashier can record the missing payment. Collections, bank verification and cash remittance remain separate.

@@ -62,10 +62,11 @@ internal sealed class OrderConfiguration : EntityConfiguration<Order>
         builder.HasCheck("total_amount", "total_amount >= 0");
         builder.HasCheck("credit_term_days_snapshot", "credit_term_days_snapshot IS NULL OR credit_term_days_snapshot >= 0");
         builder.HasCheck("crop_season_credit_only", "crop_season_id IS NULL OR settlement_type = 'CREDIT'");
-        // REGISTERED ⇔ Farmer Profile; WALK_IN ⇒ FULL_PAYMENT (so CREDIT ⇒ REGISTERED).
+        builder.HasCheck("cod_delivery_only", "settlement_type <> 'COD' OR fulfillment_type = 'DELIVERY'");
+        // Registered orders require a farmer profile; walk-in orders support full payment or delivery COD.
         builder.HasCheck(
             "customer_settlement",
             "(customer_type = 'REGISTERED' AND farmer_profile_id IS NOT NULL) "
-            + "OR (customer_type = 'WALK_IN' AND farmer_profile_id IS NULL AND settlement_type = 'FULL_PAYMENT')");
+            + "OR (customer_type = 'WALK_IN' AND farmer_profile_id IS NULL AND settlement_type IN ('FULL_PAYMENT', 'COD'))");
     }
 }

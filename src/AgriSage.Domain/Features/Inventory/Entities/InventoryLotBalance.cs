@@ -124,6 +124,22 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         return Snapshot(quantity, unitCost, totalCost);
     }
 
+    internal LotBalanceChange ReceiveLooseStock(long quantity, decimal unitCost)
+    {
+        var known = PackagingConfirmed;
+        var packaging = StockPackagingId;
+        var conversion = StockPackagingConversion;
+        var whole = WholePackageCount;
+        var loose = LooseBaseQuantity;
+        var change = Increase(quantity, unitCost);
+        if (known)
+        {
+            StockPackagingId = packaging; StockPackagingConversion = conversion;
+            WholePackageCount = whole; LooseBaseQuantity = checked(loose!.Value + quantity);
+        }
+        return change;
+    }
+
     // A newly confirmed receipt explicitly declares unopened management packages.
     // Preserve known physical counts; an unknown existing remainder stays unknown.
     internal LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion)

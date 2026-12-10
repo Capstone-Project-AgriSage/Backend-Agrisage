@@ -240,7 +240,7 @@ public sealed class OrderBuilder(
             throw new BusinessRuleException("A WALK_IN order cannot reference a farmer.");
         }
 
-        if (draft.SettlementType != SettlementType.FullPayment)
+        if (draft.SettlementType == SettlementType.Credit)
         {
             throw new BusinessRuleException("A walk-in customer cannot buy on credit.");
         }

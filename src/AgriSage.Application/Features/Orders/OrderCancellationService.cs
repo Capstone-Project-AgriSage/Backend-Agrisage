@@ -56,7 +56,7 @@ public sealed class OrderCancellationService(
                 $"Order '{order.OrderNumber}' is already partly handed over; cancel the rest of its lines instead.");
         }
 
-        if (order.Status is not (OrderStatus.PendingConfirmation or OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.ReadyForFulfillment))
+        if (order.Status is not (OrderStatus.PendingConfirmation or OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.OutForDelivery or OrderStatus.ReadyForFulfillment))
         {
             throw new BusinessRuleException(
                 $"Order '{order.OrderNumber}' is {EnumText.Format(order.Status)}; it can no longer be cancelled.");

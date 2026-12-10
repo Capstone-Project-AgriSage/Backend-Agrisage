@@ -27,9 +27,9 @@ public sealed class OrderConfirmer(
     AuditTrail audit)
 {
     public async Task<InventoryReservation> ConfirmCoreAsync(
-        Order order, IReadOnlyList<LotPick>? chosenLots, CancellationToken cancellationToken)
+        Order order, IReadOnlyList<LotPick>? chosenLots, CancellationToken cancellationToken, Guid? systemActorId = null)
     {
-        var actorId = currentUser.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
+        var actorId = systemActorId ?? currentUser.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
         var now = clock.UtcNow;
         var today = BusinessCalendar.Today(now);
 

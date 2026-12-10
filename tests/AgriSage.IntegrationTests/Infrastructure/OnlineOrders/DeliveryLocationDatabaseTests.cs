@@ -74,7 +74,9 @@ public class DeliveryLocationDatabaseTests
             new OrderConfirmer(Context, Locks, new StubOrderSettlementGuard(), Data.User, _clock, Audit), OrderQueries, _clock,
             _errors, Audit);
 
-        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit, new OrderPrepaymentLedger(Context));
+        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit, new OrderPrepaymentLedger(Context), new FulfillmentPostingService(Context, Locks,
+            new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
+            new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit)));
 
         public DeliveryAttemptService Attempts => new(Context, Access, Queries, new DeliveryProofUrls(new FakeStorage()),
             new FulfillmentPostingService(Context, Locks, new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),

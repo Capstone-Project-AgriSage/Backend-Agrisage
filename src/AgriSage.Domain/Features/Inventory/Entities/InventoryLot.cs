@@ -85,6 +85,8 @@ public sealed class InventoryLot : SoftDeletableEntity
     public LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion) =>
         Balance.ReceiveWholePackages(quantity, unitCost, packagingId, conversion);
 
+    public LotBalanceChange ReceiveLooseStock(long quantity, decimal unitCost) => Balance.ReceiveLooseStock(quantity, unitCost);
+
     // SALE: issues previously reserved quantity at the current Weighted Average Cost.
     public LotBalanceChange IssueReserved(long quantity, DateOnly today, InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {

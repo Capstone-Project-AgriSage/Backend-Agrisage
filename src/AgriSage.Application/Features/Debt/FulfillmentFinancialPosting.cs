@@ -20,12 +20,21 @@ public sealed class FulfillmentFinancialPosting(IAgriSageDbContext db, IRowLockS
         if (c.Lines.Count == 0 || c.Lines.Any(l => l.FulfilledBaseQuantity <= 0 || l.FulfilledValue < 0))
             throw new BusinessRuleException("Financial posting requires successful fulfillment lines.");
         if (c.Order.FarmerProfileId is { } farmer) await locks.LockFarmerProfileAsync(farmer, token);
-        if (await db.StockMovements.AsNoTracking().AnyAsync(m => m.Id == c.StockMovementId && m.StoreId == c.Order.StoreId
+        if (!c.StockAlreadyPosted && await db.StockMovements.AsNoTracking().AnyAsync(m => m.Id == c.StockMovementId && m.StoreId == c.Order.StoreId
             && m.OrderId == c.Order.Id && m.Status == AgriSage.Domain.Features.Inventory.Enums.StockMovementStatus.Posted, token)) return;
-        if (db.DebtEntries.Local.Any(e => e.SourceStockMovementId == c.StockMovementId)
-            || await db.DebtEntries.IgnoreQueryFilters().AnyAsync(e => e.SourceStockMovementId == c.StockMovementId, token)) return;
+        if (db.DebtEntries.Local.Any(e => e.SourceStockMovementId == c.StockMovementId && e.DeliveryAttemptId == c.DeliveryAttemptId)
+            || await db.DebtEntries.IgnoreQueryFilters().AnyAsync(e => e.SourceStockMovementId == c.StockMovementId
+                && e.DeliveryAttemptId == c.DeliveryAttemptId, token)) return;
         var prepaid = await prepayments.ConsumeAsync(c.Order.Id, value, token);
         var unpaid = value - prepaid;
+        if (c.Order.SettlementType == SettlementType.Cod)
+        {
+            var paid = await prepayments.GetPaidAmountAsync(c.Order.Id, token);
+            var deliveredValue = c.Order.Items.Where(i => !i.IsDeleted).Sum(i =>
+                i.FulfilledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+            if (paid < deliveredValue) c.Order.AwaitCodPayment();
+            return; // COD is never customer credit or debt.
+        }
         if (unpaid == 0) return;
         if (c.Order.SettlementType != SettlementType.Credit || c.Order.FarmerProfileId == null)
             throw new BusinessRuleException("A full-payment fulfillment cannot have unpaid value.");

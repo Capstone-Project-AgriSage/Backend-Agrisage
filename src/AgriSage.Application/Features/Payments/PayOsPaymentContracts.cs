@@ -1,4 +1,5 @@
 using AgriSage.Application.Common;
+using AgriSage.Application.Features.Debt;
 using AgriSage.Domain.Features.Payments.Enums;
 using FluentValidation;
 
@@ -11,7 +12,9 @@ public sealed record PayOsPaymentRequest(
     string PaymentContext,
     Guid? OrderId = null,
     decimal? Amount = null,
-    Guid? FarmerProfileId = null);
+    Guid? FarmerProfileId = null,
+    // DEBT_REPAYMENT only: the debt entries the payer chose; they must add up to Amount. Omitted = oldest due date first.
+    IReadOnlyList<RequestedDebtAllocation>? Allocations = null);
 
 // QrCode = VietQR payload string (the client renders it as an image).
 public sealed record PayOsPaymentResponse(
@@ -76,5 +79,11 @@ public sealed class PayOsPaymentRequestValidator : AbstractValidator<PayOsPaymen
         RuleFor(r => r.Amount).GreaterThan(0).Must(a => decimal.Round(a!.Value, 2) == a)
             .When(r => r.Amount is not null).WithMessage("amount must be positive with at most 2 decimals.");
         RuleFor(r => r.FarmerProfileId).NotEqual(Guid.Empty);
+        RuleFor(r => r.Allocations).Null()
+            .When(r => EnumText.TryParse<PaymentContext>(r.PaymentContext, out var c) && c == PaymentContext.OrderPayment)
+            .WithMessage("Only a DEBT_REPAYMENT can choose debt entries.");
+        RuleFor(r => r.Allocations).Must(a => a!.Count is > 0 and <= 100 && a.All(x => x.DebtEntryId != Guid.Empty && x.Amount > 0)
+                && a.Select(x => x.DebtEntryId).Distinct().Count() == a.Count)
+            .When(r => r.Allocations is not null).WithMessage("Choose each debt entry at most once, with a positive amount.");
     }
 }

@@ -4,8 +4,10 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Auth;
 using AgriSage.Application.Features.Customers;
+using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Orders;
 using AgriSage.Domain.Common.Exceptions;
+using AgriSage.Domain.Features.Debt.Enums;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Orders.Enums;
 using AgriSage.Domain.Features.Payments.Entities;
@@ -32,7 +34,8 @@ public sealed class PayOsPaymentService(
     IDateTimeProvider clock,
     IDatabaseErrorClassifier databaseErrors,
     AuditTrail audit,
-    ISimulatedPaymentGateway? simulator = null) : IPayOsPaymentService
+    ISimulatedPaymentGateway? simulator = null,
+    PaidOrderRecovery? recovery = null) : IPayOsPaymentService
 {
     public const string Provider = "PAYOS";
 
@@ -105,6 +108,7 @@ public sealed class PayOsPaymentService(
 
         await ApplyStateAsync(paymentId, state, cancellationToken);
 
+        if (payment.OrderId is { } orderId && recovery is not null) await recovery.TryConfirmAsync(orderId, cancellationToken);
         return await queries.GetAsync(paymentId, me, cancellationToken);
     }
 
@@ -120,6 +124,7 @@ public sealed class PayOsPaymentService(
             await ApplyStateAsync(paymentId, state, cancellationToken);
         }
 
+        if (payment.OrderId is { } orderId && recovery is not null) await recovery.TryConfirmAsync(orderId, cancellationToken);
         return await queries.GetAsync(paymentId, me, cancellationToken);
     }
 
@@ -162,11 +167,24 @@ public sealed class PayOsPaymentService(
             var state = await gateway.GetPaymentLinkAsync(code, cancellationToken);
             await ApplyStateAsync(paymentId, state, cancellationToken);
         }
+        if (payment?.OrderId is { } orderId && recovery is not null) await recovery.TryConfirmAsync(orderId, cancellationToken);
     }
 
     // FLOW_2 §6.3: one transaction, idempotent. Business rejections after a valid signature never surface as 4xx (payOS
     // would retry them forever); only an unexpected failure escapes (500, payOS retries).
     public async Task<PayOsWebhookResult> HandleWebhookAsync(string rawPayload, CancellationToken cancellationToken)
+    {
+        var result = await HandleWebhookCoreAsync(rawPayload, cancellationToken);
+        if (recovery is not null && result.Outcome is PayOsWebhookOutcome.Paid or PayOsWebhookOutcome.AlreadyPaid)
+        {
+            var orderId = await context.Payments.AsNoTracking().Where(p => p.ProviderOrderCode == result.OrderCode)
+                .Select(p => p.OrderId).SingleOrDefaultAsync(cancellationToken);
+            if (orderId is { } id) await recovery.TryConfirmAsync(id, cancellationToken);
+        }
+        return result;
+    }
+
+    private async Task<PayOsWebhookResult> HandleWebhookCoreAsync(string rawPayload, CancellationToken cancellationToken)
     {
         var verification = await gateway.VerifyWebhookAsync(rawPayload, cancellationToken);
         if (verification.Kind == PaymentWebhookKind.NoData)
@@ -302,8 +320,12 @@ public sealed class PayOsPaymentService(
             }
 
             payment.MarkPaid(PaymentConfirmationSource.PayOsWebhook, now, null, reference, metadata);
-            var order = payment.OrderId is { } orderId ? await context.Orders.FirstAsync(o => o.Id == orderId, cancellationToken) : null;
-            await allocator.AllocateAsync(payment, order, null, payment.CreatedBy!.Value, cancellationToken);
+            var order = payment.OrderId is { } orderId ? await context.Orders.Include(o => o.Items).FirstAsync(o => o.Id == orderId, cancellationToken) : null;
+            var chosenDebts = payment.PaymentContext == PaymentContext.DebtRepayment
+                ? await context.PaymentDebtSelections.AsNoTracking().Where(x => x.PaymentId == payment.Id)
+                    .Select(x => new RequestedDebtAllocation(x.DebtEntryId, x.Amount)).ToListAsync(cancellationToken)
+                : [];
+            await allocator.AllocateAsync(payment, order, chosenDebts.Count > 0 ? chosenDebts : null, payment.CreatedBy!.Value, cancellationToken);
             audit.Record("PAYMENT_RECEIVED", "PAYMENT", payment.Id, payment.StoreId, null,
                 new { payment.PaymentNumber, method = "PAYOS", payment.Amount, payment.OrderId, payment.ProviderOrderCode, reference });
 
@@ -451,7 +473,7 @@ public sealed class PayOsPaymentService(
     {
         var orderId = request.OrderId!.Value;
         await locks.LockOrderAsync(orderId, cancellationToken);
-        var order = await context.Orders
+        var order = await context.Orders.Include(o => o.Items)
                 .FirstOrDefaultAsync(o => o.Id == orderId && o.StoreId == storeId && (me == null || o.FarmerProfileId == me), cancellationToken)
             ?? throw new NotFoundException("Order", orderId);
         if (order.Status is OrderStatus.Cancelled or OrderStatus.PartiallyCancelled or OrderStatus.Completed)
@@ -461,7 +483,7 @@ public sealed class PayOsPaymentService(
 
         // An online order is paid before the store confirms it: stock that ran out since checkout stops the payment instead
         // of taking money for goods the store cannot reserve (OrderStockCheck, 2026-12-06). Once confirmed, stock is reserved.
-        if (order.Status == OrderStatus.PendingConfirmation && order.Source is OrderSource.FarmerWeb or OrderSource.FarmerMobile)
+        if (order.Status == OrderStatus.PendingConfirmation)
         {
             var demands = await context.OrderItems.AsNoTracking()
                 .Where(i => i.OrderId == order.Id)
@@ -474,7 +496,8 @@ public sealed class PayOsPaymentService(
                 OrderStockCheck.PaymentAdvice, cancellationToken);
         }
 
-        var remaining = order.TotalAmount - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
+        var payable = order.TotalAmount - order.Items.Where(i => !i.IsDeleted).Sum(i => i.CancelledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+        var remaining = payable - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
         var amount = request.Amount ?? remaining;
         if (amount <= 0)
         {
@@ -508,7 +531,49 @@ public sealed class PayOsPaymentService(
             throw new BusinessRuleException($"The customer owes {balance:0.##}; the payment is {amount:0.##}.");
         }
 
-        return await NewPaymentAsync(storeId, PaymentContext.DebtRepayment, amount, farmerId, null, actorId, cancellationToken);
+        var chosen = request.Allocations;
+        if (chosen is { Count: > 0 })
+        {
+            await ValidateChosenDebtsAsync(chosen, amount, farmerId, storeId, cancellationToken);
+        }
+
+        var payment = await NewPaymentAsync(storeId, PaymentContext.DebtRepayment, amount, farmerId, null, actorId, cancellationToken);
+        foreach (var choice in chosen ?? [])
+        {
+            context.PaymentDebtSelections.Add(new PaymentDebtSelection(payment.Id, choice.DebtEntryId, choice.Amount));
+        }
+
+        return payment;
+    }
+
+    // The payer pays chosen debt entries instead of the oldest first: each must be open, the payer's own, and not paid beyond what is left.
+    private async Task ValidateChosenDebtsAsync(
+        IReadOnlyList<RequestedDebtAllocation> chosen, decimal amount, Guid farmerId, Guid storeId, CancellationToken cancellationToken)
+    {
+        if (chosen.Sum(c => c.Amount) != amount)
+        {
+            throw new BusinessRuleException($"The chosen debts add up to {chosen.Sum(c => c.Amount):0.##}; the payment is {amount:0.##}.");
+        }
+
+        if (chosen.Any(c => c.Amount != decimal.Truncate(c.Amount)))
+        {
+            throw new BusinessRuleException("payOS takes whole VND only; each chosen debt must be a whole amount.");
+        }
+
+        var ids = chosen.Select(c => c.DebtEntryId).ToList();
+        var open = await (from e in context.DebtEntries.AsNoTracking()
+                join a in context.DebtAccounts.AsNoTracking() on e.DebtAccountId equals a.Id
+                where ids.Contains(e.Id) && a.StoreId == storeId && a.FarmerProfileId == farmerId
+                    && e.OutstandingAmount > 0 && e.Status != DebtEntryStatus.Paid && e.Status != DebtEntryStatus.Cancelled
+                select new { e.Id, e.OutstandingAmount })
+            .ToDictionaryAsync(x => x.Id, x => x.OutstandingAmount, cancellationToken);
+        foreach (var choice in chosen)
+        {
+            if (!open.TryGetValue(choice.DebtEntryId, out var outstanding) || choice.Amount > outstanding)
+            {
+                throw new BusinessRuleException("A chosen debt is not open, is not the payer's, or is paid beyond what is left on it.");
+            }
+        }
     }
 
     private async Task<Payment> NewPaymentAsync(

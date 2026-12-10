@@ -15,6 +15,7 @@ public sealed class OrderSettlementGuard(IAgriSageDbContext db, IRowLockService 
 {
     public async Task<SettlementResult> EnsureCanConfirmAsync(Order order, Guid actorId, CancellationToken token)
     {
+        if (order.SettlementType == SettlementType.Cod) return new(null);
         var paid = await prepayments.GetPaidAmountAsync(order.Id, token);
         if (order.SettlementType != SettlementType.Credit)
         {

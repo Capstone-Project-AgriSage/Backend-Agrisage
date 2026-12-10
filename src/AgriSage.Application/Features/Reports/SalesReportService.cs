@@ -52,13 +52,10 @@ public sealed class SalesReportService(IAgriSageDbContext context) : ISalesRepor
         var start = BusinessCalendar.StartOfDay(from);
         var end = BusinessCalendar.StartOfDay(to.AddDays(1));
 
-        var sales = await (
-            from m in context.StockMovements.AsNoTracking()
-            where m.StoreId == storeId && m.MovementType == StockMovementType.Sale && m.Status == StockMovementStatus.Posted
-                && m.OrderId != null && m.PostedAt >= start && m.PostedAt < end
-            join i in context.StockMovementItems on m.Id equals i.StockMovementId
-            join lot in context.InventoryLots on i.InventoryLotId equals lot.Id
-            select new SaleLine(m.Id, m.OrderId!.Value, m.PostedAt!.Value, lot.StoreProductId, -i.QuantityDeltaBase, i.TotalCostSnapshot))
+        var sales = await (from m in RecognizedSales.Query(context, storeId)
+            join lot in context.InventoryLots.AsNoTracking() on m.InventoryLotId equals lot.Id
+            where m.At >= start && m.At < end
+            select new SaleLine(m.PostingId, m.OrderId, m.At, lot.StoreProductId, m.Quantity, m.Cost))
             .ToListAsync(cancellationToken);
 
         var returns = await (

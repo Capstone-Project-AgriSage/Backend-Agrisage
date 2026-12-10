@@ -40,6 +40,18 @@ public sealed record AiPredictionResult(
 
 public sealed record AiClassScore(string ClassLabel, decimal Confidence);
 
+// Asks a general vision model whether a photo shows the chosen crop before it goes to a crop model with fixed classes (D22).
+// Never throws for a provider problem: null means no check could be made (no key, provider down, unreadable answer), and
+// the photo then goes to the crop model as before.
+public interface IAiPhotoCheck
+{
+    Task<AiPhotoCheckResult?> CheckAsync(
+        byte[] photo, string contentType, string cropType, string cropName, string? caseReference, CancellationToken cancellationToken);
+}
+
+// PhotoCheck: OK, NOT_THIS_CROP or NOT_A_PLANT. ModelName is evidence for raw_output, e.g. "google:gemini-3.5-flash-lite".
+public sealed record AiPhotoCheckResult(string PhotoCheck, string? Reason, string ModelName, int DurationMs);
+
 // The framework of an AI model answered by a general vision model through its provider's API (AI_DIAGNOSIS.md 2.2): the
 // framework is the provider code of ai_provider_settings (ANTHROPIC = Claude, GOOGLE = Gemini).
 public static class AiFrameworks

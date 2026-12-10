@@ -106,6 +106,12 @@ public sealed class OperationsWorker(IServiceScopeFactory scopes, IOptions<Backg
                     catch (Exception) when (token.IsCancellationRequested) { throw; }
                     catch (Exception e) { logger.LogWarning("Payment {PaymentId} reconciliation failed ({ErrorType}); it will retry.", id, e.GetType().Name); }
                 }
+                var recoverable = await services.GetRequiredService<PaidOrderRecovery>().CandidatesAsync(o.BatchSize, token);
+                foreach (var id in recoverable)
+                {
+                    await using var recovery = scopes.CreateAsyncScope();
+                    await recovery.ServiceProvider.GetRequiredService<PaidOrderRecovery>().TryConfirmAsync(id, token);
+                }
                 break;
         }
     }

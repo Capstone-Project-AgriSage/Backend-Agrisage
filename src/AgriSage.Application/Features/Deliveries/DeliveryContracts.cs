@@ -6,7 +6,7 @@ namespace AgriSage.Application.Features.Deliveries;
 // FLOW_2 §7–9 (tasks F2.5–F2.7): delivery notes, attempts, incidents, Farmer tracking and the delivery report.
 // Quantities: plannedQuantity = packaging units; every …BaseQuantity = inventory base units.
 
-public sealed record DeliveryItemRequest(Guid OrderItemId, long PlannedQuantity);
+public sealed record DeliveryItemRequest(Guid OrderItemId, long PlannedQuantity, IReadOnlyList<LotQuantityRequest>? Lots = null);
 
 // DeliveryAddress null = snapshot of the order's address.
 public sealed record CreateDeliveryRequest(
@@ -14,7 +14,9 @@ public sealed record CreateDeliveryRequest(
     IReadOnlyList<DeliveryItemRequest> Items,
     DeliveryAddressRequest? DeliveryAddress = null,
     DateTimeOffset? ScheduledAt = null,
-    string? Note = null);
+    string? Note = null,
+    Guid? AssignedToUserId = null,
+    Guid? OperationKey = null);
 
 public sealed record AssignDeliveryRequest(Guid AssignedToUserId);
 
@@ -124,7 +126,10 @@ public sealed record DeliveryResponse(
     IReadOnlyList<DeliveryItemResponse> Items,
     IReadOnlyList<DeliveryAttemptResponse> Attempts,
     DeliveryCashRefundResponse? CashRefund = null,
-    DeliveryExchangeResponse? Exchange = null);
+    DeliveryExchangeResponse? Exchange = null,
+    AgriSage.Application.Features.Payments.DeliveryPaymentInfo? Payment = null,
+    Guid? IssueStockMovementId = null,
+    DateTimeOffset? StockReturnedAt = null);
 
 // A one-trip exchange at home (EXCHANGES.md, 2026-12-07): the old goods the driver takes back, the cash to hand over (0 when
 // none), and who may decide on the video call (store owners and sales staff). Complete the attempt with every item
@@ -156,7 +161,8 @@ public sealed record CompleteAttemptRequest(
     bool? CashHandedOver = null,
     string? SignatureImageUrl = null,
     // One-trip exchange: the store owner or sales staff member who checked the old goods on the video call.
-    Guid? ExchangeDecidedBy = null);
+    Guid? ExchangeDecidedBy = null,
+    decimal CodCashCollected = 0);
 
 public sealed record CancelAttemptRequest(string Reason);
 

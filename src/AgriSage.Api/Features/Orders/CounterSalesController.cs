@@ -9,8 +9,14 @@ namespace AgriSage.Api.Features.Orders;
 [ApiController]
 [Route("api/counter-sales")]
 [Authorize(Roles = ApiRoles.Operate)]
-public sealed class CounterSalesController(ICounterSaleService service) : ControllerBase
+public sealed class CounterSalesController(ICounterSaleService service, CheckoutService checkout) : ControllerBase
 {
+    [HttpPost("checkout")]
+    public Task<OrderResponse> Checkout(PosCheckoutRequest request, CancellationToken token) => checkout.CheckoutAsync(request, token);
+
+    [HttpPost("{id:guid}/finish")]
+    public Task<OrderResponse> Finish(Guid id, FinishCheckoutRequest request, CancellationToken token) => checkout.FinishAsync(id, request, token);
+
     // Prices the lines and proposes the FEFO lots; nothing is saved.
     [HttpPost("preview")]
     public async Task<ActionResult<CounterSalePreviewResponse>> Preview(

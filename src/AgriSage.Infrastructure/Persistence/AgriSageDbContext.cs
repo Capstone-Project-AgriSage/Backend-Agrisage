@@ -43,6 +43,8 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
         ChangeTracker.DeleteOrphansTiming = CascadeTiming.OnSaveChanges;
     }
 
+    public DbSet<CodCollection> CodCollections => Set<CodCollection>();
+    public DbSet<CodRemittance> CodRemittances => Set<CodRemittance>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<Permission> Permissions => Set<Permission>();
     public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
@@ -102,6 +104,7 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
     public DbSet<InventoryLotBalance> InventoryLotBalances => Set<InventoryLotBalance>();
     public DbSet<InventoryWriteOperation> InventoryWriteOperations => Set<InventoryWriteOperation>();
     public DbSet<FinancialWriteOperation> FinancialWriteOperations => Set<FinancialWriteOperation>();
+    public DbSet<PaymentDebtSelection> PaymentDebtSelections => Set<PaymentDebtSelection>();
     public DbSet<PurchasePlan> PurchasePlans => Set<PurchasePlan>();
     public DbSet<PurchasePlanLine> PurchasePlanLines => Set<PurchasePlanLine>();
 
@@ -158,6 +161,7 @@ public sealed class AgriSageDbContext : DbContext, IAgriSageDbContext
     public DbSet<DebtEntry> DebtEntries => Set<DebtEntry>();
 
     public DbSet<DebtEntryAction> DebtEntryActions => Set<DebtEntryAction>();
+    public DbSet<DebtExtensionRequest> DebtExtensionRequests => Set<DebtExtensionRequest>();
 
     public DbSet<DebtFollowUp> DebtFollowUps => Set<DebtFollowUp>();
 

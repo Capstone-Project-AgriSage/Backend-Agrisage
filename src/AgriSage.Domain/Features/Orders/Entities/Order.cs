@@ -52,6 +52,8 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         CustomerGroupIdSnapshot = customerGroupIdSnapshot;
         PriceListIdSnapshot = priceListIdSnapshot;
         SettlementType = settlementType;
+        if (settlementType == SettlementType.Cod && fulfillmentType != FulfillmentType.Delivery)
+            throw new DomainException("COD is only available for delivery orders.");
         FulfillmentType = fulfillmentType;
         SourceAddressId = sourceAddressId;
         Note = note;
@@ -246,6 +248,18 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         ConfirmedAt = confirmedAt;
     }
 
+    public void MarkOutForDelivery()
+    {
+        EnsureFulfillable();
+        Status = OrderStatus.OutForDelivery;
+    }
+
+    public void ResumePreparationAfterReturn()
+    {
+        if (Status == OrderStatus.OutForDelivery)
+            Status = ActiveItems.Any(i => i.FulfilledBaseQuantity > 0) ? OrderStatus.PartiallyFulfilled : OrderStatus.Preparing;
+    }
+
     public void StartPreparing()
     {
         EnsureStatus(OrderStatus.Confirmed);
@@ -256,6 +270,25 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
     {
         EnsureStatus(OrderStatus.Confirmed, OrderStatus.Preparing);
         Status = OrderStatus.ReadyForFulfillment;
+    }
+
+    // COD may have delivered all goods while money is still missing. Payment allocation closes it later.
+    public void AwaitCodPayment()
+    {
+        if (SettlementType == SettlementType.Cod && Status == OrderStatus.Completed)
+        {
+            Status = OrderStatus.PartiallyFulfilled;
+            CompletedAt = null;
+        }
+    }
+
+    public void CompleteCodIfPaid(decimal paid, Guid actorId, DateTimeOffset at)
+    {
+        if (SettlementType != SettlementType.Cod || Status is OrderStatus.PendingConfirmation or OrderStatus.Cancelled
+            or OrderStatus.PartiallyCancelled) return;
+        var value = ActiveItems.Sum(i => i.FulfilledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+        if (ActiveItems.All(i => i.RemainingBaseQuantity == 0) && value <= paid)
+            RefreshFulfillmentStatus(actorId, at);
     }
 
     // Records base quantity actually handed over (pickup) or delivered.
@@ -286,7 +319,8 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
             OrderStatus.PendingConfirmation,
             OrderStatus.Confirmed,
             OrderStatus.Preparing,
-            OrderStatus.ReadyForFulfillment);
+            OrderStatus.ReadyForFulfillment,
+            OrderStatus.OutForDelivery);
 
         foreach (var item in ActiveItems.Where(i => i.RemainingBaseQuantity > 0))
         {
@@ -365,7 +399,7 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
                 throw new DomainException("A WALK_IN order cannot reference a Farmer Profile.");
             }
 
-            if (settlementType != SettlementType.FullPayment)
+            if (settlementType == SettlementType.Credit)
             {
                 throw new DomainException("A WALK_IN order can only use FULL_PAYMENT settlement.");
             }
@@ -450,7 +484,8 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
             OrderStatus.Confirmed,
             OrderStatus.Preparing,
             OrderStatus.ReadyForFulfillment,
-            OrderStatus.PartiallyFulfilled);
+            OrderStatus.PartiallyFulfilled,
+            OrderStatus.OutForDelivery);
 
     private void EnsureStatus(params OrderStatus[] allowed)
     {
