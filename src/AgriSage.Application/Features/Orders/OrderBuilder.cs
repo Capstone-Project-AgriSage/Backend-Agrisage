@@ -245,6 +245,12 @@ public sealed class OrderBuilder(
             throw new BusinessRuleException("A walk-in customer cannot buy on credit.");
         }
 
+        // A walk-in buyer takes the goods at the counter; home delivery is for registered customers (2026-12-10).
+        if (draft.FulfillmentType == FulfillmentType.Delivery)
+        {
+            throw new BusinessRuleException("A walk-in customer cannot order home delivery; the goods are picked up at the store.");
+        }
+
         string? phone = null;
         if (Texts.Clean(draft.CustomerPhone) is { } typedPhone)
         {

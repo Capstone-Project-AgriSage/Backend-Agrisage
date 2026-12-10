@@ -110,15 +110,17 @@ public class DeliveryLocationDatabaseTests
         var product = await data.NewProductAsync();
         var driver = await data.NewMemberAsync(RoleCode.DeliveryStaff);
         await data.NewLotAsync(product.StoreProductId, $"T-{OnlineOrderTestData.Tag()}", 60, Today.AddDays(60));
-        var farmer = forFarmer ? await data.ActAsNewFarmerAsync() : null;
+        // Walk-in buyers cannot order delivery, so the order always belongs to a Farmer; forFarmer only decides whether
+        // the test later reads it as that Farmer.
+        var farmer = await data.ActAsNewFarmerAsync();
         data.ActAsStaff();
         var env = new Env(data);
 
         var address = new DeliveryAddressRequest("Nguyen Van A", "0901234567", "Ap 3", "Can Tho",
             Latitude: FarmLatitude, Longitude: FarmLongitude);
         var order = await env.Orders.CreateAsync(
-            new CreateCounterOrderRequest(farmer is null ? "WALK_IN" : "REGISTERED", "FULL_PAYMENT", "DELIVERY",
-                [new OrderItemRequest(product.StoreProductId, product.BoxId, 2)], farmer?.ProfileId, DeliveryAddress: address),
+            new CreateCounterOrderRequest("REGISTERED", "FULL_PAYMENT", "DELIVERY",
+                [new OrderItemRequest(product.StoreProductId, product.BoxId, 2)], farmer.ProfileId, DeliveryAddress: address),
             Token);
         order = await env.Confirmation.ConfirmAsync(order.Id, Token);
         await TestOrderPayments.PayInFullAsync(data.Context, order.Id, Token);
@@ -126,7 +128,7 @@ public class DeliveryLocationDatabaseTests
         await env.Deliveries.AssignAsync(delivery.Id, new(driver.UserId), Token);
         delivery = await env.Deliveries.DispatchAsync(delivery.Id, Token);
 
-        if (farmer is not null)
+        if (forFarmer)
         {
             env.Data.ActAs(farmer.UserId, "FARMER");
         }

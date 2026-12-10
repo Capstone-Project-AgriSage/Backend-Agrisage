@@ -2,7 +2,7 @@
 
 The user's December 9 acceptance criteria supersede the optional preparing/ready UI steps and the old prepaid-only delivery restriction. Existing routes and enum values remain supported.
 
-* `COD` is a delivery-only settlement, distinct from `CREDIT`; it never reserves credit or creates customer debt. Walk-in customers may use COD with a typed address.
+* `COD` is a delivery-only settlement, distinct from `CREDIT`; it never reserves credit or creates customer debt. Walk-in customers cannot order DELIVERY (and so cannot use COD) — they pick up at the store (2026-12-10, 422).
 * `POST /api/counter-sales/checkout`: `PosCheckoutRequest(order: CreateCounterOrderRequest, operationKey: UUID, collectCash: bool=false, handOver: bool=false, defer: bool=false)`. One transaction creates the order, optionally receives cash, confirms/reserves, and optionally hands over a pickup. Deferred orders remain pending. Every retry uses the same key and payload.
 * `POST /api/counter-sales/{orderId}/finish`: `FinishCheckoutRequest(collectCash=false, handOver=false)`. Locks the existing order, checks verified payments, and resumes confirmation/fulfillment without charging twice. Payment success is retained if a later confirmation fails. payOS callbacks/return URLs never authorize cash or payment status.
 * `POST /api/deliveries` accepts optional `assignedToUserId` and `operationKey`; each line optionally accepts `lots: [{inventoryLotId, baseQuantity}]`. Create, physical lot validation/reservation, appointment, note and assignment share one transaction. Invalid drivers/lots roll back the whole note. Selected physical lots require DELIVERIES.UPDATE in addition to CREATE; assignment requires ASSIGN.
