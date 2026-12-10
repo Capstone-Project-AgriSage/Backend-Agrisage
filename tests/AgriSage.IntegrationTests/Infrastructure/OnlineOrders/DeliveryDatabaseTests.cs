@@ -127,11 +127,20 @@ public class DeliveryDatabaseTests
 
     private static readonly DeliveryAddressRequest Address = new("Nguyen Van A", "0901234567", "Ap 3", "Can Tho");
 
-    // A confirmed DELIVERY order of `bottles` bottles (walk-in unless a Farmer is given); stock reserved FEFO.
+    // A registered Farmer the session sells to; the session stays the store owner. Walk-in buyers cannot order delivery.
+    private static async Task<Guid> BuyerAsync(Setup s)
+    {
+        var farmer = await s.Env.Data.ActAsNewFarmerAsync();
+        s.Env.Data.ActAsStaff();
+        return farmer.ProfileId;
+    }
+
+    // A confirmed DELIVERY order of `bottles` bottles (for a new Farmer unless one is given); stock reserved FEFO.
     private static async Task<OrderResponse> ConfirmedOrderAsync(Setup s, long bottles, Guid? farmerProfileId = null)
     {
+        farmerProfileId ??= await BuyerAsync(s);
         var order = await s.Env.Orders.CreateAsync(
-            new CreateCounterOrderRequest(farmerProfileId is null ? "WALK_IN" : "REGISTERED", "FULL_PAYMENT", "DELIVERY",
+            new CreateCounterOrderRequest("REGISTERED", "FULL_PAYMENT", "DELIVERY",
                 [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, bottles)], farmerProfileId,
                 DeliveryAddress: Address),
             Token);
@@ -189,8 +198,8 @@ public class DeliveryDatabaseTests
         await using var session = await RealDb.Session.StartAsync();
         var s = await PrepareAsync(session);
         var pending = await s.Env.Orders.CreateAsync(
-            new CreateCounterOrderRequest("WALK_IN", "FULL_PAYMENT", "DELIVERY",
-                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 2)], DeliveryAddress: Address), Token);
+            new CreateCounterOrderRequest("REGISTERED", "FULL_PAYMENT", "DELIVERY",
+                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 2)], await BuyerAsync(s), DeliveryAddress: Address), Token);
 
         await Assert.ThrowsAsync<BusinessRuleException>(() =>
             s.Env.Deliveries.CreateAsync(new CreateDeliveryRequest(pending.Id, [new(pending.Items.Single().Id, 2)]), Token));
@@ -528,8 +537,8 @@ public class DeliveryDatabaseTests
         await using var session = await RealDb.Session.StartAsync();
         var s = await PrepareAsync(session);
         var order = await s.Env.Orders.CreateAsync(
-            new CreateCounterOrderRequest("WALK_IN", "FULL_PAYMENT", "DELIVERY",
-                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 4)], DeliveryAddress: Address), Token);
+            new CreateCounterOrderRequest("REGISTERED", "FULL_PAYMENT", "DELIVERY",
+                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 4)], await BuyerAsync(s), DeliveryAddress: Address), Token);
         order = await s.Env.Confirmation.ConfirmAsync(order.Id, Token);
         var delivery = await s.Env.Deliveries.CreateAsync(new CreateDeliveryRequest(order.Id, [new(order.Items.Single().Id, 4)]), Token);
         await s.Env.Deliveries.AssignAsync(delivery.Id, new(s.Driver.UserId), Token);

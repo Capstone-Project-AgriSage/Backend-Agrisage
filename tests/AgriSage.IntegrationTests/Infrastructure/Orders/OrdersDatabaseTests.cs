@@ -456,7 +456,9 @@ public class OrdersDatabaseTests
         CreateCounterOrderRequest Registered(string fulfillment, Guid? addressId = null, DeliveryAddressRequest? address = null) =>
             new("REGISTERED", "FULL_PAYMENT", fulfillment, items, farmer.ProfileId, null, null, addressId, address);
 
-        var typed = await env.Orders.CreateAsync(Walk(items, fulfillment: "DELIVERY", address: Address()), Token);
+        // A walk-in buyer takes the goods at the counter: no delivery, with a typed address or a saved one.
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Orders.CreateAsync(Walk(items, fulfillment: "DELIVERY", address: Address()), Token));
+        var typed = await env.Orders.CreateAsync(Registered("DELIVERY", address: Address()), Token);
         Assert.Equal(("Chú Tư", "0912345678", "Ấp 3", null, "Cần Thơ"),
             (typed.DeliveryAddress!.RecipientName, typed.DeliveryAddress.RecipientPhone, typed.DeliveryAddress.AddressLine, typed.DeliveryAddress.District, typed.DeliveryAddress.Province));
         var copied = await env.Orders.CreateAsync(Registered("DELIVERY", saved.Id), Token);

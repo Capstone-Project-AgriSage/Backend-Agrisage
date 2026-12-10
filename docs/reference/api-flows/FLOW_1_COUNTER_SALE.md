@@ -173,8 +173,8 @@ Rules:
   farmer without an account who needs group prices or credit is first created with L2's `POST /api/customers`
   (store-managed account, decision B-D1).
 - WALK_IN: `farmerProfileId` must be null, `customerName` is optional (blank → "Khách lẻ"), `customerPhone` optional
-  (normalized, 422 when not a Vietnamese mobile number), `settlementType` must be FULL_PAYMENT (CREDIT → 422); price list
-  = the walk-in default price list.
+  (normalized, 422 when not a Vietnamese mobile number), `settlementType` must be FULL_PAYMENT (CREDIT → 422),
+  `fulfillmentType` must be PICKUP (DELIVERY → 422, decision 2026-12-10); price list = the walk-in default price list.
 - CREDIT: REGISTERED only; the ACTIVE credit profile is checked at confirmation (F1.4), not here.
 - DELIVERY needs exactly one of `addressId` (one of the Farmer's addresses, copied as a snapshot) or
   `deliveryAddress` (400 when both or none; a walk-in order or another user's address → 422). PICKUP must carry neither
