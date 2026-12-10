@@ -19,6 +19,8 @@ public sealed record PurchasePlanSchedule(DateOnly ExpectedOn);
 public sealed record PurchasePlanDecision(string Reason);
 public sealed record PurchasePlanListRequest : PaginationRequest
 {
+    public Guid? StoreProductId { get; init; }
+    public bool PendingOnly { get; init; }
     public string? Search { get; init; }
     public string? Status { get; init; }
     public Guid? SupplierId { get; init; }
@@ -29,6 +31,7 @@ public sealed class PurchasePlanListRequestValidator : AbstractValidator<Purchas
 {
     public PurchasePlanListRequestValidator()
     {
+        RuleFor(r => r.StoreProductId).NotEqual(Guid.Empty).When(r => r.StoreProductId.HasValue);
         Include(new PaginationRequestValidator());
         RuleFor(r => r.Search).MaximumLength(100);
         RuleFor(r => r.Status).Must(s => s is null or "" or "DRAFT" or "COMMITTED" or "ORDERED" or "PARTIALLY_RECEIVED" or "COMPLETED" or "CANCELLED" or "PENDING_APPROVAL" or "REJECTED" or "CLOSED_SHORT");
@@ -86,11 +89,20 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
                     where plan.StoreId == store
                     select new { plan, SupplierName = supplier.Name };
         if (request.SupplierId is { } supplierId) plans = plans.Where(row => row.plan.SupplierId == supplierId);
+        if (request.StoreProductId is { } productId)
+            plans = plans.Where(row => row.plan.Lines.Any(line => line.StoreProductId == productId));
+        if (request.PendingOnly)
+            plans = plans.Where(row => (row.plan.Status == "COMMITTED" || row.plan.Status == "ORDERED" || row.plan.Status == "PARTIALLY_RECEIVED")
+                && row.plan.Lines.Any(line => line.ReceivedBaseQuantity < line.OrderedBaseQuantity
+                    && (!request.StoreProductId.HasValue || line.StoreProductId == request.StoreProductId.Value)));
         if (!string.IsNullOrEmpty(request.Status)) plans = plans.Where(row => row.plan.Status == request.Status);
         if (request.FromDate is { } from) plans = plans.Where(row => row.plan.ExpectedOn >= from);
         if (request.ToDate is { } to) plans = plans.Where(row => row.plan.ExpectedOn <= to);
         if (Texts.Clean(request.Search)?.ToLowerInvariant() is { } search)
-            plans = plans.Where(row => row.plan.PlanNumber.ToLower().Contains(search) || row.SupplierName.ToLower().Contains(search));
+            plans = plans.Where(row => row.plan.PlanNumber.ToLower().Contains(search) || row.SupplierName.ToLower().Contains(search)
+                || row.plan.Lines.Any(line => context.StoreProducts.IgnoreQueryFilters().Any(product => product.Id == line.StoreProductId
+                    && (product.Product.Name.ToLower().Contains(search) || product.Product.Sku.ToLower().Contains(search)
+                        || product.StoreSku != null && product.StoreSku.ToLower().Contains(search)))));
 
         var lineTotals = context.PurchasePlanLines.AsNoTracking().GroupBy(line => line.PurchasePlanId).Select(group => new
         {

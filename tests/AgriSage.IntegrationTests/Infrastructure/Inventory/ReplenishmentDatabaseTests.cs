@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Inventory;
+using AgriSage.Application.Features.Permissions;
 using AgriSage.Application.Features.Reports;
 using AgriSage.Application.Features.Products.Dtos.Requests;
 using AgriSage.Application.Features.Products.Services;
@@ -266,5 +267,49 @@ public class ReplenishmentDatabaseTests
         Assert.Equal(880, boxFallback.SuggestedBaseQuantity);
         Assert.Equal(44, boxFallback.SuggestedPurchaseQuantity);
         Assert.Equal(13, nestedLot.Balance.QuantityOnHand);
+
+        var lookupSupplier = new AgriSage.Domain.Features.Suppliers.Entities.Supplier(store.Id, "Pending supplier");
+        product.UpdateSettings("LOCAL-LOOKUP", product.MinStockLevelBase);
+        PurchasePlan LookupPlan(string number, long quantity = 40) {
+            var plan = new PurchasePlan(store.Id, lookupSupplier.Id, user.Id, today.AddDays(10), number, null);
+            plan.SetLine(product.Id, p.Packagings.Single(x => x.IsPurchaseUnit).Id, quantity, 12, 1000);
+            return plan;
+        }
+        var incomingPlan = LookupPlan("KH-LOOKUP-OPEN");
+        incomingPlan.Commit(clock.UtcNow); incomingPlan.Order(today.AddDays(10), clock.UtcNow);
+        var completedPlan = LookupPlan("KH-LOOKUP-COMPLETED", 1);
+        completedPlan.Commit(clock.UtcNow); completedPlan.Order(today.AddDays(10), clock.UtcNow);
+        completedPlan.Receive(new Dictionary<Guid, long> { [product.Id] = 12 }, clock.UtcNow);
+        var otherProductPending = LookupPlan("KH-LOOKUP-OTHER-PENDING", 1);
+        otherProductPending.SetLine(nestedProduct.Id, nestedBox.Id, 1, 20, 1000);
+        otherProductPending.Commit(clock.UtcNow); otherProductPending.Order(today.AddDays(10), clock.UtcNow);
+        otherProductPending.Receive(new Dictionary<Guid, long> { [product.Id] = 12 }, clock.UtcNow);
+        var cancelledPlan = LookupPlan("KH-LOOKUP-CANCELLED");
+        cancelledPlan.Cancel(clock.UtcNow);
+        var draftPlan = LookupPlan("KH-LOOKUP-DRAFT");
+        db.AddRange(lookupSupplier, incomingPlan, completedPlan, otherProductPending, cancelledPlan, draftPlan);
+        await db.SaveChangesAsync(Token);
+        var lookup = new PurchasePlanService(db, new RowLockService(db), session.CurrentUser, clock,
+            new AuditTrail(db, session.CurrentUser, clock), new ReadPermissions());
+        foreach (var search in new[] { "LOCAL-LOOKUP", "PLAN-A", "Planning A" }) {
+            var matches = await lookup.ListAsync(new() { Search = search }, Token);
+            Assert.Equal(5, matches.TotalCount);
+        }
+        var pendingPlans = await lookup.ListAsync(new() { StoreProductId = product.Id, PendingOnly = true }, Token);
+        Assert.Equal(incomingPlan.Id, Assert.Single(pendingPlans.Items).Id);
+        Assert.Equal(1, pendingPlans.Summary.AwaitingReceipt);
+        Assert.Equal(40_000m, pendingPlans.Summary.RemainingEstimatedTotal);
+        var forecastPending = Assert.Single((await service.GetAsync("forecast", new() { StoreProductId = product.Id }, Token)).Items);
+        Assert.Equal(480, forecastPending.PendingBaseQuantity);
+        Assert.Equal(2, (await lookup.ListAsync(new() { PendingOnly = true }, Token)).TotalCount);
+        Assert.Empty((await lookup.ListAsync(new() { StoreProductId = Guid.NewGuid(), PendingOnly = true }, Token)).Items);
+        Assert.Equal(1, (await lookup.ListAsync(new() { Search = incomingPlan.PlanNumber }, Token)).TotalCount);
+    }
+
+    private sealed class ReadPermissions : IPermissionEvaluator
+    {
+        public Task<CurrentPermissionsResponse> CurrentAsync(CancellationToken token) =>
+            Task.FromResult(new CurrentPermissionsResponse("STORE_OWNER", null, 0, null, []));
+        public Task<bool> HasAsync(string code, CancellationToken token) => Task.FromResult(true);
     }
 }
