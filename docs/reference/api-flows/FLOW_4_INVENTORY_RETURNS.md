@@ -1005,11 +1005,11 @@ cost and after-balances are finalized from locked current lot balances on confir
 
 | Method | Route | Role / permission | Result |
 |---|---|---|---|
-| POST | `/api/inventory/disposals` | Operate / STOCK_ADJUSTMENTS.CREATE | 201 StockDisposalView + Location |
+| POST | `/api/inventory/disposals` | Operate / STOCK_DISPOSALS.CREATE | 201 StockDisposalView + Location |
 | GET | `/api/inventory/disposals` | Operate / INVENTORY.READ | PagedResult<StockDisposalView> |
 | GET | `/api/inventory/disposals/{id}` | Operate / INVENTORY.READ | StockDisposalView |
 | POST | `/api/inventory/disposals/{id}/confirm` | Manage / STOCK_ADJUSTMENTS.CREATE | StockDisposalView |
-| POST | `/api/inventory/disposals/{id}/cancel` | Operate / STOCK_ADJUSTMENTS.CREATE | StockDisposalView |
+| POST | `/api/inventory/disposals/{id}/cancel` | Operate / STOCK_DISPOSALS.CREATE | StockDisposalView |
 
 Create accepts `{inventoryLotId, quantityBase, reasonCode, note?, operationKey}`.
 Reason is EXPIRED, DAMAGED, LOST or OTHER; note is optional (max 1000). The server
@@ -1018,7 +1018,7 @@ List accepts search, status, page and pageSize. View status is PENDING_CONFIRMAT
 COMPLETED or CANCELLED, with lot/product/unit, quantityBase, current stock/reserved,
 value, reason/note, creator and confirmer details. Pending value is an estimate;
 confirmed value is the actual WAC issue value. A lot may have only one pending
-disposal; pending requests can be cancelled by their creator or a manager.
+disposal; pending requests can be cancelled by their creator or a manager. STOCK_DISPOSALS.CREATE is granted by default to SALES_STAFF, STORE_OWNER and ADMIN and permits submitting requests only; confirmation remains manager-only and requires STOCK_ADJUSTMENTS.CREATE.
 Create is idempotent by actor/operationKey, and confirmation/cancellation by locked
 document state. Confirmation rechecks current unreserved stock and is atomic with
 the physical decrease, finalized movement item, audit and POSTED transition. Stale
