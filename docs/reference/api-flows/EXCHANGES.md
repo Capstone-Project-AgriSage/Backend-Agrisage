@@ -337,9 +337,12 @@ Farmer-Web keeps its current `IN_STORE` / `AT_HOME` choice for now (focus on the
   - exchange done: every allocation delivered in full (422 otherwise), receiver + proof photo as usual, and
     `cashHandedOver` + `signatureImageUrl` when `cashAtDoor` > 0;
   - not exchanged: nothing delivered, `failureReasonCode` `EXCHANGE_REFUSED` (new code, only for these deliveries),
-    `note` (why) and `proofImageUrl` (photo of the old goods). The attempt fails, the delivery note, the replacement order
-    (stock and credit reservations released, exchange credit given back noncash, a payOS payment → a PENDING
-    bank-transfer cancellation refund) and the exchange (`REJECTED`, its return `CANCELLED`) end in the same transaction.
+    `note` (why) and `proofImageUrl` (photo of the old goods). The attempt fails and the exchange becomes `REJECTED`
+    (its return `CANCELLED`). Issued replacement goods remain with the driver; restarting or redispatching is blocked.
+    Store staff confirm physical receipt with `POST /api/deliveries/{id}/receive-remainder` before the delivery and
+    replacement order are cancelled. That transaction posts RETURN_IN, releases credit and returns exchange credit
+    noncash (payOS funds become a PENDING bank-transfer cancellation refund). Historical notes without issued stock
+    can still be cancelled at refusal without a physical stock return.
 - **Auto-cancel**: background task `ExpireUnpaidExchanges` (hourly; `BackgroundJobs:ExpireUnpaidExchanges`, default on)
   cancels a one-trip exchange whose replacement is still unpaid 3 days after approval (`ORDER_CANCELLED` automatic).
 

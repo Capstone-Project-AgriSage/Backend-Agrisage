@@ -251,6 +251,30 @@ minStockLevelBase | null`.
 
 ## 4. F4.2 — Stocktake and manual adjustments
 
+### Manual adjustment approval (2026-12-10)
+
+`POST /api/inventory/adjustments` accepts operators with `STOCK_ADJUSTMENTS.CREATE` and creates a
+pending DRAFT movement, without changing stock. Optional line fields `wholePackageCount` and
+`looseBaseQuantity` describe the counted physical stock. The server snapshots the balance version,
+quantity and packaging in the draft item's note (compact JSON, max 500 characters).
+`GET /api/inventory/adjustments?inventoryLotId=&page=&pageSize=` lists these requests; `GET /{id}`
+returns requester, snapshots and decision. Only STORE_OWNER/ADMIN may `POST /{id}/approve` or
+`POST /{id}/reject` with `{ note }` (max 150 characters, required for rejection).
+Approval locks store and balances, rejects stale snapshots, rechecks reserved quantities and posts the
+existing draft exactly once. Rejection cancels it without stock changes. Decisions are audited.
+The existing `201 StockMovementResponse` creation shape is retained; status is now DRAFT.
+`SHRINKAGE` records loss during retail sales. Optional `evidenceImageUrl` is uploaded through
+`POST /api/files/stock-adjustment-proofs` (JPEG/PNG/WebP, up to 5 MB) and retained with the immutable
+submission audit; attached proof photos cannot be deleted. `expectedQuantity` rejects a stale form.
+
+`GET /api/inventory/packaging/open-plan?storeProductId=&quantityBase=` plans the additional whole
+packages needed to make the requested total loose quantity available during counter sales. Selection is FEFO over active,
+unexpired, confirmed lots. `POST` to the same route accepts `{ storeProductId, quantityBase,
+wholeQuantityBase, operationKey, reason, lines }`; lines contain `lotId`, `lotNumber`, `expiryDate`,
+`packageCount`, `version` from the preview. Whole-package demand in the same cart is protected.
+The server locks and recomputes the plan, rejects stale previews, and opens all selected packages
+atomically. Opening changes physical packaging only, preserving total stock and cost.
+
 ### 4.1 Stocktake
 
 | Method | Route | Roles | Body | Response |

@@ -19,6 +19,37 @@ public class InventoryLotTests
     }
 
     [Fact]
+    public void Count_adjustment_preserves_physical_buckets_and_reservations()
+    {
+        var lot = CreateStockedLot(150, 8880);
+        lot.ConfirmPackaging(Guid.NewGuid(), 50, 2, 50);
+        lot.Reserve(50, Today, InventoryPackagingKind.Whole);
+        lot.Reserve(10, Today, InventoryPackagingKind.Loose);
+        var change = lot.AdjustCount(-5, null, 2, 45);
+        Assert.Equal(145, lot.Balance.QuantityOnHand);
+        Assert.Equal(2, lot.Balance.WholePackageCount);
+        Assert.Equal(45, lot.Balance.LooseBaseQuantity);
+        Assert.Equal(60, lot.Balance.QuantityReserved);
+        Assert.Equal(44400, change.TotalCost);
+        Assert.Equal(145 * 8880, lot.Balance.TotalCostValue);
+    }
+
+    [Theory]
+    [InlineData(0, 145)]
+    [InlineData(2, 9)]
+    [InlineData(2, 44)]
+    public void Count_adjustment_rejects_reserved_bucket_loss_or_inconsistent_total(long whole, long loose)
+    {
+        var lot = CreateStockedLot(150, 8880);
+        lot.ConfirmPackaging(Guid.NewGuid(), 50, 2, 50);
+        lot.Reserve(50, Today, InventoryPackagingKind.Whole);
+        lot.Reserve(10, Today, InventoryPackagingKind.Loose);
+        Assert.Throws<DomainException>(() => lot.AdjustCount(-5, null, whole, loose));
+        Assert.Equal(150, lot.Balance.QuantityOnHand);
+        Assert.Equal(50, lot.Balance.LooseBaseQuantity);
+    }
+
+    [Fact]
     public void Receiving_updates_weighted_average_cost_per_lot()
     {
         // Example from database design §25.

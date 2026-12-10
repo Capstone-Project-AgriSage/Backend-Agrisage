@@ -53,7 +53,9 @@ public class StocktakeAdjustmentDatabaseTests
             var locks = new RowLockService(db);
             var service = new StockAdjustmentService(db, locks, Session.CurrentUser, new StockAdjustmentPosting(db, Clock),
                 new InventoryService(db, Clock, locks), new AuditTrail(db, Session.CurrentUser, Clock));
-            return await service.CreateAsync(new("OTHER", "Rollback-only F4.2 test", lines), Token);
+            var pending = await service.CreateAsync(new("OTHER", "Rollback-only F4.2 test", lines), Token);
+            await service.ApproveAsync(pending.Id, new(), Token);
+            return await new InventoryService(db, Clock, locks).GetMovementAsync(pending.Id, Token);
         }
 
         public Task<StocktakeResponse> Create(bool empty = false) => Stocktake(s => s.CreateAsync(new([ProductId], empty, Tag), Token));
@@ -97,6 +99,107 @@ public class StocktakeAdjustmentDatabaseTests
         db.InventoryLots.AddRange(lots);
         await db.SaveChangesAsync(Token);
         return new(session, store.Id, sp.Id, counter.Id, manager.Id, lots.Select(l => l.Id).ToArray(), clock, tag);
+    }
+
+    [RealDbFact]
+    public async Task Adjustment_requests_wait_for_owner_reject_stale_counts_and_post_once()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        session.CurrentUser.UserId = env.ManagerId;
+        session.CurrentUser.Role = "STORE_OWNER";
+        async Task<T> Call<T>(Func<StockAdjustmentService, Task<T>> action)
+        {
+            await using var db = session.NewContext();
+            var locks = new RowLockService(db);
+            return await action(new StockAdjustmentService(db, locks, session.CurrentUser, new StockAdjustmentPosting(db, env.Clock),
+                new InventoryService(db, env.Clock, locks), new AuditTrail(db, session.CurrentUser, env.Clock)));
+        }
+        async Task<long> OnHand()
+        {
+            await using var db = session.NewContext();
+            return await db.InventoryLotBalances.Where(b => b.InventoryLotId == env.LotIds[0]).Select(b => b.QuantityOnHand).SingleAsync(Token);
+        }
+        await Assert.ThrowsAsync<ConflictException>(() => Call(s => s.CreateAsync(new("LOST", "Stale form", [new(env.LotIds[0], -1, ExpectedQuantity: 11)], Guid.NewGuid()), Token)));
+        var pending = await Call(s => s.CreateAsync(new("LOST", "Counted shortage", [new(env.LotIds[0], -1)], Guid.NewGuid()), Token));
+        Assert.Equal("DRAFT", pending.Status);
+        Assert.Equal(10, await OnHand());
+        session.CurrentUser.Role = "SALES_STAFF";
+        await Assert.ThrowsAsync<ForbiddenException>(() => Call(s => s.ApproveAsync(pending.Id, new(), Token)));
+        session.CurrentUser.Role = "STORE_OWNER";
+        var approved = await Call(s => s.ApproveAsync(pending.Id, new("Checked count"), Token));
+        Assert.Equal("APPROVED", approved.Status);
+        Assert.Equal(9, await OnHand());
+        await Call(s => s.ApproveAsync(pending.Id, new(), Token));
+        Assert.Equal(9, await OnHand());
+        var rejected = await Call(s => s.CreateAsync(new("OTHER", "Incorrect count", [new(env.LotIds[0], -1)], Guid.NewGuid()), Token));
+        await Call(s => s.RejectAsync(rejected.Id, new("Please count again"), Token));
+        Assert.Equal(9, await OnHand());
+        await Assert.ThrowsAsync<ConflictException>(() => Call(s => s.ApproveAsync(rejected.Id, new(), Token)));
+        var stale = await Call(s => s.CreateAsync(new("OTHER", "Old count", [new(env.LotIds[0], -1)], Guid.NewGuid()), Token));
+        await using (var db = session.NewContext())
+        {
+            var lot = await db.InventoryLots.Include(l => l.Balance).SingleAsync(l => l.Id == env.LotIds[0], Token);
+            lot.Reserve(1, BusinessCalendar.Today(env.Clock.UtcNow));
+            await db.SaveChangesAsync(Token);
+        }
+        await Assert.ThrowsAsync<ConflictException>(() => Call(s => s.ApproveAsync(stale.Id, new(), Token)));
+        Assert.Equal(9, await OnHand());
+    }
+
+    [RealDbFact]
+    public async Task Counter_opening_plan_is_atomic_fefo_versioned_and_idempotent()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        session.CurrentUser.UserId = env.ManagerId; session.CurrentUser.Role = "STORE_OWNER";
+        Guid productId, nearId, laterId;
+        await using (var db = session.NewContext())
+        {
+            async Task<Unit> UnitFor(string code)
+            {
+                var unit = await db.Units.SingleOrDefaultAsync(u => u.Code == code, Token);
+                if (unit is null) { unit = new Unit(code, code); db.Units.Add(unit); }
+                return unit;
+            }
+            var kg = await UnitFor("KG"); var bag = await UnitFor("BAG");
+            var category = new Category("OP-" + env.Tag, "Opening plan test");
+            var product = new Product(category.Id, "OP-" + env.Tag, "Opening plan test");
+            product.AddPackaging(kg.Id, 1, true, false, true, "ACTIVE");
+            var pack = product.AddPackaging(bag.Id, 50, false, true, true, "ACTIVE");
+            var sp = new StoreProduct(env.StoreId, product.Id); productId = sp.Id;
+            var today = BusinessCalendar.Today(env.Clock.UtcNow);
+            var near = new InventoryLot(sp.Id, "NEAR-" + env.Tag, expiryDate: today.AddDays(10));
+            var later = new InventoryLot(sp.Id, "LATER-" + env.Tag, expiryDate: today.AddDays(90));
+            nearId = near.Id; laterId = later.Id;
+            var movement = new StockMovement(env.StoreId, "OP-" + env.Tag, StockMovementType.StockIn, env.Clock.UtcNow, env.ManagerId);
+            movement.AddItem(near.Id, near.ReceiveStock(60, 8880)); near.ConfirmPackaging(pack.Id, 50, 1, 10);
+            movement.AddItem(later.Id, later.ReceiveStock(100, 8880)); later.ConfirmPackaging(pack.Id, 50, 2, 0);
+            movement.Post(env.ManagerId, env.Clock.UtcNow);
+            db.AddRange(category, product, sp, near, later, movement); await db.SaveChangesAsync(Token);
+        }
+        async Task<T> Call<T>(Func<LotPackagingService, Task<T>> action)
+        {
+            await using var db = session.NewContext(); var locks = new RowLockService(db);
+            return await action(new LotPackagingService(db, locks, session.CurrentUser, env.Clock,
+                new AuditTrail(db, session.CurrentUser, env.Clock), new InventoryService(db, env.Clock, locks),
+                new AgriSage.Application.Features.Permissions.PermissionEvaluator(db, session.CurrentUser)));
+        }
+        var plan = await Call(s => s.PreviewOpeningAsync(productId, 90, 0, Token));
+        Assert.Equal(new[] { nearId, laterId }, plan.Lines.Select(l => l.LotId));
+        Assert.All(plan.Lines, l => Assert.Equal(1, l.PackageCount));
+        var request = new ExecuteLotOpeningPlan(productId, 90, 0, Guid.NewGuid(), "Counter sale", plan.Lines);
+        var stale = request with { Lines = plan.Lines.Select(l => l with { Version = l.Version + 1 }).ToArray() };
+        await Assert.ThrowsAsync<ConflictException>(() => Call(s => s.ExecuteOpeningAsync(stale, Token)));
+        await Call(s => s.ExecuteOpeningAsync(request, Token));
+        await Call(s => s.ExecuteOpeningAsync(request, Token));
+        await using var verify = session.NewContext();
+        var balances = await verify.InventoryLotBalances.Where(b => b.InventoryLotId == nearId || b.InventoryLotId == laterId).ToDictionaryAsync(b => b.InventoryLotId, Token);
+        Assert.Equal(60, balances[nearId].LooseBaseQuantity); Assert.Equal(0, balances[nearId].WholePackageCount);
+        Assert.Equal(50, balances[laterId].LooseBaseQuantity); Assert.Equal(1, balances[laterId].WholePackageCount);
+        Assert.Equal(160, balances.Values.Sum(b => b.QuantityOnHand));
+        Assert.Equal(160 * 8880, balances.Values.Sum(b => b.TotalCostValue));
+        Assert.Equal(2, await verify.AuditLogs.CountAsync(a => a.Action == "LOT_PACKAGING_OPEN" && (a.EntityId == nearId || a.EntityId == laterId), Token));
     }
 
     [RealDbFact]

@@ -44,12 +44,12 @@ public class SalesReturnDatabaseTests
     {
         public ReturnItemRequest Line(long quantity) => new(OrderItem, quantity, "OTHER", Allocation, Allocation is null ? SaleItem : null);
         public CreateReturnRequest CustomerRequest(long quantity) => new(Order, [Line(quantity)], CollectionMethod: "STAFF_PICKUP",
-            PickupAddress: new("Khách kiểm thử", "0901234567", "Ấp kiểm thử", "Cần Thơ"));
+            PickupAddress: new("Khách kiểm thử", "0901234567", "Ấp kiểm thử", "Cần Thơ"), EvidenceImageUrl: Api.ReturnEvidenceFixture.Url);
         private (SalesReturnService Staff, MySalesReturnService My) Services(AgriSageDbContext db, IDebtReturnPosting? debt)
         {
             var clock = new Clock(); var source = new ReturnSources(db); var queries = new SalesReturnQueries(db, source, clock);
             var service = new SalesReturnService(db, new RowLockService(db), Session.CurrentUser, clock,
-                new AuditTrail(db, Session.CurrentUser, clock), queries, source, debt ?? new StubDebtReturnPosting());
+                new AuditTrail(db, Session.CurrentUser, clock), queries, source, debt ?? new StubDebtReturnPosting(), proofUrls: Api.ReturnEvidenceFixture.ProofUrls());
             return (service, new(db, Session.CurrentUser, service, queries));
         }
         public async Task<T> Run<T>(Func<SalesReturnService, Task<T>> call, IDebtReturnPosting? debt = null)
@@ -152,7 +152,7 @@ public class SalesReturnDatabaseTests
             db.AddRange(address, driver, member); await db.SaveChangesAsync(Token);
             addressId = address.Id; driverId = member.Id;
         }
-        var request = new CreateReturnRequest(env.Order, [env.Line(3)], CollectionMethod: "STAFF_PICKUP", PickupAddressId: addressId);
+        var request = new CreateReturnRequest(env.Order, [env.Line(3)], CollectionMethod: "STAFF_PICKUP", PickupAddressId: addressId, EvidenceImageUrl: Api.ReturnEvidenceFixture.Url);
         await Assert.ThrowsAsync<BusinessRuleException>(() => other.My(s => s.CreateAsync(request with { OrderId = other.Order, Items = [other.Line(3)] }, Token)));
         var r = await env.My(s => s.CreateAsync(request, Token));
         Assert.Equal("Original farm", r.Collection!.Address!.AddressLine); Assert.Null(r.Collection.AssignedTo);
@@ -205,7 +205,7 @@ public class SalesReturnDatabaseTests
         Assert.Equal(BusinessCalendar.Today(DateTimeOffset.UtcNow).AddDays(-1), item.ReturnDeadline);
         var refused = await Assert.ThrowsAsync<BusinessRuleException>(() => old.Create(old.Line(3)));
         Assert.Contains("return window", refused.Message);
-        await Assert.ThrowsAsync<BusinessRuleException>(() => old.My(s => s.CreateAsync(new(old.Order, [old.Line(3)]), Token)));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => old.My(s => s.CreateAsync(old.CustomerRequest(3), Token)));
 
         var recent = await Prepare(session, delivery: true, receivedAt: DateTimeOffset.UtcNow.AddDays(-7));
         var open = await recent.My(s => s.ReturnableAsync(recent.Order, Token));
@@ -354,7 +354,7 @@ public class SalesReturnDatabaseTests
     {
         await using var session = await RealDb.Session.StartAsync();
         var env = await Prepare(session);
-        await Assert.ThrowsAsync<BusinessRuleException>(() => env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token)));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)], EvidenceImageUrl: Api.ReturnEvidenceFixture.Url), Token)));
         var recorded = await env.Run(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token));
         Assert.Equal("STORE_DROP_OFF", recorded.Collection!.Method);
     }
@@ -370,7 +370,7 @@ public class SalesReturnDatabaseTests
         await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.GetAsync(r.Id, Token)));
         await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.CancelAsync(r.Id, new("Wrong owner"), Token)));
         await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.ReturnableAsync(own.Order, Token)));
-        await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.CreateAsync(new(own.Order, [own.Line(1)]), Token)));
+        await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.CreateAsync(own.CustomerRequest(1), Token)));
         var cancelled = await own.My(s => s.CancelAsync(r.Id, new("No longer needed"), Token)); Assert.Equal("CANCELLED", cancelled.Status);
         var next = await own.My(s => s.CreateAsync(own.CustomerRequest(3), Token)); await own.Run(s => s.ApproveAsync(next.Id, Token));
         await Assert.ThrowsAsync<BusinessRuleException>(() => own.My(s => s.CancelAsync(next.Id, new("Too late"), Token)));

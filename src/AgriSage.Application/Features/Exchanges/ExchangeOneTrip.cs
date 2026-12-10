@@ -131,9 +131,9 @@ public sealed class ExchangeOneTrip(IAgriSageDbContext db, IRowLockService locks
             newValues: new { e.Status, e.Difference, e.ReplacementOrderId, decidedBy, debtAdjustment = r.TotalDebtAdjustment, refundPending = rest > 0 && CashDue(e) != rest ? rest : 0m });
     }
 
-    // The delivery attempt failed with EXCHANGE_REFUSED and the delivery note is cancelled: nothing is exchanged.
+    // Nothing is exchanged. Issued goods stay with the driver until staff receive them; only then is the replacement voided.
     public async Task RefuseAtDoorAsync(SalesExchange e, Guid decidedBy, string reason, string proofUrl, Guid actor,
-        CancellationToken token)
+        CancellationToken token, bool awaitingStockReturn = false)
     {
         var now = clock.UtcNow;
         await locks.LockOrderAsync(e.OrderId, token);
@@ -141,7 +141,8 @@ public sealed class ExchangeOneTrip(IAgriSageDbContext db, IRowLockService locks
         var r = await db.SalesReturns.Include(x => x.Items).Include(x => x.Refunds).Include(x => x.Pickups)
             .SingleAsync(x => x.Id == e.SalesReturnId, token);
         var text = "Không đổi hàng: hàng cũ không đạt khi kiểm tra tại nhà. " + reason;
-        await VoidReplacementAsync(e, actor, now, text, false, token, deliveryCancelled: true);
+        if (!awaitingStockReturn)
+            await VoidReplacementAsync(e, actor, now, text, false, token, deliveryCancelled: true);
         e.RefuseAtDoor(decidedBy, reason, proofUrl);
         r.Cancel(actor, now, text);
         audit.Record("EXCHANGE_REFUSED_AT_DOOR", "EXCHANGE", e.Id, e.StoreId,

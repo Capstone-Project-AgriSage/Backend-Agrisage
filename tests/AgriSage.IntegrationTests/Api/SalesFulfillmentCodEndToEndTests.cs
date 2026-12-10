@@ -152,10 +152,13 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
             secondNote = firstNote;
         }
 
-        // A driver's legacy "start" retry returns the handover-created attempt, rather than creating a second one.
+        // Dispatch hands the goods over but never starts the trip: the driver starts it. A repeated start (lost
+        // response) returns the running attempt rather than creating a second one.
+        Assert.Equal(0, note.GetProperty("attempts").GetArrayLength());
         var started = await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts", new { }, token), token);
         var attemptId = started.GetProperty("id").GetGuid();
-        if (!legacy) Assert.Equal(attemptId, note.GetProperty("attempts")[0].GetProperty("id").GetGuid());
+        var startedAgain = await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts", new { }, token), token);
+        Assert.Equal(attemptId, startedAgain.GetProperty("id").GetGuid());
         var allocations = note.GetProperty("items")[0].GetProperty("allocations").EnumerateArray().Where(a => a.GetProperty("status").GetString() is not ("RELEASED" or "CANCELLED")).ToArray();
         if (codTransfer)
         {
@@ -209,7 +212,9 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
                 targetId = retry.GetProperty("id").GetGuid();
             }
             var next = await OkAsync(await owner.PostAsync($"/api/deliveries/{targetId}/dispatch", null, token), token);
-            var nextAttempt = next.GetProperty("attempts").EnumerateArray().Last().GetProperty("id").GetGuid();
+            Assert.DoesNotContain(next.GetProperty("attempts").EnumerateArray(), a => a.GetProperty("status").GetString() == "IN_PROGRESS");
+            var nextAttempt = (await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{targetId}/attempts", new { }, token), token))
+                .GetProperty("id").GetGuid();
             var nextAllocation = next.GetProperty("items")[0].GetProperty("allocations").EnumerateArray().First(a => a.GetProperty("status").GetString() is not ("RELEASED" or "CANCELLED")).GetProperty("id").GetGuid();
             await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{targetId}/attempts/{nextAttempt}/complete", new
             {

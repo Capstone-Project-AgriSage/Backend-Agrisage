@@ -33,6 +33,9 @@ public sealed class DeliveryAttemptService(
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
         var delivery = await LockAndLoadAsync(actor, deliveryId, cancellationToken);
+        if (await context.SalesExchanges.AnyAsync(e => e.ReplacementOrderId == delivery.OrderId && e.OneTrip
+            && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Rejected, cancellationToken))
+            throw new BusinessRuleException("The exchange was refused; return the goods to the store.");
         var memberId = await access.MemberIdAsync(actor, cancellationToken);
 
         // No items = everything still undelivered on the delivery.
@@ -210,10 +213,14 @@ public sealed class DeliveryAttemptService(
             // Nothing is exchanged: the note ends here, the replacement order and the exchange are cancelled.
             var reason = Texts.Clean(request.Note)!;
             var before = delivery.Status;
-            delivery.Cancel(actor.UserId, now, "Không đổi hàng: " + reason);
-            audit.Record("DELIVERY_CANCELLED", "DELIVERY", delivery.Id, delivery.StoreId,
-                new { status = EnumText.Format(before) }, new { status = EnumText.Format(delivery.Status) }, reason);
-            await oneTrip.RefuseAtDoorAsync(exchange, decidedBy!.Value, reason, refusalProof!, actor.UserId, cancellationToken);
+            var awaitingReturn = delivery.IssueStockMovementId is not null && delivery.StockReturnedAt is null;
+            if (!awaitingReturn)
+            {
+                delivery.Cancel(actor.UserId, now, "Không đổi hàng: " + reason);
+                audit.Record("DELIVERY_CANCELLED", "DELIVERY", delivery.Id, delivery.StoreId,
+                    new { status = EnumText.Format(before) }, new { status = EnumText.Format(delivery.Status) }, reason);
+            }
+            await oneTrip.RefuseAtDoorAsync(exchange, decidedBy!.Value, reason, refusalProof!, actor.UserId, cancellationToken, awaitingReturn);
         }
         else
         {

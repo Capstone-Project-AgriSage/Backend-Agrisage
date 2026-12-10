@@ -120,6 +120,40 @@ public sealed class DeliveryService(
                 .OrderBy(c => expiries.GetValueOrDefault(c.Line.InventoryLotId) ?? DateOnly.MaxValue)
                 .ThenBy(c => c.Line.InventoryLotId)
                 .ToList();
+            // A write-off can leave less reserved than the outstanding order quantity. Staff selecting
+            // replacement lots may reserve the missing quantity while creating the new delivery.
+            if (candidates.Sum(c => c.Free) < planned && line.Lots is { Count: > 0 })
+            {
+                if (permissions is not null && !await permissions.HasAsync("DELIVERIES.UPDATE", cancellationToken))
+                    throw new ForbiddenException("DELIVERIES.UPDATE is required.");
+                if (line.Lots.Sum(l => l.BaseQuantity) != planned)
+                    throw new BusinessRuleException("Selected lots must cover the planned quantity.");
+                var selectedIds = line.Lots.Select(l => l.InventoryLotId).Distinct().ToList();
+                await locks.LockLotBalancesAsync(selectedIds, cancellationToken);
+                var selectedLots = await context.InventoryLots.Include(l => l.Balance)
+                    .Where(l => selectedIds.Contains(l.Id)).ToDictionaryAsync(l => l.Id, cancellationToken);
+                var modes = await AgriSage.Application.Features.Inventory.LotPackagingPolicy.LoadAsync(context,
+                    [orderItem.StoreProductId], cancellationToken);
+                var missing = planned - candidates.Sum(c => c.Free);
+                foreach (var selected in line.Lots)
+                {
+                    if (!selectedLots.TryGetValue(selected.InventoryLotId, out var lot)
+                        || lot.StoreProductId != orderItem.StoreProductId || !lot.IsEligibleForSale(BusinessCalendar.Today(now)))
+                        throw new BusinessRuleException("Selected replacement lot is not sellable for this product.");
+                    var extra = Math.Min(missing, Math.Max(0, selected.BaseQuantity
+                        - candidates.Where(c => c.Line.InventoryLotId == lot.Id).Sum(c => c.Free)));
+                    if (extra <= 0) continue;
+                    var kind = AgriSage.Application.Features.Inventory.LotPackagingPolicy.Kind(lot, orderItem.ProductPackagingId,
+                        orderItem.ConversionToBaseSnapshot, modes);
+                    lot.Reserve(extra, BusinessCalendar.Today(now), kind);
+                    var reserved = reservation.ReserveMore(orderItem.Id, lot.Id, extra, kind);
+                    var existingIndex = candidates.FindIndex(c => c.Line.Id == reserved.Id);
+                    if (existingIndex >= 0) candidates[existingIndex] = (reserved, candidates[existingIndex].Free + extra);
+                    else candidates.Add((reserved, extra));
+                    missing -= extra;
+                    if (missing == 0) break;
+                }
+            }
             if (candidates.Sum(c => c.Free) < planned)
             {
                 errors[$"items[{index}]"] =
@@ -411,6 +445,9 @@ public sealed class DeliveryService(
             .SingleOrDefaultAsync(cancellationToken) ?? throw new NotFoundException("Delivery", id);
         await locks.LockOrderAsync(orderId, cancellationToken);
         var delivery = await LockAndLoadAsync(actor, id, cancellationToken);
+        if (await context.SalesExchanges.AnyAsync(e => e.ReplacementOrderId == orderId && e.OneTrip
+            && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Rejected, cancellationToken))
+            throw new BusinessRuleException("The exchange was refused; receive the driver's goods before closing the delivery.");
         if (delivery.Status == DeliveryStatus.OutForDelivery) return await queries.GetAsync(id, cancellationToken);
         // An open incident is a decision the store still owes (FLOW_2 §8): no trip leaves until it is resolved.
         var open = await context.DeliveryIncidents.AsNoTracking()
@@ -439,11 +476,8 @@ public sealed class DeliveryService(
             delivery.LinkIssueStockMovement(result.Movement.Id);
             order.MarkOutForDelivery();
         }
-        // Handover starts the trip; the driver need not confirm a redundant start step.
-        if (delivery.IssueStockMovementId is not null)
-            delivery.StartAttempt(delivery.AssignedToMemberId!.Value, clock.UtcNow,
-                delivery.Items.SelectMany(i => i.LotAllocations).Where(a => !a.IsDeleted && a.UndeliveredQuantity > 0)
-                    .ToDictionary(a => a.Id, a => a.UndeliveredQuantity));
+        // Dispatch hands the goods to the driver; the driver starts the attempt in the app (FE_GUIDE_FLOW_2 D2), which
+        // records the real departure time and starts the live location sharing.
         audit.Record("DELIVERY_DISPATCHED", "DELIVERY", delivery.Id, delivery.StoreId,
             new { status = EnumText.Format(before) }, new { status = EnumText.Format(delivery.Status) });
         await SaveAsync(cancellationToken);

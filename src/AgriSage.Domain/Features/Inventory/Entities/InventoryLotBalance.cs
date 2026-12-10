@@ -59,6 +59,28 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
 
     private void InvalidatePackaging() { WholePackageCount = null; LooseBaseQuantity = null; }
 
+    internal LotBalanceChange AdjustCount(long delta, decimal? unitCost, long? whole, long? loose)
+    {
+        var packaging = StockPackagingId;
+        var conversion = StockPackagingConversion;
+        if (whole.HasValue || loose.HasValue)
+        {
+            if (!PackagingConfirmed || whole is null or < 0 || loose is null or < 0
+                || (decimal)whole * conversion + loose != (decimal)QuantityOnHand + delta
+                || (decimal)whole * conversion < WholeReservedBaseQuantity
+                || loose < QuantityReserved - WholeReservedBaseQuantity)
+                throw new DomainException("Số đếm bao nguyên và hàng lẻ không hợp lệ hoặc thấp hơn số đang giữ.");
+        }
+        var change = delta > 0 ? Increase(delta, unitCost ?? AverageUnitCost
+            ?? throw new DomainException("Cần giá vốn khi tăng tồn lô trống.")) : DecreaseAtAverageCost(-delta, false);
+        if (whole.HasValue)
+        {
+            StockPackagingId = packaging; StockPackagingConversion = conversion;
+            WholePackageCount = whole; LooseBaseQuantity = loose;
+        }
+        return change;
+    }
+
     private void EnsurePackagingQuantity(long quantity, InventoryPackagingKind kind, bool reserved)
     {
         if (kind is InventoryPackagingKind.Base or InventoryPackagingKind.Unverified)

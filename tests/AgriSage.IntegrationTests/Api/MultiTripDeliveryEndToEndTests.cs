@@ -104,6 +104,15 @@ public sealed class MultiTripDeliveryEndToEndTests(StaffHttpTests.StaffApiFactor
         {
             reasonCode = "DAMAGED", note = "Chai bể khi giao (sự cố giao hàng)", lines = new[] { new { inventoryLotId = e.LotId, quantityDeltaBase = -1L } },
         }, token), token);
+        Assert.Equal("DRAFT", adjustment.GetProperty("status").GetString());
+        // A draft cannot resolve an incident; the owner must first approve the physical write-off.
+        using (var unapproved = await owner.PostAsJsonAsync($"/api/deliveries/{tripOneId}/incidents/{Id(incident)}/resolve", new
+        {
+            resolutionType = "WRITE_OFF", resolutionNote = "Awaiting owner approval", relatedStockMovementId = Id(adjustment),
+        }, token)) Assert.Equal(HttpStatusCode.UnprocessableEntity, unapproved.StatusCode);
+        var approved = await OkAsync(await owner.PostAsJsonAsync($"/api/inventory/adjustments/{Id(adjustment)}/approve",
+            new { note = "Đã đối chiếu chai bể" }, token), token);
+        Assert.Equal("APPROVED", approved.GetProperty("status").GetString());
         var resolved = await OkAsync(await owner.PostAsJsonAsync($"/api/deliveries/{tripOneId}/incidents/{Id(incident)}/resolve", new
         {
             resolutionType = "WRITE_OFF", resolutionNote = "Hủy chai bể, giao chai khác", relatedStockMovementId = Id(adjustment),

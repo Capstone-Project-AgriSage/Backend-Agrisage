@@ -172,7 +172,16 @@ public sealed class DeliveryIncidentService(
         var item = delivery.Items.Where(i => !i.IsDeleted).FirstOrDefault(i => i.LotAllocations.Any(a => a.Id == allocationId && !a.IsDeleted))
             ?? throw new BusinessRuleException("The lot allocation is not part of this delivery.");
         var allocation = item.LotAllocations.Single(a => a.Id == allocationId);
-        if (quantity > allocation.UndeliveredQuantity)
+        if (delivery.StockReturnedAt is not null
+            && (incident.DeliveryItemLotAllocationId is null || incident.AffectedBaseQuantity is null))
+            throw new BusinessRuleException("Returned goods inspection requires an incident with its lot allocation and affected quantity.");
+        var availableForInspection = delivery.StockReturnedAt is not null
+            ? allocation.ReleasedBaseQuantity - await context.DeliveryIncidents
+                .Where(i => i.DeliveryId == deliveryId && i.DeliveryItemLotAllocationId == allocationId
+                    && i.Status == DeliveryIncidentStatus.Resolved && i.RelatedStockMovementId != null)
+                .SumAsync(i => i.AffectedBaseQuantity ?? 0, cancellationToken)
+            : allocation.UndeliveredQuantity;
+        if (quantity > availableForInspection)
         {
             throw new BusinessRuleException(
                 $"Only {allocation.UndeliveredQuantity} base units of that lot are still on this delivery; {quantity} cannot be written off.");
@@ -194,7 +203,33 @@ public sealed class DeliveryIncidentService(
 
         var reason = $"Hàng hỏng trên phiếu giao {delivery.DeliveryNumber}";
         DeliveryIncidentResolutionType resolution;
-        if (replacementLotId is { } replacementId)
+        if (delivery.StockReturnedAt is not null)
+        {
+            // The old delivery is closed. Adjust its physically returned goods and the order reservation;
+            // a later delivery note will allocate sound goods from that reservation.
+            var reservation = await OpenReservationAsync(orderId, cancellationToken);
+            var line = ReservationLine(reservation, allocation, item.OrderItemId);
+            if (replacementLotId is { } returnedReplacement)
+            {
+                if (!lots.TryGetValue(returnedReplacement, out var replacementLot)
+                    || replacementLot.StoreProductId != damagedLot.StoreProductId || !replacementLot.IsEligibleForSale(today))
+                    throw new BusinessRuleException("The replacement lot is not sellable for this product.");
+                replacementLot.Reserve(quantity, today);
+                reservation.ReserveMore(item.OrderItemId, returnedReplacement, quantity);
+                reservation.Release(line.Id, quantity, actor.UserId, now, reason);
+                damagedLot.ReleaseReservation(quantity);
+                resolution = DeliveryIncidentResolutionType.ReplaceGoods;
+            }
+            else if (damagedLot.IsEligibleForSale(today) && damagedLot.Balance.AvailableQuantity >= quantity)
+                resolution = DeliveryIncidentResolutionType.ReplaceGoods;
+            else
+            {
+                reservation.Release(line.Id, quantity, actor.UserId, now, reason);
+                damagedLot.ReleaseReservation(quantity);
+                resolution = DeliveryIncidentResolutionType.WriteOff;
+            }
+        }
+        else if (replacementLotId is { } replacementId)
         {
             if (!lots.TryGetValue(replacementId, out var replacementLot))
             {
@@ -356,7 +391,7 @@ public sealed class DeliveryIncidentService(
 
     private static InventoryReservationItem ReservationLine(InventoryReservation reservation, DeliveryItemLotAllocation allocation, Guid orderItemId) =>
         (allocation.InventoryReservationItemId is { } lineId
-            ? reservation.Items.FirstOrDefault(i => i.Id == lineId && !i.IsDeleted)
+            ? reservation.Items.FirstOrDefault(i => i.Id == lineId && !i.IsDeleted && i.RemainingQuantity > 0)
             : null)
         ?? reservation.Items.FirstOrDefault(i => !i.IsDeleted && i.OrderItemId == orderItemId && i.InventoryLotId == allocation.InventoryLotId
             && i.RemainingQuantity > 0)

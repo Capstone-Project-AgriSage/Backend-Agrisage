@@ -379,7 +379,8 @@ public class LotPackagingDatabaseTests
         await using(var db = Db(f.Actor)) {
             var locks = new RowLockService(db);
             var service = new StockAdjustmentService(db, locks, f.Actor, new StockAdjustmentPosting(db, Clock), Inventory(db), new AuditTrail(db, f.Actor, Clock));
-            await service.CreateAsync(new("MANUAL_CORRECTION", "Unclassified inflow", [new(f.Lot, 5, 12500)], Guid.NewGuid()), Token);
+            var pending = await service.CreateAsync(new("MANUAL_CORRECTION", "Unclassified inflow", [new(f.Lot, 5, 12500)], Guid.NewGuid()), Token);
+            await service.ApproveAsync(pending.Id, new(), Token);
         }
         var after = await Read(f);
         Assert.False(after.Packaging!.Confirmed); Assert.Null(after.Packaging.WholePackageCount);
