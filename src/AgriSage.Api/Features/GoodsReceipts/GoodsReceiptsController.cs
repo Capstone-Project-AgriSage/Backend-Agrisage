@@ -155,7 +155,7 @@ public sealed class GoodsReceiptsController(IGoodsReceiptService service, IGoods
         [FromServices] GoodsReceiptCorrections corrections, CancellationToken token) =>
         corrections.PostAsync(id, request, reverse: false, token);
 
-    [HttpPost("{id:guid}/rejected-returns"), Authorize(Roles = ApiRoles.Manage)]
+    [HttpPost("{id:guid}/rejected-returns"), Authorize(Roles = ApiRoles.Operate)]
     public Task<GoodsReceiptResponse> ReturnRejected(Guid id, RejectedGoodsReturnRequest request,
         [FromServices] RejectedGoodsReturns returns, CancellationToken token) => returns.PostAsync(id, request, token);
 

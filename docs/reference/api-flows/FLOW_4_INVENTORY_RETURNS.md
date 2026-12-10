@@ -440,7 +440,7 @@ column is advisory and recalculated by the server. Legacy files treat omitted re
 New templates label the physical count `Thực nhận (gồm hàng lỗi)` so earlier servers reject the
 new format rather than silently importing defective quantities. Deploy the quality migration and backend first.
 
-`POST /api/goods-receipts/{id}/rejected-returns` (`GOODS_RECEIPTS.CONFIRM`, Manage roles) handles
+`POST /api/goods-receipts/{id}/rejected-returns` (`GOODS_RECEIPTS.UPDATE`, Operate roles) handles
 only rejected goods from a confirmed receipt. Body: `{operationKey, reason, resolution: RETURN|REPLACEMENT,
 lines: [{receiptItemId, quantity}]}`. Quantity is in the original purchase packaging (e.g. bags), not base units.
 Optional `expectedOn` (yyyy-MM-dd) schedules replacement delivery, only for REPLACEMENT and not before today.
