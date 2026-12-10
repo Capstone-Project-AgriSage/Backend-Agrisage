@@ -166,7 +166,7 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
 
         // The driver cannot cancel; the store cancels the note, then the rest of the line.
         Assert.Equal(HttpStatusCode.Forbidden, (await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/cancel", new { reason = "Không giao được" }, token)).StatusCode);
-        await OkAsync(await owner.PostAsJsonAsync($"/api/deliveries/{deliveryId}/cancel", new { reason = "Khách không nhận phần còn lại" }, token), token);
+        await OkAsync(await owner.PostAsJsonAsync($"/api/deliveries/{deliveryId}/receive-remainder", new { reason = "Khách không nhận phần còn lại", receivedAll = true }, token), token);
         Assert.Equal(2, (await BalanceAsync(e, token)).Reserved); // the order still holds the remainder until it is cancelled
         var order = await OkAsync(await owner.PostAsJsonAsync($"/api/orders/{orderId}/items/{orderItemId}/cancel-remaining",
             new { reason = "Khách không nhận phần còn lại" }, token), token);
@@ -193,12 +193,14 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
         using var farmer = await host.ClientAsync(e.FarmerUserId, "FARMER", token);
         using var staff = await host.ClientAsync(staffId, "SALES_STAFF", token);
         var orderId = await PickedUpCreditOrderAsync(owner, farmer, e, 2, token);
+        var evidence = await ReturnEvidenceFixture.UploadAsync(farmer, token);
         async Task<JsonElement> RequestAsync()
         {
             var source = (await OkAsync(await farmer.GetAsync($"/api/me/orders/{orderId}/returnable", token), token)).GetProperty("items")[0];
             Assert.Equal(2, source.GetProperty("sources")[0].GetProperty("returnableBaseQuantity").GetInt64());
             return await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns", new
             {
+                evidenceImageUrl = evidence,
                 orderId,
                 items = new[]
                 {

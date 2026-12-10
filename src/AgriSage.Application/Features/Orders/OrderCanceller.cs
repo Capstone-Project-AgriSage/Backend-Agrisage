@@ -33,14 +33,15 @@ public sealed class OrderCanceller(
                 "Đơn thay thế của đổi hàng không thể hủy; nếu giao không thành công, hãy giao lại.");
         }
 
-        if (await context.Deliveries.AnyAsync(d => d.OrderId == order.Id && d.IssueStockMovementId != null
-            && d.StockReturnedAt == null && d.Items.Any(i => i.PlannedBaseQuantity > i.DeliveredBaseQuantity + i.CancelledBaseQuantity), cancellationToken))
-            throw new AgriSage.Application.Common.Exceptions.BusinessRuleException("Receive undelivered goods from the driver before cancellation.");
         var notes = await context.Deliveries.Include(d => d.Items).ThenInclude(i => i.LotAllocations)
-            .Include(d => d.Attempts).Where(d => d.OrderId == order.Id
-                && d.Status != AgriSage.Domain.Features.Deliveries.Enums.DeliveryStatus.Delivered
-                && d.Status != AgriSage.Domain.Features.Deliveries.Enums.DeliveryStatus.Cancelled).ToListAsync(cancellationToken);
-        foreach (var note in notes) { await locks.LockDeliveryAsync(note.Id, cancellationToken); note.Cancel(actorId, at, reason); }
+            .Include(d => d.Attempts).Where(d => d.OrderId == order.Id).ToListAsync(cancellationToken);
+        // Use the tracked state: physical receipt and cancellation may be steps of this same transaction.
+        if (notes.Any(d => d.IssueStockMovementId != null && d.StockReturnedAt == null
+            && d.Items.Any(i => i.PlannedBaseQuantity > i.DeliveredBaseQuantity + i.CancelledBaseQuantity)))
+            throw new AgriSage.Application.Common.Exceptions.BusinessRuleException("Receive undelivered goods from the driver before cancellation.");
+        foreach (var note in notes.Where(d => d.Status != AgriSage.Domain.Features.Deliveries.Enums.DeliveryStatus.Delivered
+            && d.Status != AgriSage.Domain.Features.Deliveries.Enums.DeliveryStatus.Cancelled))
+        { await locks.LockDeliveryAsync(note.Id, cancellationToken); note.Cancel(actorId, at, reason); }
         order.Cancel(actorId, at, reason);
         if (order.FarmerProfileId is { } farmer) await locks.LockFarmerProfileAsync(farmer, cancellationToken);
 

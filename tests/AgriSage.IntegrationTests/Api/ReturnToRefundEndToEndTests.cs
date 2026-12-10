@@ -57,8 +57,10 @@ public sealed class ReturnToRefundEndToEndTests(StaffHttpTests.StaffApiFactory f
         var source = returnable.GetProperty("items")[0].GetProperty("sources")[0];
         Assert.Equal(e.LotId, source.GetProperty("inventoryLotId").GetGuid());
         Assert.Equal(4, source.GetProperty("returnableBaseQuantity").GetInt64());
-        object Request(long quantity) => new
+        var evidence = await ReturnEvidenceFixture.UploadAsync(farmer, token);
+        object Request(long quantity, string? evidenceUrl = null) => new
         {
+            evidenceImageUrl = evidenceUrl,
             orderId,
             items = new[]
             {
@@ -72,9 +74,13 @@ public sealed class ReturnToRefundEndToEndTests(StaffHttpTests.StaffApiFactory f
             collectionMethod = "STAFF_PICKUP",
             pickupAddress = new { recipientName = "Khách kiểm thử", recipientPhone = "0912345678", addressLine = "Ấp 4", province = "Cần Thơ" },
         };
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns", Request(5), token)).StatusCode);
-        var requested = await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns", Request(2), token), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns", Request(2), token)).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns", Request(2, "https://elsewhere.test/photo.jpg"), token)).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns", Request(5, evidence), token)).StatusCode);
+        var requested = await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns", Request(2, evidence), token), token);
         var returnId = requested.GetProperty("id").GetGuid();
+        var ownerView = await OkAsync(await owner.GetAsync($"/api/returns/{returnId}", token), token);
+        Assert.Equal(evidence, ownerView.GetProperty("evidenceImageUrl").GetString());
         Assert.Equal("REQUESTED", requested.GetProperty("status").GetString());
 
         // Only the owner approves; staff receive and inspect; the owner completes the inspection.

@@ -29,7 +29,8 @@ public sealed class ReceiveDeliveryRemainderValidator : AbstractValidator<Receiv
 }
 
 public sealed class DeliveryPreparationService(IAgriSageDbContext db, DeliveryAccess access, IRowLockService locks,
-    IDateTimeProvider clock, AuditTrail audit, DeliveryQueries queries, IPayOsPaymentService payOs)
+    IDateTimeProvider clock, AuditTrail audit, DeliveryQueries queries, IPayOsPaymentService? payOs,
+    AgriSage.Application.Features.Exchanges.ExchangeOneTrip? oneTrip = null)
 {
     // Uses delivery permissions rather than exposing the staff-administration API to sales staff.
     public async Task<IReadOnlyList<DeliveryStaffReference>> DriversAsync(CancellationToken token)
@@ -64,7 +65,8 @@ public sealed class DeliveryPreparationService(IAgriSageDbContext db, DeliveryAc
         if (delivery.Status != DeliveryStatus.OutForDelivery) throw new BusinessRuleException("COD payment is for an active trip.");
         var info = await CodService.PaymentInfoAsync(db, delivery, token);
         if (info.SettlementType != "COD" || info.AmountToCollect <= 0) throw new BusinessRuleException("There is no COD to collect.");
-        return await payOs.CreateAsync(new("ORDER_PAYMENT", delivery.OrderId, info.AmountToCollect), token);
+        return await (payOs ?? throw new BusinessRuleException("COD payment is unavailable."))
+            .CreateAsync(new("ORDER_PAYMENT", delivery.OrderId, info.AmountToCollect), token);
     }
 
     // Receives goods physically back, then closes the old note. No cancellation path silently increases on-hand stock.
@@ -90,12 +92,14 @@ public sealed class DeliveryPreparationService(IAgriSageDbContext db, DeliveryAc
         await locks.LockLotBalancesAsync(ids, token);
         var lots = await db.InventoryLots.Include(l => l.Balance).Where(l => ids.Contains(l.Id)).ToDictionaryAsync(l => l.Id, token);
         var order = await db.Orders.Include(o => o.Items).SingleAsync(o => o.Id == orderId, token);
+        var refusedExchange = await db.SalesExchanges.SingleOrDefaultAsync(e => e.ReplacementOrderId == orderId
+            && e.OneTrip && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Rejected, token);
         var reservation = await db.InventoryReservations.Include(r => r.Items).SingleOrDefaultAsync(r => r.OrderId == orderId
             && (r.Status == InventoryReservationStatus.Active || r.Status == InventoryReservationStatus.PartiallyConsumed), token);
         if (reservation is null)
         {
             reservation = new InventoryReservation(actor.StoreId, orderId, actor.UserId, clock.UtcNow);
-            db.InventoryReservations.Add(reservation);
+            if (refusedExchange is null) db.InventoryReservations.Add(reservation);
         }
         var movement = new StockMovement(actor.StoreId, await DocumentNumbers.NextMovementNumberAsync(db,
             BusinessCalendar.Today(clock.UtcNow), token), StockMovementType.ReturnIn, clock.UtcNow, actor.UserId,
@@ -116,7 +120,7 @@ public sealed class DeliveryPreparationService(IAgriSageDbContext db, DeliveryAc
                 : lot.ReceiveStock(a.UndeliveredQuantity, unitCost);
             movement.AddItem(lot.Id, change);
             // Returned expired/blocked goods remain in stock, unavailable for sale. They are never reserved again.
-            if (lot.IsEligibleForSale(BusinessCalendar.Today(clock.UtcNow)))
+            if (refusedExchange is null && lot.IsEligibleForSale(BusinessCalendar.Today(clock.UtcNow)))
             {
                 lot.Reserve(a.UndeliveredQuantity, BusinessCalendar.Today(clock.UtcNow), kind);
                 reservation.ReserveMore(line.Id, lot.Id, a.UndeliveredQuantity, kind);
@@ -126,6 +130,9 @@ public sealed class DeliveryPreparationService(IAgriSageDbContext db, DeliveryAc
         db.StockMovements.Add(movement);
         delivery.Cancel(actor.UserId, clock.UtcNow, request.Reason.Trim());
         order.ResumePreparationAfterReturn();
+        if (refusedExchange is not null)
+            await (oneTrip ?? throw new BusinessRuleException("Exchange return settlement is unavailable."))
+                .VoidReplacementAsync(refusedExchange, actor.UserId, clock.UtcNow, request.Reason.Trim(), false, token, deliveryCancelled: true);
         audit.Record("DELIVERY_STOCK_RETURNED", "DELIVERY", id, actor.StoreId,
             newValues: new { movement.Id, movement.MovementNumber }, reason: request.Reason.Trim());
         await db.SaveChangesAsync(token);
