@@ -25,7 +25,7 @@ public sealed class CustomerGroupService(IAgriSageDbContext context, IDateTimePr
             query = query.Where(g => g.Code.ToLower().Contains(term) || g.Name.ToLower().Contains(term));
         }
         var count = await query.LongCountAsync(token);
-        var groups = await query.OrderBy(g => g.Priority).ThenBy(g => g.Name).ThenBy(g => g.Id)
+        var groups = await query.OrderByDescending(g => g.IsActive).ThenBy(g => g.Priority).ThenBy(g => g.Name).ThenBy(g => g.Id)
             .Skip(request.Skip).Take(request.PageSize).ToListAsync(token);
         return new PagedResult<CustomerGroupResponse>(await ResponsesAsync(groups, token), request.Page, request.PageSize, count);
     }

@@ -11150,6 +11150,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("deleted_by");
 
+                    b.Property<string>("EvidenceImageUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("evidence_image_url");
+
                     b.Property<Guid?>("FarmerProfileId")
                         .HasColumnType("uuid")
                         .HasColumnName("farmer_profile_id");

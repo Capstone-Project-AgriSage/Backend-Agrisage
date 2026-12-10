@@ -83,6 +83,22 @@ public sealed class FilesController(IProductImageService images, IDeliveryProofS
         return StatusCode(StatusCodes.Status201Created, response);
     }
 
+    // A Farmer must attach this before requesting a return. It uses the same validated, private proof-photo storage
+    // as delivery evidence, but is kept separate so customers cannot call the staff delivery endpoint.
+    [HttpPost("return-evidence")]
+    [Authorize(Roles = ApiRoles.Farmer)]
+    [EnableRateLimiting(RateLimitingExtensions.UploadPolicy)]
+    [RequestSizeLimit(ImageRules.MaxProofBytes + 512 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = ImageRules.MaxProofBytes + 512 * 1024)]
+    [Consumes("multipart/form-data")]
+    [ProducesResponseType<UploadedImageResponse>(StatusCodes.Status201Created)]
+    public async Task<IActionResult> UploadReturnEvidence(IFormFile file, CancellationToken cancellationToken)
+    {
+        await using var stream = file.OpenReadStream();
+        var response = await proofs.UploadAsync(stream, cancellationToken);
+        return StatusCode(StatusCodes.Status201Created, response);
+    }
+
     // Admin and Store Owner only: a photo kept as delivery evidence must not be removed by delivery staff.
     [HttpDelete("delivery-proofs")]
     [Authorize(Roles = ApiRoles.Manage)]

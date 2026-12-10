@@ -162,6 +162,6 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
                 i.OriginalStockMovementItemId, i.InventoryLotId, i.ReturnedBaseQuantity, i.SellingUnitPriceSnapshot,
                 i.ConversionToBaseSnapshot, i.ReturnValue, i.OriginalCogsUnitCost, i.ReturnInventoryCostValue, i.ReasonCode,
                 EnumText.Format(i.ConditionStatus), EnumText.Format(i.InventoryDisposition), i.InspectionNote,
-                i.ReturnStockMovementId, i.DebtAdjustmentTransactionId)).ToList(), refunds.Select(RefundResponse.From).ToList(), collection);
+                i.ReturnStockMovementId, i.DebtAdjustmentTransactionId)).ToList(), refunds.Select(RefundResponse.From).ToList(), collection, header.EvidenceImageUrl);
     }
 }

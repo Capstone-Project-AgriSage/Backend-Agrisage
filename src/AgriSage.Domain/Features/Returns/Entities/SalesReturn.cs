@@ -28,7 +28,8 @@ public sealed class SalesReturn : SoftDeletableEntity
         Guid requestedBy,
         DateTimeOffset requestedAt,
         string? reasonSummary = null,
-        string? note = null)
+        string? note = null,
+        string? evidenceImageUrl = null)
     {
         StoreId = order.StoreId;
         OrderId = order.Id;
@@ -38,6 +39,7 @@ public sealed class SalesReturn : SoftDeletableEntity
         RequestedAt = requestedAt;
         ReasonSummary = reasonSummary;
         Note = note;
+        EvidenceImageUrl = evidenceImageUrl;
         Status = SalesReturnStatus.Requested;
     }
 
@@ -86,6 +88,9 @@ public sealed class SalesReturn : SoftDeletableEntity
     public decimal TotalDebtAdjustment { get; private set; }
 
     public string? Note { get; private set; }
+
+    // The customer's photo at request time lets the store assess the return before approving it.
+    public string? EvidenceImageUrl { get; private set; }
 
     public string CollectionMethod { get; private set; } = "STORE_DROP_OFF";
     public string? PickupRecipientName { get; private set; }

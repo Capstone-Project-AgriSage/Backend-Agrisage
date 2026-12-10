@@ -4,11 +4,13 @@ namespace AgriSage.UnitTests.Application.Returns;
 
 public class SalesReturnValidationTests
 {
+    private const string Evidence = "https://storage.example.test/delivery-proofs/return.jpg";
+
     [Fact]
     public void Pickup_requires_one_valid_address_and_drop_off_preserves_old_clients()
     {
         var validator = new CreateReturnRequestValidator();
-        var request = new CreateReturnRequest(Guid.NewGuid(), [Line]);
+        var request = new CreateReturnRequest(Guid.NewGuid(), [Line], EvidenceImageUrl: Evidence);
         Assert.True(validator.Validate(request).IsValid);
         Assert.False(validator.Validate(request with { CollectionMethod = "STAFF_PICKUP" }).IsValid);
         var pickup = request with { CollectionMethod = "STAFF_PICKUP", PickupAddressId = Guid.NewGuid() };
@@ -41,7 +43,8 @@ public class SalesReturnValidationTests
     public void Requests_validate_required_items_reasons_dates_and_inspection_conditions()
     {
         var validator = new CreateReturnRequestValidator();
-        Assert.True(validator.Validate(new CreateReturnRequest(Guid.NewGuid(), [Line])).IsValid);
+        Assert.True(validator.Validate(new CreateReturnRequest(Guid.NewGuid(), [Line], EvidenceImageUrl: Evidence)).IsValid);
+        Assert.False(validator.Validate(new CreateReturnRequest(Guid.NewGuid(), [Line], EvidenceImageUrl: new string('x', 1001))).IsValid);
         Assert.False(validator.Validate(new CreateReturnRequest(Guid.Empty, [])).IsValid);
         Assert.False(validator.Validate(new CreateReturnRequest(Guid.NewGuid(), [null!])).IsValid);
         Assert.False(validator.Validate(new CreateReturnRequest(Guid.NewGuid(), [Line], Note: new string('n', 1001))).IsValid);

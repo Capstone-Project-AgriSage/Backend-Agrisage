@@ -309,6 +309,7 @@ public static class PermissionEndpointMap
         ["Files.UploadProductImage"] = "FILES.UPLOAD_PRODUCT_IMAGE",
         ["Files.DeleteProductImage"] = "FILES.DELETE_PRODUCT_IMAGE",
         ["Files.UploadDeliveryProof"] = "FILES.UPLOAD_DELIVERY_PROOF",
+        ["Files.UploadReturnEvidence"] = "MY_RETURNS.CREATE",
         ["Files.DeleteDeliveryProof"] = "FILES.DELETE_DELIVERY_PROOF",
         ["Deliveries.Drivers"] = "DELIVERIES.ASSIGN",
         ["Deliveries.Schedule"] = "DELIVERIES.ASSIGN",
