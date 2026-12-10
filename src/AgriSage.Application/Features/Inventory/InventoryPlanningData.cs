@@ -42,9 +42,9 @@ public sealed class InventoryPlanningData(IAgriSageDbContext context, IDateTimeP
             p.Product.Packagings.Where(u => u.IsBaseUnit).Select(u => u.Unit.Code).FirstOrDefault() ?? "",
             p.Product.CategoryId, p.ReplenishmentEnabled, p.MinStockLevelBase, p.TargetStockLevelBase,
             p.LeadTimeDays, p.SafetyStockBase, p.TargetCoverageDays,
-            p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderBy(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => (Guid?)u.Id).FirstOrDefault(),
-            p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderBy(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => u.PackagingName ?? u.Unit.Name).FirstOrDefault(),
-            p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderBy(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => (long?)u.ConversionToBase).FirstOrDefault() ?? 1,
+            p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderByDescending(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => (Guid?)u.Id).FirstOrDefault(),
+            p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderByDescending(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => u.PackagingName ?? u.Unit.Name).FirstOrDefault(),
+            p.Product.Packagings.Where(u => u.IsPurchaseUnit && u.Status == "ACTIVE").OrderByDescending(u => u.ConversionToBase).ThenBy(u => u.Id).Select(u => (long?)u.ConversionToBase).FirstOrDefault() ?? 1,
             p.ReplenishmentMethod, p.PreferredSupplierId,
             context.Suppliers.Where(s => s.Id == p.PreferredSupplierId && s.IsActive).Select(s => s.Name).FirstOrDefault(),
             p.FallbackMinStockLevelBase, p.AutoSafetyStock))

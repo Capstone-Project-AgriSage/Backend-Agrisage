@@ -231,5 +231,40 @@ public class ReplenishmentDatabaseTests
         var seasonalSales = await planningData.SalesBetweenAsync(store.Id, [product.Id],
             BusinessCalendar.StartOfDay(today.AddDays(-40)), BusinessCalendar.StartOfDay(today), Token);
         Assert.Equal(100, Assert.Single(seasonalSales).NetQuantity);
+
+        var packet = new Unit("PACK", "Gói");
+        var carton = new Unit("CARTON", "Thùng");
+        var pallet = new Unit("PALLET", "Kiện");
+        var nested = new Product(category.Id, "PLAN-CARTON", "Carton planning");
+        nested.AddPackaging(packet.Id, 1, true, false, true, "ACTIVE", "Gói 1 g");
+        var nestedBox = nested.AddPackaging(box.Id, 20, false, true, true, "ACTIVE", "Hộp 20 gói");
+        var nestedCarton = nested.AddPackaging(carton.Id, 200, false, true, false, "ACTIVE", "Thùng 10 hộp");
+        nested.AddPackaging(pallet.Id, 2000, false, true, false, "INACTIVE", "Kiện 10 thùng");
+        var nestedProduct = new StoreProduct(store.Id, nested.Id, minStockLevelBase: 100);
+        nestedProduct.ConfigureReplenishment(true, 883, 10, 0, 14);
+        var nestedLot = new InventoryLot(nestedProduct.Id, "CARTON-LOT", expiryDate: today.AddYears(1));
+        var opening = new StockMovement(store.Id, "CARTON-IN", StockMovementType.StockIn, clock.UtcNow, user.Id);
+        opening.AddItem(nestedLot.Id, nestedLot.ReceiveStock(13, 10));
+        opening.Post(user.Id, clock.UtcNow);
+        db.AddRange(packet, carton, pallet, nested, nestedProduct, nestedLot, opening);
+        await db.SaveChangesAsync(Token);
+        var cartonSuggestion = Assert.Single((await service.GetAsync("suggestions", new() { StoreProductId = nestedProduct.Id }, Token)).Items);
+        Assert.Equal(nestedCarton.Id, cartonSuggestion.PurchasePackagingId);
+        Assert.Equal("Thùng 10 hộp", cartonSuggestion.PurchaseUnit);
+        Assert.Equal(200, cartonSuggestion.PurchaseConversionToBase);
+        Assert.Equal(1000, cartonSuggestion.SuggestedBaseQuantity);
+        Assert.Equal(5, cartonSuggestion.SuggestedPurchaseQuantity);
+        Assert.Equal(2000, cartonSuggestion.EstimatedPurchaseUnitCost);
+        var cartonPreview = await service.PreviewAsync(nestedProduct.Id,
+            new(10, 0, 14, Method: "MIN_MAX", MinStockLevelBase: 100, TargetStockLevelBase: 883), Token);
+        Assert.Equal(cartonSuggestion.PurchasePackagingId, cartonPreview.Item.PurchasePackagingId);
+        Assert.Equal(cartonSuggestion.SuggestedBaseQuantity, cartonPreview.Item.SuggestedBaseQuantity);
+        nestedCarton.UpdateDetails("Thùng 10 hộp", null, false, false);
+        await db.SaveChangesAsync(Token);
+        var boxFallback = Assert.Single((await service.GetAsync("suggestions", new() { StoreProductId = nestedProduct.Id }, Token)).Items);
+        Assert.Equal(nestedBox.Id, boxFallback.PurchasePackagingId);
+        Assert.Equal(880, boxFallback.SuggestedBaseQuantity);
+        Assert.Equal(44, boxFallback.SuggestedPurchaseQuantity);
+        Assert.Equal(13, nestedLot.Balance.QuantityOnHand);
     }
 }

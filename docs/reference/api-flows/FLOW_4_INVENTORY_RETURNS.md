@@ -52,6 +52,12 @@ With insufficient sales history, the optional fallback minimum acts as both thre
 regular target. Once history is sufficient, the demand-based calculation takes over.
 Seasonal targets use max, never additive double counting. Positive shortages are rounded up
 to the selected purchase packaging.
+When a product has multiple ACTIVE purchase packagings, planning selects the one with the
+largest conversion to base (ties by packaging ID). The packaging ID, purchase unit, rounded
+quantity and estimated unit cost all refer to that same selection. For example, 1 carton =
+10 boxes = 200 packets: a shortage of 870 packets suggests 5 cartons (1,000 packets).
+Inactive, deleted and non-purchase packagings are excluded. Existing plan/receipt snapshots
+retain their original packaging; selecting a carton never changes stock or physical lot counts.
 An enabled seasonal rule applies from `startsOn − prepareDays` through `endsOn`, inclusive.
 Listed products below their effective target are marked `SEASONAL` and appear before ordinary shortage rows
 in the default suggestions sort. Within the seasonal group, sort by the highest priority among active rules
