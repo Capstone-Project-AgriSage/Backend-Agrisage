@@ -439,11 +439,8 @@ public sealed class DeliveryService(
             delivery.LinkIssueStockMovement(result.Movement.Id);
             order.MarkOutForDelivery();
         }
-        // Handover starts the trip; the driver need not confirm a redundant start step.
-        if (delivery.IssueStockMovementId is not null)
-            delivery.StartAttempt(delivery.AssignedToMemberId!.Value, clock.UtcNow,
-                delivery.Items.SelectMany(i => i.LotAllocations).Where(a => !a.IsDeleted && a.UndeliveredQuantity > 0)
-                    .ToDictionary(a => a.Id, a => a.UndeliveredQuantity));
+        // Dispatch hands the goods to the driver; the driver starts the attempt in the app (FE_GUIDE_FLOW_2 D2), which
+        // records the real departure time and starts the live location sharing.
         audit.Record("DELIVERY_DISPATCHED", "DELIVERY", delivery.Id, delivery.StoreId,
             new { status = EnumText.Format(before) }, new { status = EnumText.Format(delivery.Status) });
         await SaveAsync(cancellationToken);
