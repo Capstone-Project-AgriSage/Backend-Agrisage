@@ -18,8 +18,9 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
             HistoryDays = 90, HorizonDays = 1 }, request, token);
         var item = page.Items.SingleOrDefault() ?? throw new NotFoundException("StoreProduct", storeProductId);
         var rate = ReplenishmentMath.DailyDemand(item.SoldBaseQuantity, item.ObservedDays, item.SaleDays);
-        var safety = ReplenishmentMath.EffectiveSafetyStock(request.AutoSafetyStock, request.SafetyStockBase, rate, request.LeadTimeDays);
-        var threshold = rate.HasValue ? rate.Value * request.LeadTimeDays + safety
+        var safety = request.Method == "MIN_MAX" ? 0 : ReplenishmentMath.EffectiveSafetyStock(request.AutoSafetyStock, request.SafetyStockBase, rate, request.LeadTimeDays);
+        var threshold = request.Method == "MIN_MAX" ? request.MinStockLevelBase
+            : rate.HasValue ? rate.Value * request.LeadTimeDays + safety
             : (decimal?)request.FallbackMinStockLevelBase;
         return new(item, threshold, page.GeneratedAt, page.FromDate, page.ToDate, safety);
     }
@@ -59,7 +60,9 @@ public sealed class ReplenishmentService(InventoryPlanningData data, IAgriSageDb
         var rows = new List<ReplenishmentItem>();
         foreach (var saved in snapshot.Products.Where(p => p.Enabled || preview is not null))
         {
-            var p = preview is null ? saved : saved with { Method = "DEMAND_BASED", Lead = preview.LeadTimeDays,
+            var p = preview is null ? saved : saved with { Method = preview.Method, Lead = preview.LeadTimeDays,
+                Minimum = preview.Method == "MIN_MAX" ? preview.MinStockLevelBase : saved.Minimum,
+                Target = preview.Method == "MIN_MAX" ? preview.TargetStockLevelBase : saved.Target,
                 Safety = preview.SafetyStockBase, Coverage = preview.TargetCoverageDays,
                 FallbackMinimum = preview.FallbackMinStockLevelBase, AutoSafetyStock = preview.AutoSafetyStock };
             var productLots = lots[p.Id].ToArray();

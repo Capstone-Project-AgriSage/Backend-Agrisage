@@ -19,12 +19,19 @@ unit and converts input back to exact whole base-unit quantities before PUT. All
 quantities retain their existing meaning; unit metadata does not change historical stock or packaging conversions.
 An unconfigured target is not invented when sales history is insufficient.
 
-POST `/api/inventory/replenishment/{storeProductId}/preview` provides a read-only DEMAND_BASED
+POST `/api/inventory/replenishment/{storeProductId}/preview` provides a read-only planning
 preview for unsaved leadTimeDays (0–365), safetyStockBase (>=0), targetCoverageDays (1–90),
 and fallbackMinStockLevelBase (nullable >=0). It requires STORE_PRODUCTS.UPDATE, uses the same
 90 completed days, stock, pending receipts, seasonal targets and purchase rounding as planning,
 and returns {item, orderThresholdBaseQuantity, generatedAt, fromDate, toDate}. Disabled planning
 can be simulated without enabling it. No configuration, stock or documents are saved.
+Optional `method` defaults to DEMAND_BASED for existing callers. MIN_MAX previews accept
+`minStockLevelBase?` and `targetStockLevelBase?` (nonnegative, target >= minimum when both set),
+and use those unsaved fixed thresholds instead of forcing a demand calculation. Seasonal rules
+remain the first planning influence in both modes, using the highest target without summing it.
+The management configuration recommends sales-based planning and automatically computes safety;
+the owner sets supplier, lead days and extra coverage days. Fixed thresholds and sparse-history
+fallbacks are explicit advanced settings. Existing stored settings change only on Save.
 
 New GET `/api/inventory/replenishment/{suggestions|stockout|forecast|seasonal}` accepts search,
 categoryId, storeProductId, priority, reason, dataStatus, historyDays (14–365, default 90),
