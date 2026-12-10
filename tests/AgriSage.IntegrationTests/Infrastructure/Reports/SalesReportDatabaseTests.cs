@@ -174,6 +174,10 @@ public class SalesReportDatabaseTests
         }
 
         env.StoreId = storeId;
+        // This scenario includes staff discounts up to 20%; production defaults remain 5%.
+        var discountStore = context.Stores.Local.FirstOrDefault(s => s.Id == storeId)
+            ?? await context.Stores.SingleAsync(s => s.Id == storeId, Token);
+        discountStore.ConfigureStaffDiscount(20m);
 
         foreach (var list in await context.PriceLists.Where(p => p.StoreId == storeId && p.Status == PriceListStatus.Active)
                      .ToListAsync(Token))
@@ -244,7 +248,8 @@ public class SalesReportDatabaseTests
     }
 
     private static CounterSaleItemRequest Line(Sku sku, long quantity, decimal? price = null, string? reason = null) =>
-        new(sku.StoreProductId, sku.BottleId, quantity, price, reason, [new CounterSaleLotRequest(sku.Lot.Id, quantity)]);
+        new(sku.StoreProductId, sku.BottleId, quantity, null, null, [new CounterSaleLotRequest(sku.Lot.Id, quantity)],
+            price is null ? null : new OrderDiscountRequest("AMOUNT", 10_000m - price.Value, reason ?? ""));
 
     // The sales of the scenario (all in March 2031, Vietnam days):
     //  A  walk-in, staff An: 3 bottles @10 000 + 2 boxes @55 000 of product P = 140 000, handed over in two parts —
