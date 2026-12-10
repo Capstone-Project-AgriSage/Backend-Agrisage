@@ -50,7 +50,7 @@ public class ExchangeOneTripDatabaseTests(ITestOutputHelper output)
     }
 
     private sealed record Env(ExchangeService Exchanges, DeliveryService Deliveries, DeliveryAttemptService Attempts,
-        ExchangePaymentExpiryService Expiry);
+        ExchangePaymentExpiryService Expiry, DeliveryPreparationService Preparation);
 
     private static Env Build(AgriSageDbContext db, RealDb.MutableUser user, Clock clock)
     {
@@ -75,7 +75,8 @@ public class ExchangeOneTripDatabaseTests(ITestOutputHelper output)
             new AgriSage.Infrastructure.Persistence.NpgsqlErrorClassifier(), audit, ledger, posting);
         var attempts = new DeliveryAttemptService(db, access, deliveryQueries, proofs, posting, locks, clock, audit,
             new ExchangeCashHandover(db, locks, audit, proofs), oneTrip);
-        return new(exchanges, deliveries, attempts, new ExchangePaymentExpiryService(db, locks, oneTrip, clock, audit));
+        return new(exchanges, deliveries, attempts, new ExchangePaymentExpiryService(db, locks, oneTrip, clock, audit),
+            new(db, access, locks, clock, audit, deliveryQueries, null, oneTrip));
     }
 
     [RealDbFact]
@@ -266,7 +267,16 @@ public class ExchangeOneTripDatabaseTests(ITestOutputHelper output)
             refusal with { ProofImageUrl = Proof, Note = "Bao đã bị mở" }, Token));
         var refused = await Admin(e => e.Exchanges.GetAsync(refusedRequest.Id, false, Token));
         Assert.Equal("REJECTED", refused.Status); Assert.Equal("CANCELLED", refused.Return.Status);
-        Assert.Equal("CANCELLED", refused.Replacement!.OrderStatus); Assert.Equal("Bao đã bị mở", refused.Settlement!.DoorFailureReason);
+        Assert.NotEqual("CANCELLED", refused.Replacement!.OrderStatus);
+        Assert.Equal("Bao đã bị mở", refused.Settlement!.DoorFailureReason);
+        await using (var beforeReturn = session.NewContext())
+        {
+            Assert.Equal(9, (await beforeReturn.InventoryLots.Include(l => l.Balance).SingleAsync(l => l.Id == e5.NewLot.Id, Token)).Balance.QuantityOnHand);
+            Assert.Null((await beforeReturn.Deliveries.SingleAsync(x => x.Id == refusedTrip.Delivery, Token)).StockReturnedAt);
+        }
+        await Assert.ThrowsAsync<BusinessRuleException>(() => As(driver, "DELIVERY_STAFF", e => e.Attempts.StartAsync(refusedTrip.Delivery, new(), Token)));
+        await Admin(e => e.Preparation.ReceiveRemainderAsync(refusedTrip.Delivery, new("Nhận lại hàng đổi bị từ chối", true), Token));
+        Assert.Equal("CANCELLED", (await Admin(e => e.Exchanges.GetAsync(refusedRequest.Id, false, Token))).Replacement!.OrderStatus);
         await using (var check = session.NewContext())
         {
             Assert.Equal(DeliveryStatus.Cancelled, (await check.Deliveries.SingleAsync(x => x.Id == refusedTrip.Delivery, Token)).Status);

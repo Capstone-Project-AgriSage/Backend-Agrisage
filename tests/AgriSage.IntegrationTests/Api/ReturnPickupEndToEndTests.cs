@@ -276,8 +276,10 @@ public sealed class ReturnPickupEndToEndTests(StaffHttpTests.StaffApiFactory fac
         }, token), token);
         var returnable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{orderId}/returnable", token), token);
         var source = returnable.GetProperty("items")[0].GetProperty("sources")[0].GetProperty("originalStockMovementItemId").GetGuid();
+        var evidence = await ReturnEvidenceFixture.UploadAsync(farmer, token);
         return (orderId, (method, addressId, typed) => new
         {
+            evidenceImageUrl = evidence,
             orderId,
             items = new[] { new { orderItemId, returnedBaseQuantity = 2L, reasonCode = "DAMAGED_PRODUCT", originalStockMovementItemId = source } },
             reasonSummary = "Chai bị móp",

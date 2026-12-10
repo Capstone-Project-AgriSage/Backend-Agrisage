@@ -364,7 +364,7 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
                 originalStockMovementItemId = item.GetProperty("sources")[0].GetProperty("originalStockMovementItemId").GetGuid(),
             };
             var returned = await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns",
-                new { orderId = sold.OrderId, reasonSummary = "Chai bị móp", items = new[] { line }, collectionMethod = "STAFF_PICKUP",
+                new { evidenceImageUrl = await ReturnEvidenceFixture.UploadAsync(farmer, token), orderId = sold.OrderId, reasonSummary = "Chai bị móp", items = new[] { line }, collectionMethod = "STAFF_PICKUP",
                     pickupAddress = new { recipientName = "Khách kiểm thử", recipientPhone = "0912345678", addressLine = "Ấp 4", province = "Cần Thơ" } }, token), token);
             var returnNumber = returned.GetProperty("returnNumber").GetString()!;
 
