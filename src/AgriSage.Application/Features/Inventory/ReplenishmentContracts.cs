@@ -47,7 +47,8 @@ public interface IReplenishmentService
     Task<ReplenishmentPreview> PreviewAsync(Guid storeProductId, ReplenishmentPreviewRequest request, CancellationToken token);
 }
 public sealed record ReplenishmentPreviewRequest(int LeadTimeDays, long SafetyStockBase,
-    int TargetCoverageDays, long? FallbackMinStockLevelBase = null, bool AutoSafetyStock = false);
+    int TargetCoverageDays, long? FallbackMinStockLevelBase = null, bool AutoSafetyStock = false,
+    string Method = "DEMAND_BASED", long? MinStockLevelBase = null, long? TargetStockLevelBase = null);
 public sealed record ReplenishmentPreview(ReplenishmentItem Item, decimal? OrderThresholdBaseQuantity,
     DateTimeOffset GeneratedAt, DateOnly FromDate, DateOnly ToDate, long EffectiveSafetyStockBase = 0);
 public sealed class ReplenishmentPreviewRequestValidator : AbstractValidator<ReplenishmentPreviewRequest>
@@ -58,6 +59,12 @@ public sealed class ReplenishmentPreviewRequestValidator : AbstractValidator<Rep
         RuleFor(r => r.SafetyStockBase).GreaterThanOrEqualTo(0);
         RuleFor(r => r.TargetCoverageDays).InclusiveBetween(1, 90);
         RuleFor(r => r.FallbackMinStockLevelBase).GreaterThanOrEqualTo(0);
+        RuleFor(r => r.Method).Must(method => method is "DEMAND_BASED" or "MIN_MAX");
+        RuleFor(r => r.MinStockLevelBase).GreaterThanOrEqualTo(0);
+        RuleFor(r => r.TargetStockLevelBase).GreaterThanOrEqualTo(0);
+        RuleFor(r => r).Must(r => r.Method != "MIN_MAX" || r.TargetStockLevelBase is null
+            || r.MinStockLevelBase is null || r.TargetStockLevelBase >= r.MinStockLevelBase)
+            .WithMessage("The fixed target must cover the minimum stock.");
     }
 }
 public sealed class ReplenishmentRequestValidator : AbstractValidator<ReplenishmentRequest>

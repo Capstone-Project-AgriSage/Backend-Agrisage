@@ -67,6 +67,18 @@ public class ReplenishmentDatabaseTests
         Assert.Equal("SUFFICIENT", row.DataStatus);
         Assert.Equal(30, row.Forecast.Count);
         Assert.Contains("LOW_STOCK", row.ReasonCodes);
+        var fixedPreview = await service.PreviewAsync(product.Id,
+            new(4, 10, 10, Method: "MIN_MAX", MinStockLevelBase: 30, TargetStockLevelBase: 80), Token);
+        Assert.Equal("MIN_MAX", fixedPreview.Item.Method);
+        Assert.Equal(30, fixedPreview.OrderThresholdBaseQuantity);
+        Assert.Equal(0, fixedPreview.EffectiveSafetyStockBase);
+        Assert.Equal(row.TargetBaseQuantity, fixedPreview.Item.TargetBaseQuantity);
+        Assert.Equal(row.SuggestedBaseQuantity, fixedPreview.Item.SuggestedBaseQuantity);
+        var clearedTarget = await service.PreviewAsync(product.Id,
+            new(4, 10, 10, Method: "MIN_MAX", MinStockLevelBase: 30), Token);
+        Assert.Equal(30, clearedTarget.Item.TargetBaseQuantity);
+        Assert.Equal(12, clearedTarget.Item.SuggestedBaseQuantity);
+        Assert.Equal(beforeSettings.Replenishment, (await products.GetAsync(product.Id, Token)).Replenishment);
         var preview = await service.PreviewAsync(product.Id, new(7, 10, 14), Token);
         var daily = 150m / 35;
         Assert.Equal(daily * 7 + 10, preview.OrderThresholdBaseQuantity);
@@ -156,6 +168,11 @@ public class ReplenishmentDatabaseTests
         Assert.Equal("HIGH", seasonal.Priority);
         Assert.Contains("SEASONAL", seasonal.ReasonCodes);
         Assert.Equal(200, (await service.PreviewAsync(product.Id, new(7, 10, 14), Token)).Item.TargetBaseQuantity);
+        var seasonalFixedPreview = await service.PreviewAsync(product.Id,
+            new(4, 10, 10, Method: "MIN_MAX", MinStockLevelBase: 30, TargetStockLevelBase: 80), Token);
+        Assert.Equal(seasonal.TargetBaseQuantity, seasonalFixedPreview.Item.TargetBaseQuantity);
+        Assert.Equal(seasonal.SuggestedBaseQuantity, seasonalFixedPreview.Item.SuggestedBaseQuantity);
+        Assert.Contains("SEASONAL", seasonalFixedPreview.Item.ReasonCodes);
         Assert.Equal(row.Forecast.ToArray(), seasonal.Forecast.ToArray());
         Assert.Equal(row.EstimatedStockoutDate, seasonal.EstimatedStockoutDate);
         await db.Database.ExecuteSqlInterpolatedAsync(
