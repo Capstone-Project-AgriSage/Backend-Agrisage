@@ -21,4 +21,10 @@ public sealed class ExchangeItem : SoftDeletableChildEntity
     public decimal LineTotal { get; private set; }
     public string ProductName { get; private set; } = null!;
     public string PackagingName { get; private set; } = null!;
+    internal void ReplaceSnapshot(OrderItem item)
+    {
+        if (IsDeleted) Restore();
+        Quantity = item.Quantity; BaseQuantity = item.BaseQuantity; UnitPrice = item.UnitPrice;
+        ProductName = item.ProductNameSnapshot; PackagingName = item.PackagingNameSnapshot; LineTotal = item.LineTotalAmount;
+    }
 }

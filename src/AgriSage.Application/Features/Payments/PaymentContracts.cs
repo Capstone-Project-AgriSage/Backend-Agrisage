@@ -99,7 +99,7 @@ public sealed record OrderPaymentSummary(
     decimal ConsumedPrepayment,
     decimal RemainingToPay,
     IReadOnlyList<PaymentListItem> Payments,
-    IReadOnlyList<RefundResponse> Refunds);
+    IReadOnlyList<RefundResponse> Refunds, bool CanCollectExchangeDifference = false);
 
 // payment_method / confirmation_source as stored (PAYOS, PAYOS_WEBHOOK), which EnumText would split as PAY_OS.
 public static class PaymentText

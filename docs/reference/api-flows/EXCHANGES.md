@@ -54,8 +54,9 @@ Inspection posts the whole return value once to the existing idempotent debt ste
 Inspection reuses Return processing: RESELLABLE restocks at original cost; DAMAGED/EXPIRED/UNUSABLE
 are recorded as WRITE_OFF and never enter sellable stock. Original unpaid debt is reduced first.
 Available exchange credit = totalRefundAmount. Difference = replacement value − exchange credit.
-Positive = cash received; negative = cash refunded; zero = equal exchange. Staff confirms exact signed amount
-and a settlement reference in Complete: `{ confirmedDifference, settlementReference, lots: [{ replacementItemId, inventoryLotId, baseQuantity }] }`.
+Positive = cash received; negative = cash refunded; zero = equal exchange. Staff confirms the exact signed amount
+and actual lots in Complete: `{ confirmedDifference, settlementReference?, lots: [{ replacementItemId, inventoryLotId, baseQuantity }] }`.
+The counter UI does not ask for a receipt code; an omitted reference uses the generated replacement order number.
 The exchanged value is paired EXCHANGE_CREDIT Refund/Payment records (noncash), with separate CASH difference records.
 Cashflow reports exclude EXCHANGE_CREDIT. Generic return/refund mutations cannot change an exchange's return.
 Each mutation owns one transaction and one SaveChanges; locks original order → return → farmer → lot balances.
@@ -66,6 +67,28 @@ The existing invoice API can issue an invoice for the completed replacement orde
 this extension does not send or issue a legal adjustment invoice automatically.
 Errors follow existing 400/401/403/404/409/422 contracts. New schema is additive and applied through reviewed EF migration.
 
+
+## Counter workflow (2026-12-11)
+
+Staff may create an IN_STORE request with `replacements: []`. Approval/receipt precede inspection; completion of
+inspection records the disposition decision and moves the exchange to READY_TO_COMPLETE without posting stock or
+money. Rejected goods carry no exchange value. Actual RETURN_IN, debt adjustment and replacement SALE are posted
+atomically when the exchange completes, so a failed stock check cannot leave a half-completed counter exchange.
+
+`PUT /api/exchanges/{id}/replacements` (`EXCHANGES.COMPLETE`) takes `{ replacements: [...] }` after this inspection.
+It prices and validates replacement stock using current packaging availability, excludes returned products and
+returns the updated exchange and signed difference. An empty selection is allowed while editing, never at completion.
+This endpoint applies only to the new counter workflow; existing farmer/AT_HOME requests keep their current flow.
+
+Counter completion does not record a cash receipt or refund. Exchange credit is noncash; the positive difference
+remains payable on the completed replacement order and can be collected through ordinary payments afterwards.
+Only such a linked counter replacement may be handed over with an unpaid balance. A negative difference remains
+unresolved on the linked return and is handled through the Refunds page after exchange completion. Bank refunds
+still require proof; partial refunds, source-payment limits and permissions remain enforced. No receipt code is entered.
+`GET /api/orders/{id}/payments` appends `canCollectExchangeDifference` for the completed FULL_PAYMENT counter
+replacement only. `GET /api/returns?includeExchangeRefunds=true` includes completed counter exchanges with a negative
+difference; that list's `totalRefundAmount` excludes completed EXCHANGE_CREDIT offsets so the Refunds page shows cash
+still to return. Return detail retains the complete noncash/cash ledger. The ordinary return list remains unchanged.
 
 ## Implementation and rollout
 
@@ -88,7 +111,7 @@ Errors follow existing 400/401/403/404/409/422 contracts. New schema is additive
 
 Management entry: `/agent/exchanges` (Admin/Owner) or `/sales/exchanges` (Sales); completed orders also have
 an Exchange row action. Farmer entry: the Exchange panel under the details of a completed order.
-Cash collection/refund is confirmed by staff with a receipt reference; no payOS link or automatic external transfer
+Cash collection/refund is confirmed by staff; the system links it to the generated replacement order number. No payOS link or automatic external transfer
 is created by this workflow. Replacement invoices use the existing invoice modal/API. Legal adjustment-invoice
 submission is not automated by the existing invoice integration.
 
@@ -170,7 +193,7 @@ receives and inspects them as today, the exchange is settled, and the new goods 
 `kind: RETURN | EXCHANGE`.
 
 **Complete** (`POST /api/exchanges/{id}/complete`): `lots` is required for `IN_STORE` only and ignored for `AT_HOME`;
-`settlementReference` is required for `IN_STORE`, optional for `AT_HOME` including `BANK_TRANSFER` (default: the
+`settlementReference` is optional for both `IN_STORE` and `AT_HOME`, including `BANK_TRANSFER` (default: the
 replacement order number); a reference sent blank or a `lots` list sent empty is still a 400; append `refundProofUrl` (required for `AT_HOME` + `BANK_TRANSFER` with a negative difference,
 a `delivery-proofs` upload). For `AT_HOME`, in the one transaction owned by Complete:
 1. Build the replacement order: FULL_PAYMENT, **DELIVERY**, recipient and address from the return's pickup snapshot;

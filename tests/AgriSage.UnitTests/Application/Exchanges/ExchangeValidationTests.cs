@@ -6,6 +6,17 @@ namespace AgriSage.UnitTests.Application.Exchanges;
 public class ExchangeValidationTests
 {
     [Fact]
+    public void Counter_creation_may_wait_for_replacement_selection_but_at_home_creation_still_needs_it()
+    {
+        var id = Guid.NewGuid();
+        var request = new CreateExchangeRequest(id, Guid.NewGuid(), "Đổi tại quầy", [new(id, 1, "OTHER", OriginalStockMovementItemId: id)], []);
+        var validator = new CreateExchangeRequestValidator();
+        Assert.True(validator.Validate(request).IsValid);
+        var atHome = request with { Method = "AT_HOME", PickupAddress = new("Nguyen Van A", "0912345678", "Ap 3", "Can Tho") };
+        Assert.Contains(validator.Validate(atHome).Errors, error => error.PropertyName == "Replacements");
+    }
+
+    [Fact]
     public void Transfer_refund_requires_photo_but_reference_is_optional()
     {
         var validator = new CompleteExchangeRefundRequestValidator();

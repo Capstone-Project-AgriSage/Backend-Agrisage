@@ -41,6 +41,8 @@ public sealed class ExchangesController(ExchangeService service) : ControllerBas
     public async Task<ActionResult<ExchangeResponse>> FinishInspection(Guid id, CancellationToken token) => await service.FinishInspectionAsync(id, token);
     [HttpPost("{id:guid}/complete")]
     public async Task<ActionResult<ExchangeResponse>> Complete(Guid id, CompleteExchangeRequest request, CancellationToken token) => await service.CompleteAsync(id, request, token);
+    [HttpPut("{id:guid}/replacements")]
+    public async Task<ActionResult<ExchangeResponse>> SetCounterReplacements(Guid id, CounterExchangeReplacementsRequest request, CancellationToken token) => await service.SetCounterReplacementsAsync(id, request, token);
     [HttpPost("{id:guid}/complete-refund")]
     public async Task<ActionResult<ExchangeResponse>> CompleteRefund(Guid id, CompleteExchangeRefundRequest request, CancellationToken token) => await service.CompleteRefundAsync(id, request, token);
     // Exchange at home (EXCHANGES.md): the staff member who collects the old goods, and the method before collection.

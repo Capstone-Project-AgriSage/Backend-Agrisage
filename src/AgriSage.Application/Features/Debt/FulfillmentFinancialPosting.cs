@@ -36,6 +36,13 @@ public sealed class FulfillmentFinancialPosting(IAgriSageDbContext db, IRowLockS
             return; // COD is never customer credit or debt.
         }
         if (unpaid == 0) return;
+        // Staff-selected counter exchange: stock is handed over now; the signed difference is collected separately.
+        if (c.Order.SettlementType == SettlementType.FullPayment && c.Order.Source == OrderSource.Counter
+            && c.Order.FulfillmentType == FulfillmentType.Pickup
+            && db.SalesExchanges.Local.Any(e => e.ReplacementOrderId == c.Order.Id
+                && e.Method == AgriSage.Domain.Features.Exchanges.Entities.ExchangeMethod.InStore
+                && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Completed
+                && e.Difference == unpaid)) return;
         if (c.Order.SettlementType != SettlementType.Credit || c.Order.FarmerProfileId == null)
             throw new BusinessRuleException("A full-payment fulfillment cannot have unpaid value.");
         var term = c.Order.CreditTermDaysSnapshot ?? throw new BusinessRuleException("The credit order has no payment-term snapshot.");
