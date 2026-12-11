@@ -19,20 +19,20 @@ public static class PurchasableStock
     public static async Task<Snapshot> LoadAsync(IAgriSageDbContext db, IReadOnlyCollection<Guid> productIds,
         DateOnly today, CancellationToken token)
     {
-        if (productIds.Count == 0) return new Snapshot([]);
+        if (productIds.Count == 0) return new Snapshot([], today);
         var lots = await LoadLotsAsync(db, productIds, today, token);
         var modes = await LotPackagingPolicy.LoadAsync(db, productIds, token);
-        return new Snapshot(lots.Select(l => FefoProposals.PackagingLot(l, modes)).ToList());
+        return new Snapshot(lots.Select(l => FefoProposals.PackagingLot(l, modes)).ToList(), today);
     }
 
-    public sealed class Snapshot(IReadOnlyList<FefoLot> lots)
+    public sealed class Snapshot(IReadOnlyList<FefoLot> lots, DateOnly today)
     {
         public long Quantity(Guid productId, Guid? packagingId, long conversion)
         {
             if (conversion <= 0) return 0;
             var total = lots.Where(l => l.StoreProductId == productId).Sum(l => l.AvailableBaseQuantity);
             if (total <= 0) return 0;
-            var allocation = FefoAllocator.Allocate([new(Guid.Empty, productId, total, packagingId, conversion)], lots)[0];
+            var allocation = FefoAllocator.Allocate([new(Guid.Empty, productId, total, packagingId, conversion)], lots, today)[0];
             return allocation.Picks.Sum(p => p.BaseQuantity) / conversion;
         }
 
@@ -40,7 +40,7 @@ public static class PurchasableStock
         {
             var requests = demands.Select(d => new FefoDemand(Guid.NewGuid(), d.StoreProductId, d.BaseQuantity,
                 d.ProductPackagingId, d.ConversionToBase)).ToList();
-            var allocations = FefoAllocator.Allocate(requests, lots);
+            var allocations = FefoAllocator.Allocate(requests, lots, today);
             var shortProducts = allocations.Select((a, i) => (a, demands[i].StoreProductId))
                 .Where(x => x.a.ShortageBaseQuantity > 0).Select(x => x.StoreProductId).ToHashSet();
             return demands.Select(d =>
