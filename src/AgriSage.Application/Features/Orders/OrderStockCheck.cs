@@ -1,14 +1,13 @@
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
-using AgriSage.Application.Features.Inventory;
 
 namespace AgriSage.Application.Features.Orders;
 
 // Online orders are paid before the store confirms them (FLOW_2 §4-§6), so a Farmer must not be able to order and pay
 // for goods the store cannot sell (2026-12-06). The cart shows a stock status per line, checkout refuses a shortage and
 // so does a new payOS link for an order not yet confirmed. Nothing is reserved: stock is reserved only at confirmation
-// (F1.4), so two Farmers can still race for the last units and the store then cancels one order. Same formula as the
-// credit-order check and the advisory status (SellableStock).
+// (F1.4), so two Farmers can still race for the last units and the store then cancels one order. Purchase checks use
+// the same FEFO and whole/loose packaging allocator as confirmation.
 public static class OrderStockCheck
 {
     public const string Enough = "ENOUGH";
@@ -16,18 +15,19 @@ public static class OrderStockCheck
     public const string OutOfStock = "OUT_OF_STOCK";
 
     // One line of the cart or the order, in base units.
-    public sealed record Demand(Guid StoreProductId, long BaseQuantity, long ConversionToBase, string ProductName, string PackagingName);
+    public sealed record Demand(Guid StoreProductId, long BaseQuantity, long ConversionToBase, string ProductName, string PackagingName,
+        Guid? ProductPackagingId = null);
 
     // Note is null when the line is covered; otherwise the Vietnamese text the Farmer reads under the line.
-    public sealed record LineStock(string Status, string? Note);
+    public sealed record LineStock(string Status, string? Note, long? AvailableQuantity = null);
 
     public static async Task<IReadOnlyList<LineStock>> CheckAsync(
         IAgriSageDbContext context, IReadOnlyList<Demand> demands, DateOnly today, CancellationToken cancellationToken)
     {
-        var available = await SellableStock.AvailableBaseAsync(
+        var available = await PurchasableStock.LoadAsync(
             context, demands.Select(d => d.StoreProductId).Distinct().ToList(), today, cancellationToken);
 
-        return Evaluate(demands, available);
+        return available.Check(demands);
     }
 
     // The lines of one store product share its stock: they are short together when their sum exceeds it.

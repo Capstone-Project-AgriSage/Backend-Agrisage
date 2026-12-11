@@ -490,7 +490,7 @@ public sealed class PayOsPaymentService(
                 .OrderBy(i => i.CreatedAt).ThenBy(i => i.Id)
                 .Select(i => new OrderStockCheck.Demand(
                     i.StoreProductId, i.BaseQuantity - i.FulfilledBaseQuantity - i.CancelledBaseQuantity, i.ConversionToBaseSnapshot,
-                    i.ProductNameSnapshot, i.PackagingNameSnapshot))
+                    i.ProductNameSnapshot, i.PackagingNameSnapshot, i.ProductPackagingId))
                 .ToListAsync(cancellationToken);
             await OrderStockCheck.RequireAsync(context, demands, BusinessCalendar.Today(clock.UtcNow),
                 OrderStockCheck.PaymentAdvice, cancellationToken);

@@ -6,6 +6,7 @@ using AgriSage.Application.Features.Orders;
 using AgriSage.Application.Features.Pricing;
 using AgriSage.Domain.Features.Orders.Entities;
 using AgriSage.Domain.Features.Orders.Enums;
+using AgriSage.Domain.Features.Products.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Carts;
@@ -56,6 +57,7 @@ public sealed class CartService(IAgriSageDbContext context, CurrentFarmer curren
             throw new BusinessRuleException($"A cart line can hold at most {OrderItemRequestValidator.MaxQuantity} units.");
         }
 
+        await RequireStockAsync(cart, storeProduct, packaging!, quantity, cancellationToken);
         var item = cart.SetItemQuantity(storeProduct, packaging!, quantity);
         if (existing is null)
         {
@@ -76,8 +78,11 @@ public sealed class CartService(IAgriSageDbContext context, CurrentFarmer curren
         await locks.LockFarmerProfileAsync(farmer.FarmerProfileId, cancellationToken);
 
         var (cart, item) = await OwnItemAsync(farmer.FarmerProfileId, storeId, itemId, cancellationToken);
-        var storeProduct = await context.StoreProducts.AsNoTracking().FirstAsync(sp => sp.Id == item.StoreProductId, cancellationToken);
+        var storeProduct = await context.StoreProducts.AsNoTracking().Include(sp => sp.Product).FirstAsync(sp => sp.Id == item.StoreProductId, cancellationToken);
         var packaging = await context.ProductPackagings.AsNoTracking().FirstAsync(p => p.Id == item.ProductPackagingId, cancellationToken);
+        // Existing short lines may be reduced in steps; only an increase must fit immediately.
+        if (request.Quantity > item.Quantity)
+            await RequireStockAsync(cart, storeProduct, packaging, request.Quantity, cancellationToken);
         cart.SetItemQuantity(storeProduct, packaging, request.Quantity);
 
         await SaveAsync(cancellationToken);
@@ -168,7 +173,7 @@ public sealed class CartService(IAgriSageDbContext context, CurrentFarmer curren
         var orderable = items.Where((_, index) => reasons[index] is null).ToList();
         var stock = await OrderStockCheck.CheckAsync(context,
             orderable.Select(i => new OrderStockCheck.Demand(i.StoreProductId, i.Quantity * i.ProductPackaging.ConversionToBase,
-                i.ProductPackaging.ConversionToBase, i.StoreProduct.Product.Name, PackagingNameOf(i))).ToList(),
+                i.ProductPackaging.ConversionToBase, i.StoreProduct.Product.Name, PackagingNameOf(i), i.ProductPackagingId)).ToList(),
             BusinessCalendar.Today(clock.UtcNow), cancellationToken);
         var stockOf = orderable.Select((item, index) => (item.Id, Stock: stock[index])).ToDictionary(x => x.Id, x => x.Stock);
 
@@ -181,10 +186,29 @@ public sealed class CartService(IAgriSageDbContext context, CurrentFarmer curren
             return new CartItemResponse(i.Id, i.StoreProductId, i.ProductPackagingId, i.StoreProduct.Product.Sku,
                 i.StoreProduct.Product.Name, PackagingNameOf(i),
                 i.StoreProduct.Product.ImageUrl, i.Quantity, unitPrice, unitPrice * i.Quantity, reason is null, reason,
-                lineStock?.Status, lineStock?.Note);
+                lineStock?.Status, lineStock?.Note, lineStock?.AvailableQuantity);
         }).ToList();
 
         return new CartResponse(cart.Id, lines, lines.Sum(l => l.LineTotalAmount ?? 0m), priceListId);
+    }
+
+    private async Task RequireStockAsync(Cart cart, StoreProduct product, ProductPackaging packaging, long quantity, CancellationToken token)
+    {
+        var otherLines = cart.Items.Where(i => !i.IsDeleted && i.StoreProductId == product.Id
+            && i.ProductPackagingId != packaging.Id).ToList();
+        var packagingIds = otherLines.Select(i => i.ProductPackagingId).Append(packaging.Id).Distinct().ToList();
+        var packagings = await context.ProductPackagings.AsNoTracking().Include(p => p.Unit)
+            .Where(p => packagingIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id, token);
+        var demands = otherLines.Where(i => packagings.ContainsKey(i.ProductPackagingId)).Select(i => {
+            var p = packagings[i.ProductPackagingId];
+            return new OrderStockCheck.Demand(product.Id, i.Quantity * p.ConversionToBase, p.ConversionToBase,
+                product.Product.Name, p.PackagingName ?? p.Unit.Name, p.Id);
+        }).ToList();
+        var selected = packagings[packaging.Id];
+        demands.Add(new(product.Id, quantity * packaging.ConversionToBase, packaging.ConversionToBase,
+            product.Product.Name, selected.PackagingName ?? selected.Unit.Name, packaging.Id));
+        await OrderStockCheck.RequireAsync(context, demands, BusinessCalendar.Today(clock.UtcNow),
+            "Hãy chọn số lượng còn mua được hoặc bỏ sản phẩm đã hết hàng.", token);
     }
 
     private static string PackagingNameOf(CartItem item) => item.ProductPackaging.PackagingName ?? item.ProductPackaging.Unit.Name;

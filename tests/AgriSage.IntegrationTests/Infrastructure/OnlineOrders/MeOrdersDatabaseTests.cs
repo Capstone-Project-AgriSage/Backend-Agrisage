@@ -293,16 +293,23 @@ public class MeOrdersDatabaseTests
         await using var session = await RealDb.Session.StartAsync();
         var (env, product, farmer) = await PrepareAsync(session, stock: 0);
         var empty = await env.Data.NewProductAsync();
-        await env.Data.NewLotAsync(product.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 8, DateOnly.FromDateTime(DateTime.UtcNow).AddYears(1));
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var lot = await env.Data.NewLotAsync(product.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 12, today.AddYears(1));
+        var depleted = await env.Data.NewLotAsync(empty.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 1, today.AddYears(1));
         await env.Carts.AddItemAsync(new(product.StoreProductId, product.BoxId, 2), Token);
         await env.Carts.AddItemAsync(new(empty.StoreProductId, empty.BottleId, 1), Token);
+
+        // The cart was buyable when added; other orders now hold four bottles and the other product's last unit.
+        lot.Reserve(4, today);
+        depleted.Reserve(1, today);
+        await env.Data.Context.SaveChangesAsync(Token);
 
         var refused = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Orders.CheckoutAsync(Pickup, Token));
 
         Assert.StartsWith("Cửa hàng không đủ hàng cho 2 dòng", refused.Message);
         Assert.EndsWith(OrderStockCheck.CheckoutAdvice, refused.Message);
         Assert.Contains("chỉ còn đủ 1 ", Assert.Single(refused.Errors!["items[0]"]));
-        Assert.EndsWith("Cửa hàng đã hết hàng.", Assert.Single(refused.Errors!["items[1]"]));
+        Assert.EndsWith("Quy cách này hiện đã hết hàng sẵn bán.", Assert.Single(refused.Errors!["items[1]"]));
         env.Data.Context.ChangeTracker.Clear();
         var cart = await env.Carts.GetAsync(Token);
         Assert.Equal(2, cart.Items.Count);
@@ -322,18 +329,23 @@ public class MeOrdersDatabaseTests
         var (env, product, _) = await PrepareAsync(session, stock: 0);
         var other = await env.Data.NewProductAsync();
         var expiry = DateOnly.FromDateTime(DateTime.UtcNow).AddYears(1);
-        await env.Data.NewLotAsync(product.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 8, expiry);
-        await env.Data.NewLotAsync(other.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 30, expiry);
+        var lot = await env.Data.NewLotAsync(product.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 9, expiry);
+        var otherLot = await env.Data.NewLotAsync(other.StoreProductId, $"L-{OnlineOrderTestData.Tag()}", 36, expiry);
 
         var cart = await env.Carts.AddItemAsync(new(product.StoreProductId, product.BoxId, 1), Token);
         Assert.Equal(("ENOUGH", (string?)null), (cart.Items[0].StockStatus, cart.Items[0].StockNote));
 
-        // Box (6) + 3 bottles = 9 of the 8 left: both lines of the product are short together.
-        cart = await env.Carts.AddItemAsync(new(product.StoreProductId, product.BottleId, 3), Token);
-        Assert.All(cart.Items, line => Assert.Equal("NOT_ENOUGH", line.StockStatus));
-        Assert.All(cart.Items, line => Assert.StartsWith("Các quy cách của sản phẩm này", line.StockNote));
+        await env.Carts.AddItemAsync(new(product.StoreProductId, product.BottleId, 3), Token);
+        await env.Carts.AddItemAsync(new(other.StoreProductId, other.BoxId, 6), Token);
+        // Stock changes after adding: box (6) + 3 bottles now share only 8; the other product has only 5 boxes.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        lot.Reserve(1, today);
+        otherLot.Reserve(6, today);
+        await env.Data.Context.SaveChangesAsync(Token);
+        cart = await env.Carts.GetAsync(Token);
+        Assert.All(cart.Items.Where(i => i.StoreProductId == product.StoreProductId), line => Assert.Equal("NOT_ENOUGH", line.StockStatus));
+        Assert.All(cart.Items.Where(i => i.StoreProductId == product.StoreProductId), line => Assert.StartsWith("Các quy cách của sản phẩm này", line.StockNote));
 
-        cart = await env.Carts.AddItemAsync(new(other.StoreProductId, other.BoxId, 6), Token);
         var short_ = cart.Items.Single(l => l.StoreProductId == other.StoreProductId);
         Assert.Equal("NOT_ENOUGH", short_.StockStatus);
         Assert.Equal($"Cửa hàng chỉ còn đủ 5 {short_.PackagingName}.", short_.StockNote);

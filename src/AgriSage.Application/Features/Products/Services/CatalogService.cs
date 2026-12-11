@@ -6,6 +6,7 @@ using AgriSage.Application.Features.Products.Dtos.Requests;
 using AgriSage.Application.Features.Products.Dtos.Responses;
 using AgriSage.Application.Features.Pricing;
 using AgriSage.Application.Features.Products.Interfaces;
+using AgriSage.Application.Features.Orders;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Products.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -109,6 +110,11 @@ public sealed class CatalogService(IAgriSageDbContext context, IDateTimeProvider
                         .FirstOrDefault()
                     : null))
             .ToListAsync(cancellationToken);
+
+        var stock = await PurchasableStock.LoadAsync(context, [storeProduct.Id], BusinessCalendar.Today(clock.UtcNow), cancellationToken);
+        packagings = packagings.Select(p => p with {
+            AvailableQuantity = p.Price is null ? 0 : stock.Quantity(storeProduct.Id, p.Id, p.ConversionToBase)
+        }).ToList();
 
         var ingredients = await context.ProductActiveIngredients.AsNoTracking()
             .Where(l => l.ProductId == product.Id)
