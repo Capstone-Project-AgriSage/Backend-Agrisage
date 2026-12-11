@@ -26,7 +26,7 @@ public static class FefoProposals
 
         var allocations = FefoAllocator.Allocate(
             demands,
-            lots.Select(l => PackagingLot(l, modes)).ToList());
+            lots.Select(l => PackagingLot(l, modes)).ToList(), today);
 
         return demands.Select(demand =>
         {

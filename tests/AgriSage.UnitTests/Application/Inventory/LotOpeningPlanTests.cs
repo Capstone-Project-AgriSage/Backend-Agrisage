@@ -76,4 +76,30 @@ public class LotOpeningPlanTests
         Assert.Equal(old.Id, Assert.Single(plan.Lines).LotId);
         Assert.Equal(1, plan.Lines[0].PackageCount);
     }
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(30, true)]
+    [InlineData(31, false)]
+    [InlineData(600, false)]
+    public void Existing_loose_avoids_opening_unless_the_earlier_lot_is_urgent(int days, bool urgent)
+    {
+        var early = Lot("early", 232, 0, days);
+        var later = Lot("later", 0, 49, 800);
+        var plan = LotPackagingService.PlanOpening(product, Mode, [later, early], today, 1, 0);
+        Assert.Equal(0, plan.Shortage);
+        if (urgent) Assert.Equal(early.Id, Assert.Single(plan.Lines).LotId);
+        else Assert.Empty(plan.Lines);
+    }
+
+    [Fact]
+    public void Nonurgent_loose_is_exhausted_before_opening_the_earliest_package()
+    {
+        var early = Lot("early", 2, 2, 31);
+        var later = Lot("later", 2, 49, 60);
+        var plan = LotPackagingService.PlanOpening(product, Mode, [later, early], today, 52, 0);
+        var line = Assert.Single(plan.Lines);
+        Assert.Equal(early.Id, line.LotId);
+        Assert.Equal(1, line.PackageCount);
+        Assert.Equal(0, plan.Shortage);
+    }
 }

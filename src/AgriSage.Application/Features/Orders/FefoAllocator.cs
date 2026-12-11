@@ -1,3 +1,5 @@
+using AgriSage.Application.Features.Inventory;
+
 namespace AgriSage.Application.Features.Orders;
 
 // A lot that can be sold: eligible (ACTIVE, not expired) with available base quantity.
@@ -13,15 +15,15 @@ public readonly record struct FefoPick(Guid LotId, long BaseQuantity);
 // Picks cover the demand fully when ShortageBaseQuantity is 0; otherwise they are what could be covered.
 public sealed record FefoAllocation(Guid OrderItemId, IReadOnlyList<FefoPick> Picks, long ShortageBaseQuantity);
 
-// First Expired, First Out (decision D6): earliest expiry first, lots without expiry last, then the oldest lot (creation
-// time, then id). Demands of the same product share the available quantity in the order given. A pure function: the
-// caller decides what a shortage means (confirmation reserves nothing when any line is short).
+// Whole packages follow FEFO. Loose sales prioritize urgent eligible lots (within 30 days),
+// then existing loose stock in FEFO order. An urgent unopened package reports a shortage
+// so staff can confirm opening it before the sale. Callers supply only eligible lots.
 public static class FefoAllocator
 {
-    public static IReadOnlyList<FefoAllocation> Allocate(IReadOnlyList<FefoDemand> demands, IReadOnlyList<FefoLot> lots)
+    public static IReadOnlyList<FefoAllocation> Allocate(IReadOnlyList<FefoDemand> demands, IReadOnlyList<FefoLot> lots, DateOnly today)
     {
         var ordered = lots
-            .Where(l => l.AvailableBaseQuantity > 0)
+            .Where(l => l.AvailableBaseQuantity > 0 && (l.ExpiryDate == null || l.ExpiryDate >= today))
             .OrderBy(l => l.ExpiryDate is null ? 1 : 0)
             .ThenBy(l => l.ExpiryDate)
             .ThenBy(l => l.CreatedAt)
@@ -55,7 +57,8 @@ public static class FefoAllocator
                 if (whole) take -= take % lot.PackagingConversion;
                 if (take <= 0)
                 {
-                    if (lot.RequiresPackaging && !whole && wholeLeft[lot.LotId] > 0) break;
+                    if (lot.RequiresPackaging && !whole && wholeLeft[lot.LotId] > 0
+                        && StockPickingPolicy.IsUrgent(lot.ExpiryDate, today)) break;
                     continue;
                 }
 
@@ -66,8 +69,9 @@ public static class FefoAllocator
                     if (whole) wholeLeft[lot.LotId] -= take; else looseLeft[lot.LotId] -= take;
                 }
                 need -= take;
-                // Keep FEFO even when the earlier lot must be physically opened first.
-                if (need > 0 && lot.RequiresPackaging && !whole && wholeLeft[lot.LotId] > 0) break;
+                // Only near-expiry packages take priority over existing loose stock in later lots.
+                if (need > 0 && lot.RequiresPackaging && !whole && wholeLeft[lot.LotId] > 0
+                    && StockPickingPolicy.IsUrgent(lot.ExpiryDate, today)) break;
             }
 
             result.Add(new FefoAllocation(demand.OrderItemId, picks, need));
