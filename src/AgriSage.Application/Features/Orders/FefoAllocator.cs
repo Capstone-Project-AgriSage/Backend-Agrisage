@@ -15,9 +15,9 @@ public readonly record struct FefoPick(Guid LotId, long BaseQuantity);
 // Picks cover the demand fully when ShortageBaseQuantity is 0; otherwise they are what could be covered.
 public sealed record FefoAllocation(Guid OrderItemId, IReadOnlyList<FefoPick> Picks, long ShortageBaseQuantity);
 
-// Whole packages follow FEFO. Loose sales prioritize urgent eligible lots (within 30 days),
-// then existing loose stock in FEFO order. An urgent unopened package reports a shortage
-// so staff can confirm opening it before the sale. Callers supply only eligible lots.
+// Whole packages follow FEFO. Loose sales take urgent eligible lots (within 30 days) first, opening their packages
+// when needed, then existing loose stock in FEFO order, and only then open packages in FEFO order. Opening is automatic
+// (owner decision 2026-12-11): the reservation opens the packages it needs. Callers supply only eligible lots.
 public static class FefoAllocator
 {
     public static IReadOnlyList<FefoAllocation> Allocate(IReadOnlyList<FefoDemand> demands, IReadOnlyList<FefoLot> lots, DateOnly today)
@@ -33,6 +33,22 @@ public static class FefoAllocator
         var wholeLeft = ordered.ToDictionary(l => l.LotId, l => l.WholeAvailableBaseQuantity ?? 0);
         var looseLeft = ordered.ToDictionary(l => l.LotId, l => l.LooseAvailableBaseQuantity ?? 0);
 
+        // Loose quantity taken from a lot; beyond its loose stock, whole packages are opened (rounded up).
+        long TakeLoose(FefoLot lot, long need, bool open)
+        {
+            var take = Math.Min(need, Math.Min(left[lot.LotId], looseLeft[lot.LotId] + (open ? wholeLeft[lot.LotId] : 0)));
+            if (take <= 0) return 0;
+            var opened = Math.Max(0, take - looseLeft[lot.LotId]);
+            if (opened > 0)
+            {
+                opened = (opened + lot.PackagingConversion - 1) / lot.PackagingConversion * lot.PackagingConversion;
+                wholeLeft[lot.LotId] -= opened;
+                looseLeft[lot.LotId] += opened;
+            }
+            looseLeft[lot.LotId] -= take;
+            return take;
+        }
+
         var result = new List<FefoAllocation>(demands.Count);
         // Protect cartons sold whole in this cart before planning loose sales.
         foreach (var demand in demands.OrderByDescending(d => ordered.Any(l => l.StoreProductId == d.StoreProductId
@@ -41,37 +57,42 @@ public static class FefoAllocator
         {
             var need = demand.BaseQuantity;
             var picks = new List<FefoPick>();
-
-            foreach (var lot in ordered.Where(l => l.StoreProductId == demand.StoreProductId))
+            var mine = ordered.Where(l => l.StoreProductId == demand.StoreProductId).ToList();
+            bool IsWhole(FefoLot lot) => lot.RequiresPackaging && demand.ProductPackagingId == lot.TrackedPackagingId
+                && demand.ConversionToBase == lot.PackagingConversion;
+            bool IsLoose(FefoLot lot) => lot.RequiresPackaging && !IsWhole(lot) && demand.ConversionToBase == 1;
+            void Add(FefoLot lot, long take)
             {
-                if (need == 0)
-                {
-                    break;
-                }
-
-                var whole = lot.RequiresPackaging && demand.ProductPackagingId == lot.TrackedPackagingId
-                    && demand.ConversionToBase == lot.PackagingConversion;
-                if (lot.RequiresPackaging && !whole && demand.ConversionToBase != 1) continue;
-                var capacity = lot.RequiresPackaging ? whole ? wholeLeft[lot.LotId] : looseLeft[lot.LotId] : left[lot.LotId];
-                var take = Math.Min(need, Math.Min(left[lot.LotId], capacity));
-                if (whole) take -= take % lot.PackagingConversion;
-                if (take <= 0)
-                {
-                    if (lot.RequiresPackaging && !whole && wholeLeft[lot.LotId] > 0
-                        && StockPickingPolicy.IsUrgent(lot.ExpiryDate, today)) break;
-                    continue;
-                }
-
-                picks.Add(new FefoPick(lot.LotId, take));
+                var at = picks.FindIndex(p => p.LotId == lot.LotId);
+                if (at < 0) picks.Add(new FefoPick(lot.LotId, take));
+                else picks[at] = new FefoPick(lot.LotId, picks[at].BaseQuantity + take);
                 left[lot.LotId] -= take;
-                if (lot.RequiresPackaging)
-                {
-                    if (whole) wholeLeft[lot.LotId] -= take; else looseLeft[lot.LotId] -= take;
-                }
                 need -= take;
-                // Only near-expiry packages take priority over existing loose stock in later lots.
-                if (need > 0 && lot.RequiresPackaging && !whole && wholeLeft[lot.LotId] > 0
-                    && StockPickingPolicy.IsUrgent(lot.ExpiryDate, today)) break;
+            }
+
+            foreach (var lot in mine)
+            {
+                if (need == 0) break;
+                if (lot.RequiresPackaging && !IsWhole(lot) && !IsLoose(lot)) continue;
+                long take;
+                if (IsLoose(lot)) take = TakeLoose(lot, need, StockPickingPolicy.IsUrgent(lot.ExpiryDate, today));
+                else if (IsWhole(lot))
+                {
+                    take = Math.Min(need, Math.Min(left[lot.LotId], wholeLeft[lot.LotId]));
+                    take -= take % lot.PackagingConversion;
+                    if (take > 0) wholeLeft[lot.LotId] -= take;
+                }
+                else take = Math.Min(need, left[lot.LotId]);
+                if (take > 0) Add(lot, take);
+            }
+
+            // Still short of loose stock: open packages in FEFO order.
+            foreach (var lot in mine)
+            {
+                if (need == 0) break;
+                if (!IsLoose(lot)) continue;
+                var take = TakeLoose(lot, need, open: true);
+                if (take > 0) Add(lot, take);
             }
 
             result.Add(new FefoAllocation(demand.OrderItemId, picks, need));
