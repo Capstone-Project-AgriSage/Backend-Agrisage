@@ -177,10 +177,18 @@ One ACTIVE cart per Farmer per store; it is created on first use. Walk-in custom
 `isAvailable = false` (with a reason such as `NOT_SELLABLE`, `NO_PRICE`) when the line can no longer be
 ordered; checkout then fails with 422 until the line is removed. Available stock is **not** promised by
 the cart (it is only reserved at confirmation, F1.4), but every available line carries `stockStatus` (2026-12-06):
-the sellable stock of the store product (`SellableStock`, the advisory formula) against the base quantity of all the
-cart's lines of that product. `stockNote` is the Vietnamese text to show under a line that is not `ENOUGH`
-("Cửa hàng đã hết hàng.", "Cửa hàng chỉ còn đủ 2 Hộp 6 chai.", or, for several packagings of one product, that
-together they exceed the stock). Unavailable lines have `null`. No quantity in stock is returned beyond that note.
+the FEFO allocation of all cart lines, respecting eligible lots and whole/loose packaging, determines that status.
+`stockNote` is the Vietnamese text to show under a line that is not `ENOUGH`
+("Quy cách này hiện đã hết hàng sẵn bán.", "Cửa hàng chỉ còn đủ 2 Hộp 6 chai.", or, for several packagings of one product, that
+together they exceed the stock). Unavailable lines have `null`.
+
+Farmer purchase availability (2026-12-11): catalog detail `packagings[].availableQuantity` and cart
+`items[].availableQuantity` report the maximum purchasable quantity in that selling packaging, after reservations,
+lot eligibility and the same FEFO/whole-package/loose-unit rules as confirmation. No lot, cost or reservation details
+are public. A zero count disables purchase; the cart must refresh stock when reopened/resumed and before checkout,
+show "Hết hàng" for an exhausted line, and block its payment. Adding/increasing a cart line beyond stock returns 422;
+existing lines stay in the cart if stock later runs out. Checkout and payOS creation recheck the complete demand on
+the server, including mixed packaging variants of one product. The cart itself does not reserve stock.
 
 ---
 

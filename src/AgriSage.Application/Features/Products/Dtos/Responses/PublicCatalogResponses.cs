@@ -1,6 +1,6 @@
 namespace AgriSage.Application.Features.Products.Dtos.Responses;
 
-// Public catalog: no stock, minimum stock, store SKU, lot/expiry flags, internal statuses or audit data.
+// Public catalog exposes purchasable quantities per packaging, but no lot/expiry, costs or reservation details.
 // The id is the store-product id (what an order will reference). Prices come from the ACTIVE walk-in default price
 // list (FLOW_1 §3); null when there is none or the packaging is not priced.
 public sealed record PublicBrand(Guid Id, string Name, string? LogoUrl);
@@ -14,7 +14,8 @@ public sealed record PublicPackaging(
     long ConversionToBase,
     bool IsBaseUnit,
     string? Barcode,
-    decimal? Price);
+    decimal? Price,
+    long AvailableQuantity = 0);
 
 public sealed record PublicIngredient(string Name, string? Concentration);
 

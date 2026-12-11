@@ -58,14 +58,10 @@ public sealed class CatalogPricingCounterSaleEndToEndTests(StaffHttpTests.StaffA
         var box10 = Id(packagings.Single(p => p.GetProperty("conversionToBase").GetInt64() == 10));
         var storeProductId = Id(await OkAsync(await owner.PostAsJsonAsync("/api/store-products", new { productId = Id(product) }, token), token));
 
-        // A new store product is sellable but has no price yet: it can be put in the cart, where it shows NO_PRICE and has
-        // no amount. Marked not sellable, it cannot be added at all.
+        // A new store product has no stock yet, so it cannot be added. A withdrawn product is also rejected.
         object Bottles(long n) => new { storeProductId, productPackagingId = bottle, quantity = n };
         JsonElement Line(JsonElement c) => c.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("storeProductId").GetGuid() == storeProductId);
-        var unpriced = Line(await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items", Bottles(2), token), token));
-        Assert.False(unpriced.GetProperty("isAvailable").GetBoolean());
-        Assert.Equal("NO_PRICE", unpriced.GetProperty("unavailableReason").GetString());
-        Assert.Equal(JsonValueKind.Null, unpriced.GetProperty("unitPrice").ValueKind);
+        Assert.Equal(System.Net.HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/cart/items", Bottles(2), token)).StatusCode);
         await OkAsync(await owner.PostAsync($"/api/store-products/{storeProductId}/mark-not-sellable", null, token), token);
         Assert.False((await farmer.PostAsJsonAsync("/api/me/cart/items", Bottles(1), token)).IsSuccessStatusCode);
 
@@ -80,6 +76,12 @@ public sealed class CatalogPricingCounterSaleEndToEndTests(StaffHttpTests.StaffA
         var lotId = (await OkAsync(await owner.PostAsync($"/api/goods-receipts/{Id(receipt)}/confirm", null, token), token))
             .GetProperty("items")[0].GetProperty("inventoryLotId").GetGuid();
         await OkAsync(await owner.PostAsync($"/api/store-products/{storeProductId}/mark-sellable", null, token), token);
+
+        // Stock is now available. With no price yet, the line is kept as NO_PRICE and carries no amount.
+        var unpriced = Line(await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items", Bottles(2), token), token));
+        Assert.False(unpriced.GetProperty("isAvailable").GetBoolean());
+        Assert.Equal("NO_PRICE", unpriced.GetProperty("unavailableReason").GetString());
+        Assert.Equal(JsonValueKind.Null, unpriced.GetProperty("unitPrice").ValueKind);
 
         // Walk-in prices on the store's walk-in list; a customer group with its own, lower list.
         var walkIn = (await OkAsync(await owner.GetAsync("/api/price-lists?isWalkInDefault=true", token), token)).GetProperty("items")[0];

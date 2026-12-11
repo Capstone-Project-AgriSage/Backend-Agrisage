@@ -126,7 +126,7 @@ public class PayOsPaymentDatabaseTests
 
         var refused = await Assert.ThrowsAsync<BusinessRuleException>(() => env.PayOs.CreateAsync(PayOrder with { OrderId = order.Id }, Token));
         Assert.EndsWith(OrderStockCheck.PaymentAdvice, refused.Message);
-        Assert.EndsWith("Cửa hàng đã hết hàng.", Assert.Single(refused.Errors!["items[0]"]));
+        Assert.EndsWith("Quy cách này hiện đã hết hàng sẵn bán.", Assert.Single(refused.Errors!["items[0]"]));
         Assert.False(await data.Context.Payments.AnyAsync(p => p.OrderId == order.Id, Token));
 
         await SetLotStatusAsync(data, lot.Id, AgriSage.Domain.Features.Inventory.Enums.InventoryLotStatus.Active);
