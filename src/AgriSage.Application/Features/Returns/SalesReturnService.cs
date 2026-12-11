@@ -273,7 +273,8 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
                 StockMovementType.ReturnIn, clock.UtcNow, actor, orderId: r.OrderId, salesReturnId: r.Id,
                 reasonCode: "SALES_RETURN", reason: r.ReasonSummary);
             foreach (var item in restock.OrderBy(i => i.InventoryLotId).ThenBy(i => i.Id))
-                movement.AddItem(item.InventoryLotId, lots[item.InventoryLotId].ReceiveStock(item.ReturnedBaseQuantity, item.OriginalCogsUnitCost!.Value));
+                movement.AddItem(item.InventoryLotId, lots[item.InventoryLotId].ReceiveReturnedStock(item.ReturnedBaseQuantity,
+                    item.OriginalCogsUnitCost!.Value, item.ConversionToBaseSnapshot));
             movement.Post(actor, clock.UtcNow);
             context.StockMovements.Add(movement);
         }

@@ -227,15 +227,23 @@ public sealed class OrderConfirmer(
                 }
 
                 var kind = LotPackagingPolicy.Kind(lot, item.ProductPackagingId, item.ConversionToBaseSnapshot, modes);
+                // A loose pick may open whole packages of the lot (automatic opening, 2026-12-11).
                 var available = kind == InventoryPackagingKind.Whole ? wholeLeft[lot.Id]
-                    : kind == InventoryPackagingKind.Loose ? looseLeft[lot.Id] : left[lot.Id];
+                    : kind == InventoryPackagingKind.Loose ? looseLeft[lot.Id] + wholeLeft[lot.Id] : left[lot.Id];
                 if (pick.BaseQuantity > available || (kind == InventoryPackagingKind.Whole && pick.BaseQuantity % item.ConversionToBaseSnapshot != 0))
                     continue;
 
                 picks.Add(new FefoPick(pick.InventoryLotId, pick.BaseQuantity));
                 left[pick.InventoryLotId] -= pick.BaseQuantity;
                 if (kind == InventoryPackagingKind.Whole) wholeLeft[lot.Id] -= pick.BaseQuantity;
-                if (kind == InventoryPackagingKind.Loose) looseLeft[lot.Id] -= pick.BaseQuantity;
+                if (kind == InventoryPackagingKind.Loose)
+                {
+                    var conversion = lot.Balance.StockPackagingConversion ?? 1;
+                    var opened = Math.Max(0, pick.BaseQuantity - looseLeft[lot.Id]);
+                    opened = (opened + conversion - 1) / conversion * conversion;
+                    wholeLeft[lot.Id] -= opened;
+                    looseLeft[lot.Id] += opened - pick.BaseQuantity;
+                }
                 covered += pick.BaseQuantity;
             }
 

@@ -66,7 +66,8 @@ public static class LotPackagingPolicy
     public static long Available(InventoryLot lot, InventoryPackagingKind kind) => kind switch
     {
         InventoryPackagingKind.Whole => lot.Balance.AvailableWholeBaseQuantity,
-        InventoryPackagingKind.Loose => lot.Balance.AvailableLooseBaseQuantity,
+        // Loose sales open whole packages automatically, so all unreserved whole stock can also be sold loose.
+        InventoryPackagingKind.Loose => lot.Balance.AvailableLooseBaseQuantity + lot.Balance.AvailableWholeBaseQuantity,
         _ => lot.Balance.AvailableQuantity
     };
 }

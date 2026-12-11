@@ -7,7 +7,7 @@ public class PurchasableStockTests
     private static readonly DateOnly Today = new(2026, 12, 11);
 
     [Fact]
-    public void Loose_sales_use_existing_loose_stock_when_earlier_whole_bags_are_not_near_expiry()
+    public void Loose_sales_can_take_all_stock_because_whole_bags_open_automatically()
     {
         var product = Guid.NewGuid(); var bag = Guid.NewGuid(); var kilogram = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
@@ -16,14 +16,14 @@ public class PurchasableStockTests
             new(Guid.NewGuid(), product, new(2028, 12, 4), now, 49, bag, 50, 0, 49, true)
         ], Today);
         Assert.Equal(232, stock.Quantity(product, bag, 50));
-        Assert.Equal(49, stock.Quantity(product, kilogram, 1));
+        Assert.Equal(11649, stock.Quantity(product, kilogram, 1));
         var line = Assert.Single(stock.Check([new(product, 1, 1, "Urê", "kg", kilogram)]));
         Assert.Equal(OrderStockCheck.Enough, line.Status);
-        Assert.Equal(49, line.AvailableQuantity);
+        Assert.Equal(11649, line.AvailableQuantity);
     }
 
     [Fact]
-    public void Near_expiry_sealed_packages_must_be_opened_before_later_loose_stock_can_be_sold()
+    public void Near_expiry_sealed_packages_are_opened_automatically_for_loose_sales()
     {
         var product = Guid.NewGuid(); var bag = Guid.NewGuid(); var kilogram = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
@@ -32,21 +32,21 @@ public class PurchasableStockTests
             new(Guid.NewGuid(), product, Today.AddDays(100), now, 49, bag, 50, 0, 49, true)
         ], Today);
         Assert.Equal(2, stock.Quantity(product, bag, 50));
-        Assert.Equal(0, stock.Quantity(product, kilogram, 1));
+        Assert.Equal(149, stock.Quantity(product, kilogram, 1));
         var line = Assert.Single(stock.Check([new(product, 1, 1, "Urê", "kg", kilogram)]));
-        Assert.Equal(OrderStockCheck.OutOfStock, line.Status);
-        Assert.Equal(0, line.AvailableQuantity);
+        Assert.Equal(OrderStockCheck.Enough, line.Status);
+        Assert.Equal(149, line.AvailableQuantity);
     }
 
     [Fact]
-    public void Opening_the_earlier_bag_makes_its_loose_stock_purchasable()
+    public void Loose_stock_and_unopened_bags_are_both_purchasable_loose()
     {
         var product = Guid.NewGuid(); var bag = Guid.NewGuid();
         var stock = new PurchasableStock.Snapshot([
             new(Guid.NewGuid(), product, null, DateTimeOffset.UtcNow, 150, bag, 50, 100, 50, true)
         ], Today);
         Assert.Equal(2, stock.Quantity(product, bag, 50));
-        Assert.Equal(50, stock.Quantity(product, Guid.NewGuid(), 1));
+        Assert.Equal(150, stock.Quantity(product, Guid.NewGuid(), 1));
     }
 
     [Fact]
