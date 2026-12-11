@@ -26,6 +26,7 @@ public sealed record ReturnReasonRequest(string Reason);
 public sealed record ReturnInspectionRequest(string ConditionStatus, string? InspectionNote = null, bool StoreResponsible = false);
 public sealed record SalesReturnListRequest : PaginationRequest
 {
+    public bool IncludeExchangeRefunds { get; init; }
     public string? Status { get; init; }
     public Guid? OrderId { get; init; }
     public Guid? FarmerProfileId { get; init; }

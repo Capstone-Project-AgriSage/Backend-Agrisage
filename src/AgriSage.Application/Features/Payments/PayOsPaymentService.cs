@@ -326,6 +326,8 @@ public sealed class PayOsPaymentService(
                     .Select(x => new RequestedDebtAllocation(x.DebtEntryId, x.Amount)).ToListAsync(cancellationToken)
                 : [];
             await allocator.AllocateAsync(payment, order, chosenDebts.Count > 0 ? chosenDebts : null, payment.CreatedBy!.Value, cancellationToken);
+            if (order?.Status == OrderStatus.Completed && await AgriSage.Application.Features.Exchanges.CounterExchangePayments.CanCollectAsync(context, order, cancellationToken))
+                await ledger.ConsumeAsync(order.Id, payment.Amount, cancellationToken);
             audit.Record("PAYMENT_RECEIVED", "PAYMENT", payment.Id, payment.StoreId, null,
                 new { payment.PaymentNumber, method = "PAYOS", payment.Amount, payment.OrderId, payment.ProviderOrderCode, reference });
 
@@ -476,7 +478,8 @@ public sealed class PayOsPaymentService(
         var order = await context.Orders.Include(o => o.Items)
                 .FirstOrDefaultAsync(o => o.Id == orderId && o.StoreId == storeId && (me == null || o.FarmerProfileId == me), cancellationToken)
             ?? throw new NotFoundException("Order", orderId);
-        if (order.Status is OrderStatus.Cancelled or OrderStatus.PartiallyCancelled or OrderStatus.Completed)
+        if (order.Status is OrderStatus.Cancelled or OrderStatus.PartiallyCancelled
+            || order.Status == OrderStatus.Completed && !await AgriSage.Application.Features.Exchanges.CounterExchangePayments.CanCollectAsync(context, order, cancellationToken))
         {
             throw new BusinessRuleException($"Order '{order.OrderNumber}' is {EnumText.Format(order.Status)}; it cannot take a payment.");
         }

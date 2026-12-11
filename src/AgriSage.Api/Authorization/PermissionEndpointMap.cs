@@ -20,6 +20,7 @@ public static class PermissionEndpointMap
         ["Exchanges.Inspect"] = "EXCHANGES.INSPECT",
         ["Exchanges.FinishInspection"] = "EXCHANGES.COMPLETE_INSPECTION",
         ["Exchanges.Complete"] = "EXCHANGES.COMPLETE",
+        ["Exchanges.SetCounterReplacements"] = "EXCHANGES.COMPLETE",
         ["Exchanges.CompleteRefund"] = "EXCHANGES.COMPLETE",
         ["Exchanges.AssignPickup"] = "EXCHANGES.APPROVE",
         ["Exchanges.CancelPickup"] = "EXCHANGES.APPROVE",

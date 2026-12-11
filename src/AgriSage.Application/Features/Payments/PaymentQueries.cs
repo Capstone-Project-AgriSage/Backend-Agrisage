@@ -149,7 +149,7 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var order = await context.Orders.AsNoTracking()
             .Where(o => o.Id == orderId && o.StoreId == storeId)
-            .Select(o => new { o.TotalAmount, o.FarmerProfileId,
+            .Select(o => new { o.TotalAmount, o.FarmerProfileId, o.Status, o.Source, o.FulfillmentType, o.SettlementType,
                 CancelledValue = o.Items.Sum(i => i.CancelledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot) })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -177,7 +177,13 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         return new OrderPaymentSummary(
             orderId, order.TotalAmount - order.CancelledValue, paid, paid - consumed, consumed,
             Math.Max(0m, order.TotalAmount - order.CancelledValue - paid), payments,
-            refunds.Select(RefundResponse.From).ToList());
+            refunds.Select(RefundResponse.From).ToList(), order.Status == AgriSage.Domain.Features.Orders.Enums.OrderStatus.Completed
+                && order.Source == AgriSage.Domain.Features.Orders.Enums.OrderSource.Counter
+                && order.FulfillmentType == AgriSage.Domain.Features.Orders.Enums.FulfillmentType.Pickup
+                && order.SettlementType == AgriSage.Domain.Features.Orders.Enums.SettlementType.FullPayment
+                && await context.SalesExchanges.AsNoTracking().AnyAsync(e =>
+                e.ReplacementOrderId == orderId && e.Method == AgriSage.Domain.Features.Exchanges.Entities.ExchangeMethod.InStore
+                && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Completed && e.Difference > 0, cancellationToken));
     }
 
     // Payer = the paying Farmer, else the order's customer (a walk-in). Ordered before the projection, which EF cannot
