@@ -73,7 +73,7 @@ public sealed class OrderConfirmer(
             ? FefoAllocator.Allocate(
                 items.Select(i => new FefoDemand(i.Id, i.StoreProductId, i.BaseQuantity, i.ProductPackagingId, i.ConversionToBaseSnapshot)).ToList(),
                 lots.Values.Where(l => l.IsEligibleForSale(today) && l.Balance.AvailableQuantity > 0)
-                    .Select(l => FefoProposals.PackagingLot(l, modes)).ToList())
+                    .Select(l => FefoProposals.PackagingLot(l, modes)).ToList(), today)
             : AllocationsFromChosenLots(items, chosenLots, lots, today, modes);
 
         var errors = new Dictionary<string, string[]>();

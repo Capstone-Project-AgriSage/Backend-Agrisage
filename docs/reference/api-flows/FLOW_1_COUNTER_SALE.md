@@ -302,8 +302,9 @@ used by the cash endpoint, the payOS webhook and sync (F2.4) and F1.7.
    confirmed an order is a commitment and is not checked again (pickup and delivery go ahead).
 2. `IOrderSettlementGuard.EnsureCanConfirmAsync` (README §4.4): payment / credit check, credit reservation and the
    credit term for CREDIT orders. A failure → 422 and nothing is saved.
-3. FEFO allocation per line over eligible lots (decision D6: ACTIVE, not expired, available > 0; earliest expiry
-   first, no-expiry lots last, then oldest lot). Lock the chosen lot balances in id order.
+3. Allocate per line over eligible lots (ACTIVE, not expired, available > 0), using the stock selection
+   policy below: near-expiry FEFO, then existing loose stock, then package-opening suggestions.
+   Whole-package lines retain FEFO; equal expiry uses FIFO. Lock the chosen lot balances in id order.
 4. `InventoryLot.Reserve` per lot; create the reservation header (one active per order) and its items.
 5. `order.Confirm(...)` with the credit term; one `SaveChangesAsync`; commit.
 - Not enough available stock for any line → 422 listing the lines; nothing is reserved (no partial
@@ -597,3 +598,14 @@ Rules:
 | C-D9 | payOS amounts are whole VND; VND price lists and price overrides should use whole numbers |
 | F-D3 | `POST /api/counter-sales` is the only composite endpoint (README §7) |
 | F-D5 | Reports are Manage-only and owned by the flow whose data they read |
+
+### Stock selection policy (2026-12-11)
+
+For loose sales, exclude expired, blocked, quarantined and otherwise unsellable lots.
+Prioritize eligible lots expiring within 30 days (inclusive) in FEFO order, even when staff
+must confirm opening a package. Next use existing loose stock in FEFO order across the
+remaining lots; only propose opening additional packages in FEFO order if loose stock is
+insufficient. Equal expiry dates fall back to lot creation time (FIFO), then lot ID.
+Whole-package sales retain FEFO. Preserve reserved stock and whole packages requested in
+the same cart. Preview, confirmation and opening suggestions use the same policy;
+opening still requires staff confirmation and never happens silently during allocation.

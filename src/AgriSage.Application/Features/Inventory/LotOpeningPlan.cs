@@ -70,6 +70,7 @@ public sealed partial class LotPackagingService
         var need = quantity;
         var wholeLeft = wholeDemand;
         var lines = new List<LotOpeningLine>();
+        var canOpen = new Dictionary<Guid, long>();
         foreach (var lot in lots)
         {
             var available = lot.Balance.AvailableWholeBaseQuantity;
@@ -77,15 +78,25 @@ public sealed partial class LotPackagingService
             // Preserve packages needed by whole-package lines in the same cart.
             keep = Math.Min(available, checked((keep / mode.Conversion + (keep % mode.Conversion > 0 ? 1 : 0)) * mode.Conversion));
             wholeLeft -= Math.Min(wholeLeft, keep);
-            // Consume this lot's loose stock, then open this older lot before using a later lot's loose stock.
-            need = Math.Max(0, need - lot.Balance.AvailableLooseBaseQuantity);
-            var count = Math.Min((available - keep) / mode.Conversion, need / mode.Conversion + (need % mode.Conversion > 0 ? 1 : 0));
-            if (count > 0)
-            {
-                lines.Add(new(lot.Id, lot.LotNumber, lot.ExpiryDate, count, lot.Balance.Version));
-                need = Math.Max(0, need - count * mode.Conversion);
-            }
+            canOpen[lot.Id] = (available - keep) / mode.Conversion;
         }
+        void Open(InventoryLot lot)
+        {
+            var count = Math.Min(canOpen[lot.Id], need / mode.Conversion + (need % mode.Conversion > 0 ? 1 : 0));
+            if (count <= 0) return;
+            lines.Add(new(lot.Id, lot.LotNumber, lot.ExpiryDate, count, lot.Balance.Version));
+            need = Math.Max(0, need - count * mode.Conversion);
+        }
+        // Urgent lots must be handled first, even if opening a package is necessary.
+        foreach (var lot in lots.Where(l => StockPickingPolicy.IsUrgent(l.ExpiryDate, today)))
+        {
+            need = Math.Max(0, need - lot.Balance.AvailableLooseBaseQuantity);
+            Open(lot);
+        }
+        var regular = lots.Where(l => !StockPickingPolicy.IsUrgent(l.ExpiryDate, today)).ToList();
+        // Use all existing non-urgent loose stock in FEFO order before opening more packages.
+        foreach (var lot in regular) need = Math.Max(0, need - lot.Balance.AvailableLooseBaseQuantity);
+        foreach (var lot in regular) Open(lot);
         return new(product, quantity, wholeDemand, mode.BaseUnit, mode.UnitCode, mode.Conversion, loose, Math.Max(need, wholeLeft), lines);
     }
 }
