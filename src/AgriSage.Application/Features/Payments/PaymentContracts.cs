@@ -37,8 +37,17 @@ public sealed record PaymentListRequest : PaginationRequest
 
     public DateOnly? ToDate { get; init; }
 
+    // A4: by the day the money was confirmed, as the debt dashboard counts "Thu nợ hôm nay / tháng này" (FromDate/ToDate
+    // filter by the day the payment was started).
+    public DateOnly? ConfirmedFrom { get; init; }
+
+    public DateOnly? ConfirmedTo { get; init; }
+
     public string? Search { get; init; }
 }
+
+// Count and amount of every payment the list's filters select (paging ignored).
+public sealed record PaymentListSummary(long Count, decimal Amount);
 
 public sealed record MyPaymentListRequest : PaginationRequest
 {

@@ -42,6 +42,10 @@ public sealed record CustomerListRequest : PaginationRequest
     public bool Descending { get; init; }
 }
 
+// A3: totals of every customer the list's filters select (paging and sorting ignored). With no filter CurrentDebt equals the
+// debt dashboard's "Tổng dư nợ".
+public sealed record CustomerListSummary(long Count, decimal CurrentDebt, decimal OverdueDebt, long CreditPurchaseCount);
+
 public sealed record CustomerResponse(Guid Id, Guid UserId, string? CustomerCode, string FullName,
     string? PhoneNumber, string? Email, string CustomerType, CustomerReference? CustomerGroup,
     string Status, string? Notes, long TotalOrders, decimal TotalPurchaseAmount, decimal CurrentDebt,
@@ -76,6 +80,7 @@ public sealed record GroupAssignmentResponse(Guid Id, CustomerReference Customer
 public interface ICustomerService
 {
     Task<PagedResult<CustomerResponse>> ListAsync(CustomerListRequest request, CancellationToken cancellationToken);
+    Task<CustomerListSummary> ListSummaryAsync(CustomerListRequest request, CancellationToken cancellationToken);
     Task<CustomerResponse> GetAsync(Guid id, CancellationToken cancellationToken);
     Task<CustomerResponse> CreateAsync(CreateCustomerRequest request, CancellationToken cancellationToken);
     Task<CustomerResponse> UpdateAsync(Guid id, UpdateCustomerRequest request, CancellationToken cancellationToken);

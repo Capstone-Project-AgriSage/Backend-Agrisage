@@ -15,6 +15,9 @@ public sealed class CustomersController(ICustomerService service) : ControllerBa
     [HttpGet]
     public Task<PagedResult<CustomerResponse>> List([FromQuery] CustomerListRequest request, CancellationToken token) => service.ListAsync(request, token);
 
+    [HttpGet("summary")]
+    public Task<CustomerListSummary> Summary([FromQuery] CustomerListRequest request, CancellationToken token) => service.ListSummaryAsync(request, token);
+
     [HttpGet("{farmerProfileId:guid}")]
     public Task<CustomerResponse> Get(Guid farmerProfileId, CancellationToken token) => service.GetAsync(farmerProfileId, token);
 

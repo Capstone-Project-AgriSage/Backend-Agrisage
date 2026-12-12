@@ -86,6 +86,23 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
     public async Task<PagedResult<PaymentListItem>> ListAsync(
         PaymentListRequest request, Guid? farmerProfileId, CancellationToken cancellationToken)
     {
+        var query = await FilteredAsync(request, farmerProfileId, cancellationToken);
+        var total = await query.LongCountAsync(cancellationToken);
+        var rows = await Rows(query)
+            .Skip(request.Skip).Take(request.PageSize)
+            .ToListAsync(cancellationToken);
+
+        return new PagedResult<PaymentListItem>(rows.Select(ToListItem).ToList(), request.Page, request.PageSize, total);
+    }
+
+    public async Task<PaymentListSummary> SummaryAsync(PaymentListRequest request, Guid? farmerProfileId, CancellationToken cancellationToken)
+    {
+        var query = await FilteredAsync(request, farmerProfileId, cancellationToken);
+        return new(await query.LongCountAsync(cancellationToken), await query.SumAsync(p => (decimal?)p.Amount, cancellationToken) ?? 0m);
+    }
+
+    private async Task<IQueryable<Payment>> FilteredAsync(PaymentListRequest request, Guid? farmerProfileId, CancellationToken cancellationToken)
+    {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var query = context.Payments.AsNoTracking().Where(p => p.StoreId == storeId);
 
@@ -136,12 +153,19 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
             query = query.Where(p => p.PaymentNumber.ToLower().Contains(term));
         }
 
-        var total = await query.LongCountAsync(cancellationToken);
-        var rows = await Rows(query)
-            .Skip(request.Skip).Take(request.PageSize)
-            .ToListAsync(cancellationToken);
+        if (request.ConfirmedFrom is { } confirmedFrom)
+        {
+            var start = BusinessCalendar.StartOfDay(confirmedFrom);
+            query = query.Where(p => p.ConfirmedAt >= start);
+        }
 
-        return new PagedResult<PaymentListItem>(rows.Select(ToListItem).ToList(), request.Page, request.PageSize, total);
+        if (request.ConfirmedTo is { } confirmedTo)
+        {
+            var end = BusinessCalendar.StartOfDay(confirmedTo.AddDays(1));
+            query = query.Where(p => p.ConfirmedAt < end);
+        }
+
+        return query;
     }
 
     public async Task<OrderPaymentSummary> GetOrderSummaryAsync(Guid orderId, Guid? farmerProfileId, CancellationToken cancellationToken)

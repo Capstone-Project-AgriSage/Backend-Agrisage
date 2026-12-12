@@ -44,6 +44,42 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
     {
         writes.Actor();
         var storeId = await ActiveStore.GetIdAsync(context, token);
+        var query = await FilteredAsync(storeId, request, token);
+        var total = await query.LongCountAsync(token);
+        var sorted = (request.SortBy.ToUpperInvariant(), request.Descending) switch
+        {
+            ("CREATED_AT", true) => query.OrderByDescending(r => r.CreatedAt),
+            ("CREATED_AT", false) => query.OrderBy(r => r.CreatedAt),
+            ("TOTAL_ORDERS", true) => query.OrderByDescending(r => r.Orders),
+            ("TOTAL_ORDERS", false) => query.OrderBy(r => r.Orders),
+            ("CURRENT_DEBT", true) => query.OrderByDescending(r => r.Debt),
+            ("CURRENT_DEBT", false) => query.OrderBy(r => r.Debt),
+            (_, true) => query.OrderByDescending(r => r.FullName),
+            _ => query.OrderBy(r => r.FullName)
+        };
+        var rows = await sorted.ThenBy(r => r.Id).Skip(request.Skip).Take(request.PageSize).ToListAsync(token);
+        var groups = await GroupReferencesAsync(rows, storeId, token);
+        return new PagedResult<CustomerResponse>(rows.Select(r => Map(r, groups)).ToList(), request.Page, request.PageSize, total);
+    }
+
+    // A3: the cards above the customer list add up every customer the filters select, never just the page shown.
+    public async Task<CustomerListSummary> ListSummaryAsync(CustomerListRequest request, CancellationToken token)
+    {
+        writes.Actor();
+        var storeId = await ActiveStore.GetIdAsync(context, token);
+        var query = await FilteredAsync(storeId, request, token);
+        var today = BusinessCalendar.Today(clock.UtcNow);
+        var ids = query.Select(r => r.Id);
+        var overdue = await (from e in context.DebtEntries.AsNoTracking()
+                             join a in context.DebtAccounts.AsNoTracking() on e.DebtAccountId equals a.Id
+                             where a.StoreId == storeId && ids.Contains(a.FarmerProfileId) && e.OutstandingAmount > 0 && e.DueDate < today
+                             select (decimal?)e.OutstandingAmount).SumAsync(token) ?? 0m;
+        return new CustomerListSummary(await query.LongCountAsync(token), await query.SumAsync(r => (decimal?)r.Debt, token) ?? 0m,
+            overdue, await query.LongCountAsync(r => r.CreditEnabled, token));
+    }
+
+    private async Task<IQueryable<Row>> FilteredAsync(Guid storeId, CustomerListRequest request, CancellationToken token)
+    {
         var query = await RowsAsync(storeId, token);
         if (EnumText.TryParse<CustomerType>(request.CustomerType, out var type) && type == CustomerType.WalkIn)
         {
@@ -68,21 +104,7 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
         {
             query = debt ? query.Where(r => r.Debt > 0) : query.Where(r => r.Debt == 0);
         }
-        var total = await query.LongCountAsync(token);
-        var sorted = (request.SortBy.ToUpperInvariant(), request.Descending) switch
-        {
-            ("CREATED_AT", true) => query.OrderByDescending(r => r.CreatedAt),
-            ("CREATED_AT", false) => query.OrderBy(r => r.CreatedAt),
-            ("TOTAL_ORDERS", true) => query.OrderByDescending(r => r.Orders),
-            ("TOTAL_ORDERS", false) => query.OrderBy(r => r.Orders),
-            ("CURRENT_DEBT", true) => query.OrderByDescending(r => r.Debt),
-            ("CURRENT_DEBT", false) => query.OrderBy(r => r.Debt),
-            (_, true) => query.OrderByDescending(r => r.FullName),
-            _ => query.OrderBy(r => r.FullName)
-        };
-        var rows = await sorted.ThenBy(r => r.Id).Skip(request.Skip).Take(request.PageSize).ToListAsync(token);
-        var groups = await GroupReferencesAsync(rows, storeId, token);
-        return new PagedResult<CustomerResponse>(rows.Select(r => Map(r, groups)).ToList(), request.Page, request.PageSize, total);
+        return query;
     }
 
     public async Task<CustomerResponse> GetAsync(Guid id, CancellationToken token)
