@@ -46,6 +46,7 @@ public sealed class DebtReturnPosting(IAgriSageDbContext db, IRowLockService loc
             db.DebtTransactions.Add(account.ApplyReturn(entry, amount, salesReturnId, clock.UtcNow, actorId));
             left -= amount;
         }
+        await db.CloseSettledAsync(entries, clock.UtcNow, token);
         audit.Record("DEBT_RETURN_APPLIED", "SALES_RETURN", salesReturnId, store,
             newValues: new { OrderId = orderId, AppliedAmount = returnValue - left });
         return returnValue - left;

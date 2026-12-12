@@ -26,6 +26,10 @@ public sealed class PaymentsController(IPaymentService service) : ControllerBase
         [FromQuery] PaymentListRequest request, CancellationToken cancellationToken) =>
         await service.ListAsync(request, cancellationToken);
 
+    [HttpGet("api/payments/summary")]
+    public Task<PaymentListSummary> Summary([FromQuery] PaymentListRequest request, CancellationToken cancellationToken) =>
+        service.SummaryAsync(request, cancellationToken);
+
     [HttpGet("api/payments/{id:guid}")]
     public async Task<ActionResult<PaymentResponse>> Get(Guid id, CancellationToken cancellationToken) =>
         await service.GetAsync(id, cancellationToken);

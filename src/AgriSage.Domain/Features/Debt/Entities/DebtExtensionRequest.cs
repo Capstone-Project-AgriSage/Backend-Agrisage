@@ -10,6 +10,8 @@ public sealed class DebtExtensionRequest : BaseEntity
     public const string Pending = "PENDING";
     public const string Approved = "APPROVED";
     public const string Rejected = "REJECTED";
+    // Nothing is owed on the entry any more (paid, returned, reduced or written off): the request no longer needs an answer.
+    public const string Closed = "CLOSED";
 
     private DebtExtensionRequest() { }
 
@@ -47,6 +49,15 @@ public sealed class DebtExtensionRequest : BaseEntity
         DecidedBy = actor;
         DecidedAt = at;
         DecisionNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+    }
+
+    // Closed by the system, not by a person: DecidedBy stays empty.
+    public void Close(DateTimeOffset at, string note)
+    {
+        if (!IsPending) throw new DomainException("The extension request was already answered.");
+        Status = Closed;
+        DecidedAt = at;
+        DecisionNote = Guard.NotNullOrWhiteSpace(note).Trim();
     }
 
     public void Reject(Guid actor, DateTimeOffset at, string note)

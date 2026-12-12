@@ -16,6 +16,8 @@ public interface IPaymentService
 
     Task<PagedResult<PaymentListItem>> ListAsync(PaymentListRequest request, CancellationToken cancellationToken);
 
+    Task<PaymentListSummary> SummaryAsync(PaymentListRequest request, CancellationToken cancellationToken);
+
     Task<PaymentResponse> GetAsync(Guid id, CancellationToken cancellationToken);
 
     Task<OrderPaymentSummary> GetOrderSummaryAsync(Guid orderId, CancellationToken cancellationToken);
@@ -114,6 +116,9 @@ public sealed class PaymentService(
 
     public Task<PagedResult<PaymentListItem>> ListAsync(PaymentListRequest request, CancellationToken cancellationToken) =>
         queries.ListAsync(request, null, cancellationToken);
+
+    public Task<PaymentListSummary> SummaryAsync(PaymentListRequest request, CancellationToken cancellationToken) =>
+        queries.SummaryAsync(request, null, cancellationToken);
 
     public Task<PaymentResponse> GetAsync(Guid id, CancellationToken cancellationToken) =>
         queries.GetAsync(id, null, cancellationToken);

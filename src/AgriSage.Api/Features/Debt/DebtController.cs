@@ -24,6 +24,13 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     }
     [HttpGet("api/debt-entries")]
     public Task<PagedResult<DebtEntryListItem>> Entries([FromQuery] DebtEntryListRequest request, CancellationToken token) => service.EntriesAsync(request, token);
+    // A2: totals of every entry / customer the list's filters select (paging ignored), for the "Tổng theo bộ lọc" row.
+    [HttpGet("api/debt-entries/summary")]
+    public Task<DebtEntryListSummary> EntriesSummary([FromQuery] DebtEntryListRequest request, CancellationToken token) =>
+        service.EntriesSummaryAsync(request, token);
+    [HttpGet("api/debt-accounts/summary")]
+    public Task<DebtAccountListSummary> AccountsSummary([FromQuery] DebtAccountListRequest request, CancellationToken token) =>
+        service.AccountsSummaryAsync(request, token);
     [HttpGet("api/debt-entries/{id:guid}")]
     public Task<DebtEntryResponse> Entry(Guid id, CancellationToken token) => service.EntryAsync(id, token);
     [HttpGet("api/debt-accounts")]
