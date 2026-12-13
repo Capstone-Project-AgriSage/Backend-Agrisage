@@ -477,6 +477,23 @@ For the most frequent case: a customer at the counter pays cash and takes the go
 | POST | `/api/counter-sales/preview` | `CounterSaleRequest` (`lots` ignored) | `200 CounterSalePreviewResponse` (nothing saved) |
 | POST | `/api/counter-sales` | `CounterSaleRequest` (`lots` required) | `201 CounterSaleResponse` |
 
+### POS product detail with availability (2026-12-14)
+
+`GET /api/counter-sales/products/{id}` (`Operate`, `COUNTER_SALES.PREVIEW`) returns
+`{ product: PublicProductResponse, stock: [{ productPackagingId, availableQuantity, hasUnconfirmedLots }] }`.
+One POS request supplies product metadata, walk-in packaging prices and fresh stock. The public catalog
+contract remains unchanged and does not expose stock. No separate `INVENTORY.READ` permission is required.
+The endpoint exposes counts only, never lot identifiers, costs or audit information.
+
+`availableQuantity` is a whole number in that packaging, computed on the server using the same
+FEFO allocation and physical whole/loose rules as checkout preview. Only the active store's ACTIVE,
+unexpired lots with unreserved stock participate. Each packaging is an independent alternative;
+unsubmitted cart quantities are not reserved or deducted. Urgent unopened packages may require opening
+before loose stock can be sold, consistently with preview. `hasUnconfirmedLots` signals eligible lots
+whose required physical packaging cannot yet be allocated. Empty stock is zero; product not found or
+not sellable in the active store is 404. The read uses one snapshot and does not reserve or mutate stock.
+Checkout/preview revalidates availability; this display is not a reservation.
+
 `CounterSaleRequest`:
 
 ```json

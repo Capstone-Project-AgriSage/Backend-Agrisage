@@ -231,6 +231,7 @@ public static class PermissionEndpointMap
         ["PayOsPayments.Sync"] = "PAYMENTS.SYNC",
         ["PayOsPayments.SimulatePaid"] = "PAYMENTS.SIMULATE_PAID",
         ["CounterSales.Preview"] = "COUNTER_SALES.PREVIEW",
+        ["CounterSales.Product"] = "COUNTER_SALES.PREVIEW",
         ["Cod.List"] = "PAYMENTS.READ",
         ["Cod.Summary"] = "PAYMENTS.READ",
         ["Cod.History"] = "PAYMENTS.READ",

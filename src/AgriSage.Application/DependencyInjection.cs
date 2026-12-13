@@ -138,6 +138,7 @@ public static class DependencyInjection
         services.AddScoped<PayOsPaymentService>();
         services.AddScoped<IPayOsPaymentService>(sp => sp.GetRequiredService<PayOsPaymentService>());
         services.AddScoped<ICounterSaleService, CounterSaleService>();
+        services.AddScoped<CounterSaleProductService>();
         services.AddScoped<CheckoutService>();
         services.AddScoped<PaidOrderRecovery>();
         services.AddScoped<CodService>();

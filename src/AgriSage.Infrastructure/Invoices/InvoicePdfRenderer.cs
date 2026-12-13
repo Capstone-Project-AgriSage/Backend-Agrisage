@@ -1,4 +1,5 @@
 using System.Globalization;
+using AgriSage.Infrastructure.Common;
 using AgriSage.Application.Features.Invoices;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
@@ -8,7 +9,7 @@ namespace AgriSage.Infrastructure.Invoices;
 
 public sealed class InvoicePdfRenderer : IInvoicePdfRenderer
 {
-    private static string Money(decimal value) => value.ToString(value % 1 == 0 ? "N0" : "N2", CultureInfo.GetCultureInfo("vi-VN")) + " đ";
+    private static string Money(decimal value) => VndCurrency.FormatCurrency(value);
     private static string Date(DateTimeOffset value) => value.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm");
 
     public byte[] Render(string invoiceNumber, DateTimeOffset issuedAt, InvoiceSnapshot snapshot)

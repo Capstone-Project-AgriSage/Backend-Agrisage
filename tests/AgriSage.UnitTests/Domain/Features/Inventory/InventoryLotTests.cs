@@ -50,6 +50,27 @@ public class InventoryLotTests
     }
 
     [Fact]
+    public void Fractional_wac_preserves_inventory_value_and_issue_cost_until_the_lot_is_empty()
+    {
+        var lot = CreateStockedLot(20, 3_500_000m);
+        lot.ReceiveStock(1, 4_195_700m);
+
+        Assert.Equal(3_533_128.571429m, lot.Balance.AverageUnitCost);
+        Assert.Equal(74_195_700m, lot.Balance.TotalCostValue);
+        Assert.NotEqual(21 * 3_533_129m, lot.Balance.TotalCostValue);
+
+        lot.Reserve(1, Today);
+        var first = lot.IssueReserved(1, Today);
+        Assert.Equal(3_533_128.571429m, first.TotalCost);
+        Assert.Equal(74_195_700m, first.TotalCost + lot.Balance.TotalCostValue);
+
+        lot.Reserve(20, Today);
+        var last = lot.IssueReserved(20, Today);
+        Assert.Equal(74_195_700m, first.TotalCost + last.TotalCost);
+        Assert.Equal(0m, lot.Balance.TotalCostValue);
+    }
+
+    [Fact]
     public void Receiving_updates_weighted_average_cost_per_lot()
     {
         // Example from database design §25.
