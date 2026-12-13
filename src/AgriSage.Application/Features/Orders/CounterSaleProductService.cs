@@ -29,7 +29,7 @@ public sealed class CounterSaleProductService(IAgriSageDbContext context, ICatal
         var unconfirmed = candidates.Any(l => l.RequiresPackaging && l.WholeAvailableBaseQuantity is null);
         var stock = product.Packagings.Select(pack => {
             // Each packaging is an alternative: never consume one option's stock while calculating another.
-            // Reuse FEFO, including urgent whole-package priority for loose sales, instead of a second stock policy.
+            // Reuse FEFO, including automatic package opening for loose sales, instead of a second stock policy.
             var demand = new FefoDemand(pack.Id, product.Id, long.MaxValue, pack.Id, pack.ConversionToBase);
             var allocation = FefoAllocator.Allocate([demand], candidates, today).Single();
             var available = allocation.Picks.Sum(p => p.BaseQuantity);

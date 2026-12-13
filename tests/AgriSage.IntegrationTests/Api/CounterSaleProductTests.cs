@@ -81,15 +81,17 @@ public sealed class CounterSaleProductTests(StaffHttpTests.StaffApiFactory facto
 
         var response = await service.GetAsync(e.StoreProductId, Token);
         Assert.Equal(90, response.Stock.Single(s => s.ProductPackagingId == box.Id).AvailableQuantity);
-        Assert.Equal(98, response.Stock.Single(s => s.ProductPackagingId == e.PackagingId).AvailableQuantity);
+        Assert.Equal(998, response.Stock.Single(s => s.ProductPackagingId == e.PackagingId).AvailableQuantity);
         Assert.All(response.Stock, s => Assert.True(s.HasUnconfirmedLots));
-        // An urgent unopened package takes priority over later loose stock, exactly as checkout preview does.
+        // Automatic package opening is reflected in availability without mutating physical counts during the read.
         var urgent = new InventoryLot(e.StoreProductId, "URGENT", expiryDate: today.AddDays(2));
         urgent.ReceiveStock(10, 1m); urgent.ConfirmPackaging(box.Id, 10, 1, 0);
         db.Add(urgent); await db.SaveChangesAsync(Token);
         response = await service.GetAsync(e.StoreProductId, Token);
-        Assert.Equal(0, response.Stock.Single(s => s.ProductPackagingId == e.PackagingId).AvailableQuantity);
+        Assert.Equal(1008, response.Stock.Single(s => s.ProductPackagingId == e.PackagingId).AvailableQuantity);
         Assert.Equal(91, response.Stock.Single(s => s.ProductPackagingId == box.Id).AvailableQuantity);
+        Assert.Equal(90, lot.Balance.WholePackageCount);
+        Assert.Equal(100, lot.Balance.LooseBaseQuantity);
         foreach (var item in new[] { lot, second, unknown, urgent }) item.ChangeStatus(InventoryLotStatus.Blocked);
         await db.SaveChangesAsync(Token);
         Assert.All((await service.GetAsync(e.StoreProductId, Token)).Stock, s => {
@@ -98,7 +100,7 @@ public sealed class CounterSaleProductTests(StaffHttpTests.StaffApiFactory facto
     }
 
     [CreditDbFact]
-    public async Task POS_permission_allows_counts_without_inventory_read_but_public_catalog_stays_stock_free()
+    public async Task POS_permission_allows_counts_without_inventory_read_and_preserves_the_public_catalog_contract()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);
         await using var host = Start(factory, e);
