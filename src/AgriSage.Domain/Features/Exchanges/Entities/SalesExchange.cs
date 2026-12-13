@@ -61,7 +61,7 @@ public sealed class SalesExchange : SoftDeletableEntity
     public Guid? DoorDecidedBy { get; private set; }
     public string? DoorFailureReason { get; private set; }
     public string? DoorProofUrl { get; private set; }
-    public IReadOnlyCollection<ExchangeItem> Items => _items.AsReadOnly();
+    public IReadOnlyCollection<ExchangeItem> Items => _items.Where(i => !i.IsDeleted).ToList().AsReadOnly();
 
     // Before the goods are received. AT_HOME needs a refund method; a bank transfer needs the Farmer's bank details.
     public void ChooseMethod(ExchangeMethod method, ExchangeRefundMethod? refundMethod = null,
@@ -116,7 +116,20 @@ public sealed class SalesExchange : SoftDeletableEntity
         _items.Add(new ExchangeItem(Id, item));
         ReplacementAmount = _items.Sum(i => i.LineTotal);
     }
-    public void Approve() { Ensure(ExchangeStatus.Requested); if (_items.Count == 0) throw new DomainException("Select replacement goods first."); Status = ExchangeStatus.Approved; }
+    public void Approve() { Ensure(ExchangeStatus.Requested); if (Method != ExchangeMethod.InStore && Items.Count == 0) throw new DomainException("Select replacement goods first."); Status = ExchangeStatus.Approved; }
+    public void SetCounterReplacements(IReadOnlyCollection<OrderItem> items, decimal exchangeCredit, Guid actor, DateTimeOffset at)
+    {
+        Ensure(ExchangeStatus.ReadyToComplete);
+        if (Method != ExchangeMethod.InStore || ReplacementOrderId is not null) throw new DomainException("Only an unfinished counter exchange may choose replacements.");
+        foreach (var previous in _items.Where(i => !i.IsDeleted).ToList()) previous.RemoveFromAggregate(actor, at);
+        foreach (var item in items)
+        {
+            var previous = _items.SingleOrDefault(i => i.StoreProductId == item.StoreProductId && i.ProductPackagingId == item.ProductPackagingId);
+            if (previous is null) _items.Add(new ExchangeItem(Id, item)); else previous.ReplaceSnapshot(item);
+        }
+        ReplacementAmount = Items.Sum(i => i.LineTotal);
+        Difference = items.Count == 0 ? null : ReplacementAmount - Guard.NonNegativeMoney(exchangeCredit);
+    }
     public void Reject() { Ensure(ExchangeStatus.Requested); Status = ExchangeStatus.Rejected; }
     public void Cancel() { Ensure(ExchangeStatus.Requested, ExchangeStatus.Approved); Status = ExchangeStatus.Cancelled; }
     public void Receive()
@@ -184,6 +197,17 @@ public sealed class SalesExchange : SoftDeletableEntity
         if (replacement.Id == OrderId || !handedOver || replacement.StoreId != StoreId
             || replacement.FarmerProfileId != FarmerProfileId || replacement.TotalAmount != ReplacementAmount || Difference != confirmedDifference)
             throw new DomainException("The completed replacement and confirmed settlement must match this exchange.");
+        SettlementReference = Guard.NotNullOrWhiteSpace(reference);
+        ReplacementOrderId = replacement.Id; CompletedAt = at; Status = ExchangeStatus.Completed;
+    }
+    public void CompleteCounterHandover(Order replacement, decimal difference, string reference, DateTimeOffset at)
+    {
+        Ensure(ExchangeStatus.ReadyToComplete);
+        if (Method != ExchangeMethod.InStore || OneTrip || replacement.Status != OrderStatus.Confirmed
+            || replacement.FulfillmentType != FulfillmentType.Pickup || replacement.StoreId != StoreId
+            || replacement.FarmerProfileId != FarmerProfileId || replacement.Id == OrderId
+            || replacement.TotalAmount != ReplacementAmount || difference != Difference)
+            throw new DomainException("The counter replacement must match the inspected exchange.");
         SettlementReference = Guard.NotNullOrWhiteSpace(reference);
         ReplacementOrderId = replacement.Id; CompletedAt = at; Status = ExchangeStatus.Completed;
     }

@@ -78,6 +78,8 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (AfterSalesLock.ExchangeReason(await AfterSalesLock.LoadAsync(db, order.Id, token), false) is { } blocked)
             throw new BusinessRuleException(blocked);
         var atHome = ParseMethod(request.Method) == ExchangeMethod.AtHome;
+        if ((mine || atHome) && request.Replacements.Count == 0)
+            throw new BusinessRuleException("Select replacement goods first.");
         if (mine && string.IsNullOrWhiteSpace(request.EvidenceImageUrl))
             throw new BusinessRuleException("Vui lòng chụp hoặc chọn ảnh tình trạng hàng để cửa hàng xem trước khi duyệt đổi.",
                 new Dictionary<string, string[]> { ["evidenceImageUrl"] = ["Ảnh tình trạng hàng là bắt buộc."] });
@@ -91,10 +93,13 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         var returnedProductIds = order.Items.Where(i => returnedItemIds.Contains(i.Id)).Select(i => i.StoreProductId).ToHashSet();
         if (request.Replacements.Any(i => returnedProductIds.Contains(i.StoreProductId)))
             throw new BusinessRuleException("Hàng thay thế phải khác sản phẩm đang đem đổi, kể cả khi chọn quy cách khác.");
-        var replacement = await builder.BuildAsync(Draft(order, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
         var exchange = new SalesExchange(returned, request.RequestKey, hash, actor, request.Reason.Trim());
         ApplyMethod(exchange, atHome ? ExchangeMethod.AtHome : ExchangeMethod.InStore, request.RefundMethod, request.RefundBank);
-        foreach (var item in replacement.Items) exchange.AddReplacement(item);
+        if (request.Replacements.Count > 0)
+        {
+            var replacement = await builder.BuildAsync(Draft(order, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
+            foreach (var item in replacement.Items) exchange.AddReplacement(item);
+        }
         // 2026-12-07: the difference is settled by how the original order was settled; an exchange at home is one trip.
         var settlement = await OriginalSettlementAsync(order, token);
         if (atHome)
@@ -126,22 +131,21 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         }
         // Aggregate the same authorized/filter scope before paging. Exchange credit is noncash;
         // only the confirmed signed difference of a completed exchange is a receipt/refund.
-        var totals = await query.GroupBy(_ => 1).Select(group => new
-        {
-            Count = group.LongCount(),
-            // A CREDIT original settles its difference on the debt, not in cash (2026-12-07).
-            Received = group.Sum(x => x.E.Status == ExchangeStatus.Completed && x.E.Difference > 0
-                && x.E.OriginalSettlement != ExchangeOriginalSettlement.Credit ? x.E.Difference!.Value : 0m),
-            Refunded = group.Sum(x => x.E.Status == ExchangeStatus.Completed && x.E.Difference < 0
-                && x.E.OriginalSettlement != ExchangeOriginalSettlement.Credit ? -x.E.Difference!.Value : 0m)
-        }).SingleOrDefaultAsync(token);
-        var received = totals?.Received ?? 0m;
-        var refunded = totals?.Refunded ?? 0m;
+        var count = await query.LongCountAsync(token);
+        var completed = query.Where(x => x.E.Status == ExchangeStatus.Completed);
+        var replacementIds = completed.Where(x => x.E.ReplacementOrderId != null).Select(x => x.E.ReplacementOrderId!.Value);
+        var returnIds = completed.Select(x => x.E.SalesReturnId);
+        var received = await db.Payments.AsNoTracking().Where(p => p.OrderId != null && replacementIds.Contains(p.OrderId.Value)
+            && p.PaymentMethod != PaymentMethod.ExchangeCredit && (p.Status == PaymentStatus.Paid || p.Status == PaymentStatus.PartiallyRefunded || p.Status == PaymentStatus.Refunded))
+            .SumAsync(p => (decimal?)p.Amount, token) ?? 0m;
+        var refunded = await db.Refunds.AsNoTracking().Where(f => f.SalesReturnId != null && returnIds.Contains(f.SalesReturnId.Value)
+            && f.RefundMethod != RefundMethod.ExchangeCredit && f.Status == RefundStatus.Completed)
+            .SumAsync(f => (decimal?)f.Amount, token) ?? 0m;
         var rows = await query.OrderByDescending(x => x.E.CreatedAt).ThenBy(x => x.E.Id).Skip(request.Skip).Take(request.PageSize)
             .Select(x => new { x.E.Id, x.E.OrderId, x.OrderNumber, x.ReturnNumber, x.CustomerNameSnapshot, x.E.Status, x.E.ReplacementAmount, x.E.Difference, x.E.CreatedAt }).ToListAsync(token);
         return new(rows.Select(x => new ExchangeListItem(x.Id, x.OrderId, x.OrderNumber, x.ReturnNumber, x.CustomerNameSnapshot,
             EnumText.Format(x.Status), x.ReplacementAmount, x.Difference, x.CreatedAt)).ToList(), request.Page, request.PageSize,
-            totals?.Count ?? 0, new(received, refunded, received - refunded));
+            count, new(received, refunded, received - refunded));
     }
     public async Task<ExchangeResponse> GetAsync(Guid id, bool mine, CancellationToken token) =>
         await DetailAsync(id, await AccessAsync(mine, "READ", token), token);
@@ -251,6 +255,12 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
     }, token, request.InspectionNote);
     public Task<ExchangeResponse> FinishInspectionAsync(Guid id, CancellationToken token) => ChangeAsync(id, false, "COMPLETE_INSPECTION", async (e, r, o, actor) =>
     {
+        if (e.Method == ExchangeMethod.InStore && e.Items.Count == 0)
+        {
+            if (e.Status != ExchangeStatus.Received || r.Items.Any(i => !i.IsInspected || i.RequiresCompensationReview))
+                throw new BusinessRuleException("Vui lòng kiểm tra tình trạng từng dòng hàng cũ trước khi chọn hàng mới.");
+            if (r.Items.Any(i => i.IsAccepted)) { e.FinishInspection(r.TotalReturnAmount); return; }
+        }
         // 2026-12-07: the exchange credit pays the replacement first; only the value it does not use reduces the original
         // debt. Two-trip exchanges started before keep the earlier rule (the whole value reduces the debt first).
         decimal? debtCap = e.OriginalSettlement is null ? null
@@ -259,6 +269,34 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (r.Status == SalesReturnStatus.Rejected) e.RejectAfterInspection(r);
         else e.FinishInspection(r.TotalRefundAmount);
     }, token);
+    public Task<ExchangeResponse> SetCounterReplacementsAsync(Guid id, CounterExchangeReplacementsRequest request, CancellationToken token) =>
+        ChangeAsync(id, false, "CHOOSE_REPLACEMENTS", async (e, r, o, actor) =>
+        {
+            if (e.Method != ExchangeMethod.InStore || e.Status != ExchangeStatus.ReadyToComplete || r.Status != SalesReturnStatus.Received)
+                throw new BusinessRuleException("Chỉ chọn hàng mới sau khi đã kiểm tra hàng cũ của yêu cầu đổi tại quầy.");
+            var oldItemIds = r.Items.Select(i => i.OrderItemId).ToHashSet();
+            var oldProducts = o.Items.Where(i => oldItemIds.Contains(i.Id)).Select(i => i.StoreProductId).ToHashSet();
+            if (request.Replacements.Any(i => oldProducts.Contains(i.StoreProductId)))
+                throw new BusinessRuleException("Hàng thay thế phải khác sản phẩm đang đem đổi, kể cả quy cách khác.");
+            IReadOnlyCollection<OrderItem> lines = [];
+            if (request.Replacements.Count > 0)
+            {
+                var draft = await builder.BuildAsync(Draft(o, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
+                await OrderStockCheck.RequireAsync(db, OrderBuilder.StockDemands(draft), BusinessCalendar.Today(clock.UtcNow), "Vui lòng giảm số lượng hoặc chọn hàng mới khác.", token);
+                lines = draft.Items;
+            }
+            await db.ExchangeItems.IgnoreQueryFilters().Where(i => i.ExchangeId == e.Id).LoadAsync(token);
+            e.SetCounterReplacements(lines, await CounterCreditAsync(r, lines.Sum(i => i.LineTotalAmount), token), actor, clock.UtcNow);
+            foreach (var item in e.Items.Where(i => !db.ExchangeItems.Local.Contains(i))) db.ExchangeItems.Add(item);
+        }, token, permission: "COMPLETE");
+
+    private async Task<decimal> CounterCreditAsync(SalesReturn r, decimal replacementAmount, CancellationToken token)
+    {
+        var excess = Math.Max(0m, r.TotalReturnAmount - replacementAmount);
+        var outstanding = await db.DebtEntries.AsNoTracking().Where(d => d.OrderId == r.OrderId && d.OutstandingAmount > 0
+            && d.Status != AgriSage.Domain.Features.Debt.Enums.DebtEntryStatus.Cancelled).SumAsync(d => (decimal?)d.OutstandingAmount, token) ?? 0m;
+        return r.TotalReturnAmount - Math.Min(excess, outstanding);
+    }
     public Task<ExchangeResponse> CompleteAsync(Guid id, CompleteExchangeRequest request, CancellationToken token) => ChangeAsync(id, false, "COMPLETE", async (e, r, o, actor) =>
     {
         if (e.Status == ExchangeStatus.Completed) return;
@@ -269,15 +307,26 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             await CompleteAtHomeAsync(e, r, o, request, actor, token);
             return;
         }
-        var reference = Texts.Clean(request.SettlementReference) ?? throw new BusinessRuleException("Enter the settlement reference.",
-            new Dictionary<string, string[]> { ["settlementReference"] = ["Enter the receipt or settlement reference."] });
+        var deferred = r.Status == SalesReturnStatus.Received;
+        if (deferred)
+        {
+            if (e.Items.Count == 0) throw new BusinessRuleException("Vui lòng chọn sản phẩm đổi trước khi hoàn tất.");
+            var allLots = r.Items.Where(i => i.IsAccepted).Select(i => i.InventoryLotId)
+                .Concat(request.Lots?.Select(i => i.InventoryLotId) ?? []).Distinct().ToArray();
+            if (o.FarmerProfileId is {} customer) await locks.LockFarmerProfileAsync(customer, token);
+            await locks.LockLotBalancesAsync(allLots, token);
+            await returns.CompleteInspectionCoreAsync(r, o, actor, token, Math.Max(0m, r.TotalReturnAmount - e.ReplacementAmount));
+            if (e.ReplacementAmount - r.TotalRefundAmount != request.ConfirmedDifference)
+                throw new BusinessRuleException("Công nợ đã thay đổi. Vui lòng chọn lại hàng mới để cập nhật chênh lệch.");
+        }
         var lots = request.Lots is { Count: > 0 } chosen ? chosen : throw new BusinessRuleException(
             "Confirm the actual lots and exact base quantity for every replacement line.",
             new Dictionary<string, string[]> { ["lots"] = ["Choose the lots handed over."] });
         if (o.FarmerProfileId is {} farmer) await locks.LockFarmerProfileAsync(farmer, token);
         // A CREDIT original: the difference becomes debt on the replacement (a CREDIT order, refused over the limit).
-        var onCredit = e.OriginalSettlement == ExchangeOriginalSettlement.Credit && e.Difference > 0;
+        var onCredit = !deferred && e.OriginalSettlement == ExchangeOriginalSettlement.Credit && e.Difference > 0;
         var replacement = await BuildReplacementAsync(e, o, null, token, onCredit);
+        var reference = Texts.Clean(request.SettlementReference) ?? replacement.OrderNumber;
         var picks = new List<LotPick>();
         foreach (var item in e.Items)
         {
@@ -290,14 +339,17 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         db.Orders.Add(replacement);
         var credit = Math.Min(r.TotalRefundAmount, e.ReplacementAmount);
         if (credit > 0) await AddPaymentAsync(replacement, credit, PaymentMethod.ExchangeCredit, e, actor, token);
-        if (e.Difference > 0 && !onCredit) await AddPaymentAsync(replacement, e.Difference.Value, PaymentMethod.Cash, e, actor, token);
-        await confirmer.ConfirmCoreAsync(replacement, picks, token);
+        if (e.Difference > 0 && !onCredit && !deferred) await AddPaymentAsync(replacement, e.Difference.Value, PaymentMethod.Cash, e, actor, token);
+        if (deferred) await confirmer.ConfirmCounterExchangeAsync(replacement, picks, e.Id, token);
+        else await confirmer.ConfirmCoreAsync(replacement, picks, token);
+        // Make the scoped exception visible to financial posting inside this same transaction.
+        if (deferred) e.CompleteCounterHandover(replacement, request.ConfirmedDifference, reference, clock.UtcNow);
         await posting.PostAsync(replacement, picks.Select(p => new FulfillmentLine(p.OrderItemId, p.InventoryLotId, p.BaseQuantity)).ToList(),
             FulfillmentSource.Pickup, null, null, actor, clock.UtcNow, token);
         if (credit > 0) await AddRefundAsync(r, credit, RefundMethod.ExchangeCredit, e, actor, reference, token);
-        if (e.Difference < 0) await AddRefundAsync(r, -e.Difference.Value, RefundMethod.Cash, e, actor, reference, token);
-        if (r.Status != SalesReturnStatus.Completed) r.Complete(clock.UtcNow);
-        e.Complete(replacement, request.ConfirmedDifference, reference, clock.UtcNow);
+        if (e.Difference < 0 && !deferred) await AddRefundAsync(r, -e.Difference.Value, RefundMethod.Cash, e, actor, reference, token);
+        if (r.Status != SalesReturnStatus.Completed && (!deferred || e.Difference >= 0)) r.Complete(clock.UtcNow);
+        if (!deferred) e.Complete(replacement, request.ConfirmedDifference, reference, clock.UtcNow);
     }, token, request.SettlementReference);
 
     // One trip: the store transfers what it still owes (refunded by bank transfer at the door), then records the transfer
@@ -413,7 +465,7 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
                 EnumText.Format(replacementOrder.FulfillmentType), remaining);
         }
         var originalItems = await db.OrderItems.IgnoreQueryFilters().AsNoTracking().Where(i => i.OrderId == e.OrderId)
-            .Select(i => new ExchangeOriginalItemResponse(i.Id, i.ProductNameSnapshot, i.PackagingNameSnapshot)).ToListAsync(token);
+            .Select(i => new ExchangeOriginalItemResponse(i.Id, i.ProductNameSnapshot, i.PackagingNameSnapshot, i.StoreProductId)).ToListAsync(token);
         // Staff see who acted; the Farmer's view hides the actor.
         var history = await (from a in db.AuditLogs.AsNoTracking()
                              where a.StoreId == store && a.EntityType == "EXCHANGE" && a.EntityId == id
@@ -437,7 +489,9 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             farmer == null ? r : FarmerReturnView.Redact(r), originalItems, e.Items.OrderBy(i => i.Id).Select(i => new ExchangeLineResponse(i.Id,
                 i.StoreProductId, i.ProductPackagingId, i.ProductName, i.PackagingName, i.Quantity, i.BaseQuantity, i.UnitPrice, i.LineTotal)).ToList(), history,
             EnumText.Format(e.Method), e.RefundMethod is { } refundMethod ? EnumText.Format(refundMethod) : null, bank, replacement,
-            oneTripInfo);
+            oneTripInfo, e.Method == ExchangeMethod.InStore && e.Status == ExchangeStatus.ReadyToComplete && r.Status == "RECEIVED",
+            e.Method == ExchangeMethod.InStore && (e.Items.Count == 0 || await db.AuditLogs.AsNoTracking().AnyAsync(a =>
+                a.EntityType == "EXCHANGE" && a.EntityId == id && a.Action == "EXCHANGE_CHOOSE_REPLACEMENTS", token)));
     }
     private Task CheckStockAsync(SalesExchange e, CancellationToken token) =>
         CheckStockDemandAsync(e.Items.Select(i => (i.StoreProductId, i.BaseQuantity)), token);

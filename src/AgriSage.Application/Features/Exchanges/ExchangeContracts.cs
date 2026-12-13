@@ -9,6 +9,7 @@ using FluentValidation;
 namespace AgriSage.Application.Features.Exchanges;
 
 public sealed record ReplacementRequest(Guid StoreProductId, Guid ProductPackagingId, long Quantity);
+public sealed record CounterExchangeReplacementsRequest(IReadOnlyList<ReplacementRequest> Replacements);
 // The Farmer's bank details for a refund by transfer (AT_HOME only). Personal data: detail responses only, never logged.
 public sealed record ExchangeRefundBankRequest(string BankName, string AccountNumber, string AccountHolder);
 // method IN_STORE (default) or AT_HOME; AT_HOME takes exactly one of pickupAddressId / pickupAddress and a refundMethod
@@ -23,8 +24,8 @@ public sealed record CheckExchangeReplacementsRequest(Guid OrderId, IReadOnlyLis
 public sealed record ExchangeMethodRequest(string Method, Guid? PickupAddressId = null, DeliveryAddressRequest? PickupAddress = null,
     string? RefundMethod = null, ExchangeRefundBankRequest? RefundBank = null);
 public sealed record ExchangeLotRequest(Guid ReplacementItemId, Guid InventoryLotId, long BaseQuantity);
-// IN_STORE: settlementReference and lots required. AT_HOME: no lots; refundProofUrl is required for a bank transfer
-// refund; settlementReference is optional (default: the replacement order number).
+// IN_STORE requires lots; AT_HOME has no lots and requires refundProofUrl for a bank transfer refund.
+// settlementReference is optional for both methods (default: the replacement order number).
 public sealed record CompleteExchangeRequest(decimal ConfirmedDifference, string? SettlementReference = null,
     IReadOnlyList<ExchangeLotRequest>? Lots = null, string? RefundProofUrl = null);
 public sealed record ExchangeListRequest : PaginationRequest
@@ -35,7 +36,7 @@ public sealed record ExchangeListRequest : PaginationRequest
 }
 public sealed record ExchangeLineResponse(Guid Id, Guid StoreProductId, Guid ProductPackagingId, string ProductName,
     string PackagingName, long Quantity, long BaseQuantity, decimal UnitPrice, decimal LineTotal);
-public sealed record ExchangeOriginalItemResponse(Guid OrderItemId, string ProductName, string PackagingName);
+public sealed record ExchangeOriginalItemResponse(Guid OrderItemId, string ProductName, string PackagingName, Guid? StoreProductId = null);
 // ActorId / ActorName: staff views only (the Farmer's view hides who acted).
 public sealed record ExchangeHistoryResponse(string Action, DateTimeOffset OccurredAt, Guid? ActorId, string? Reason,
     string? ActorName = null);
@@ -56,7 +57,8 @@ public sealed record ExchangeResponse(Guid Id, Guid OrderId, string OrderNumber,
     DateTimeOffset CreatedAt, DateTimeOffset? CompletedAt, SalesReturnResponse Return,
     IReadOnlyList<ExchangeOriginalItemResponse> OriginalItems, IReadOnlyList<ExchangeLineResponse> Replacements, IReadOnlyList<ExchangeHistoryResponse> History,
     string Method = "IN_STORE", string? RefundMethod = null, ExchangeRefundBankResponse? RefundBank = null,
-    ExchangeReplacementResponse? Replacement = null, ExchangeOneTripResponse? Settlement = null);
+    ExchangeReplacementResponse? Replacement = null, ExchangeOneTripResponse? Settlement = null, bool CounterInspectionPending = false,
+    bool DeferredCounterSettlement = false);
 // 2026-12-07. originalSettlement CREDIT / ONLINE / CASH (null for exchanges made before). oneTrip: exchange at home in one
 // visit; paymentDueAt: the payOS deadline of a positive difference; doorDecidedByName / doorFailureReason: the video-call
 // decision at the door (doorProofUrl for staff only); transferDue: refund still to transfer by the store; cashAtDoor: cash
@@ -75,8 +77,9 @@ public sealed class CreateExchangeRequestValidator : AbstractValidator<CreateExc
         RuleFor(x => x.EvidenceImageUrl).MaximumLength(1000);
         RuleFor(x => x.Items).NotEmpty().Must(x => x == null || x.Count <= 100);
         RuleForEach(x => x.Items).NotNull().SetValidator(new ReturnItemRequestValidator());
-        RuleFor(x => x.Replacements).NotEmpty().Must(x => x == null || x.Count <= 100)
+        RuleFor(x => x.Replacements).NotNull().Must(x => x == null || x.Count <= 100)
             .Must(x => x == null || x.All(i => i != null) && x.Select(i => (i.StoreProductId, i.ProductPackagingId)).Distinct().Count() == x.Count);
+        RuleFor(x => x.Replacements).NotEmpty().When(x => x.Method == "AT_HOME");
         RuleForEach(x => x.Replacements).NotNull().ChildRules(i =>
         {
             i.RuleFor(x => x.StoreProductId).NotEmpty(); i.RuleFor(x => x.ProductPackagingId).NotEmpty();
@@ -84,6 +87,18 @@ public sealed class CreateExchangeRequestValidator : AbstractValidator<CreateExc
         });
         Include(new ExchangeMethodRules<CreateExchangeRequest>(x => x.Method, x => x.PickupAddressId, x => x.PickupAddress,
             x => x.RefundMethod, x => x.RefundBank, addressRequiredForAtHome: true));
+    }
+}
+public sealed class CounterExchangeReplacementsRequestValidator : AbstractValidator<CounterExchangeReplacementsRequest>
+{
+    public CounterExchangeReplacementsRequestValidator()
+    {
+        RuleFor(x => x.Replacements).NotNull().Must(x => x == null || x.Count <= 100)
+            .Must(x => x == null || x.All(i => i != null) && x.Select(i => (i.StoreProductId, i.ProductPackagingId)).Distinct().Count() == x.Count);
+        RuleForEach(x => x.Replacements).NotNull().ChildRules(i => {
+            i.RuleFor(x => x.StoreProductId).NotEmpty(); i.RuleFor(x => x.ProductPackagingId).NotEmpty();
+            i.RuleFor(x => x.Quantity).InclusiveBetween(1, OrderItemRequestValidator.MaxQuantity);
+        });
     }
 }
 public sealed class CheckExchangeReplacementsRequestValidator : AbstractValidator<CheckExchangeReplacementsRequest>
@@ -152,7 +167,8 @@ public sealed class CompleteExchangeRequestValidator : AbstractValidator<Complet
     public CompleteExchangeRequestValidator()
     {
         RuleFor(x => x.ConfirmedDifference).Must(v => decimal.Round(v, 2) == v && v >= -9999999999999999.99m && v <= 9999999999999999.99m);
-        // Omitted (null) is allowed for AT_HOME; ExchangeService requires them per method. Sent but blank / empty stays invalid.
+        // The reference is optional for both methods; the service defaults it to the replacement order number.
+        // IN_STORE still requires actual lots. Sent but blank references / empty lot lists stay invalid.
         RuleFor(x => x.SettlementReference).Must(v => v == null || !string.IsNullOrWhiteSpace(v))
             .WithMessage("The settlement reference cannot be blank.").MaximumLength(200);
         RuleFor(x => x.RefundProofUrl).MaximumLength(1000);

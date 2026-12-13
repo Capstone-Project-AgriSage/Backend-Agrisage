@@ -22,7 +22,8 @@ public sealed record CartItemResponse(
     // ENOUGH, NOT_ENOUGH or OUT_OF_STOCK for an available line, null otherwise; StockNote tells the Farmer what is short.
     // A status only, nothing is reserved; checkout refuses a line that is not ENOUGH (2026-12-06).
     string? StockStatus = null,
-    string? StockNote = null);
+    string? StockNote = null,
+    long? AvailableQuantity = null);
 
 public sealed record CartResponse(
     Guid? Id,

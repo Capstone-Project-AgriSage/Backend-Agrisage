@@ -97,19 +97,15 @@ public class FefoAllocatorTests
         Assert.Equal(new FefoPick(NamedId("1"), 5), Assert.Single(both[1].Picks));
     }
     [Fact]
-    public void A_newer_loose_lot_is_not_proposed_while_an_older_carton_needs_opening()
+    public void An_urgent_carton_is_opened_automatically_before_a_newer_loose_lot()
     {
         var carton = Guid.NewGuid();
         var old = new FefoLot(Guid.NewGuid(), Product, Day(30), Created, 168, carton, 12, 168, 0, true);
         var recent = new FefoLot(Guid.NewGuid(), Product, Day(60), Created, 4, carton, 12, 0, 4, true);
         var demand = new FefoDemand(Guid.NewGuid(), Product, 4, Guid.NewGuid(), 1);
-        var before = Assert.Single(Allocate([demand], [recent, old]));
-        Assert.Empty(before.Picks);
-        Assert.Equal(4, before.ShortageBaseQuantity);
-        var opened = old with { WholeAvailableBaseQuantity = 156, LooseAvailableBaseQuantity = 12 };
-        var after = Assert.Single(Allocate([demand], [recent, opened]));
-        Assert.Equal(new FefoPick(old.LotId, 4), Assert.Single(after.Picks));
-        Assert.Equal(0, after.ShortageBaseQuantity);
+        var result = Assert.Single(Allocate([demand], [recent, old]));
+        Assert.Equal(new FefoPick(old.LotId, 4), Assert.Single(result.Picks));
+        Assert.Equal(0, result.ShortageBaseQuantity);
     }
     [Fact]
     public void Whole_cartons_in_the_same_cart_are_protected_even_when_loose_line_comes_first()
@@ -130,26 +126,40 @@ public class FefoAllocatorTests
     [InlineData(30, true)]
     [InlineData(31, false)]
     [InlineData(600, false)]
-    public void Only_urgent_unopened_packages_block_existing_loose_stock(int days, bool urgent)
+    public void Only_urgent_packages_are_opened_before_existing_loose_stock(int days, bool urgent)
     {
         var packaging = Guid.NewGuid();
         var early = new FefoLot(Guid.NewGuid(), Product, Day(days), Created, 11600, packaging, 50, 11600, 0, true);
         var later = new FefoLot(Guid.NewGuid(), Product, Day(800), Created, 49, packaging, 50, 0, 49, true);
         var result = Assert.Single(Allocate([Demand(1)], [later, early]));
-        Assert.Equal(urgent ? 1 : 0, result.ShortageBaseQuantity);
-        if (urgent) Assert.Empty(result.Picks);
-        else Assert.Equal(new FefoPick(later.LotId, 1), Assert.Single(result.Picks));
+        Assert.Equal(0, result.ShortageBaseQuantity);
+        Assert.Equal(new FefoPick(urgent ? early.LotId : later.LotId, 1), Assert.Single(result.Picks));
     }
 
     [Fact]
-    public void Existing_loose_is_used_in_fefo_order_before_reporting_opening_shortage()
+    public void Existing_loose_is_used_in_fefo_order_before_packages_are_opened()
     {
         var packaging = Guid.NewGuid();
         var early = new FefoLot(Guid.NewGuid(), Product, Day(31), Created, 52, packaging, 50, 50, 2, true);
         var later = new FefoLot(Guid.NewGuid(), Product, Day(60), Created, 3, packaging, 50, 0, 3, true);
         var expired = early with { LotId = Guid.NewGuid(), ExpiryDate = Day(-1) };
         var result = Assert.Single(Allocate([Demand(7)], [later, expired, early]));
-        Assert.Equal([new FefoPick(early.LotId, 2), new FefoPick(later.LotId, 3)], result.Picks);
-        Assert.Equal(2, result.ShortageBaseQuantity);
+        Assert.Equal([new FefoPick(early.LotId, 4), new FefoPick(later.LotId, 3)], result.Picks);
+        Assert.Equal(0, result.ShortageBaseQuantity);
+    }
+
+    [Fact]
+    public void Loose_lines_open_packages_without_taking_cartons_sold_whole_in_the_same_cart()
+    {
+        var carton = Guid.NewGuid();
+        var lot = new FefoLot(Guid.NewGuid(), Product, Day(200), Created, 45, carton, 20, 40, 5, true);
+        var loose = new FefoDemand(Guid.NewGuid(), Product, 15, Guid.NewGuid(), 1);
+        var whole = new FefoDemand(Guid.NewGuid(), Product, 20, carton, 20);
+        var result = Allocate([loose, whole], [lot]);
+        Assert.Equal(new FefoPick(lot.LotId, 15), Assert.Single(result[0].Picks));
+        Assert.Equal(new FefoPick(lot.LotId, 20), Assert.Single(result[1].Picks));
+        Assert.All(result, line => Assert.Equal(0, line.ShortageBaseQuantity));
+        var tooMuch = Allocate([loose with { BaseQuantity = 26 }, whole], [lot]);
+        Assert.Equal(1, tooMuch[0].ShortageBaseQuantity);
     }
 }

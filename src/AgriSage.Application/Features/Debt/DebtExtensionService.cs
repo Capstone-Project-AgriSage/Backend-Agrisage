@@ -122,4 +122,16 @@ internal static class DebtExtensionApproval
         var open = await db.DebtExtensionRequests.SingleOrDefaultAsync(r => r.DebtEntryId == debtEntryId && r.Status == DebtExtensionRequest.Pending, token);
         open?.Approve(actor, at, "Cửa hàng đã gia hạn khoản nợ");
     }
+
+    // D2: an entry with nothing left to pay (paid, returned, reduced to zero or written off) needs no extension: its open
+    // request is closed so it no longer waits for an answer. Call after the entries changed, before saving.
+    public static async Task CloseSettledAsync(this IAgriSageDbContext db, IEnumerable<DebtEntry> entries, DateTimeOffset at,
+        CancellationToken token)
+    {
+        var settled = entries.Where(e => e.OutstandingAmount == 0).Select(e => e.Id).Distinct().ToList();
+        if (settled.Count == 0) return;
+        var open = await db.DebtExtensionRequests
+            .Where(r => settled.Contains(r.DebtEntryId) && r.Status == DebtExtensionRequest.Pending).ToListAsync(token);
+        foreach (var request in open) request.Close(at, "Khoản nợ không còn tiền phải trả nên yêu cầu gia hạn tự đóng");
+    }
 }

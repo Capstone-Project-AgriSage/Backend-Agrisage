@@ -197,7 +197,7 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             Assert.Equal(1, unsettledTotals.TotalCount);
             Assert.Equal(new ExchangeSummaryResponse(0m, 0m, 0m), unsettledTotals.Summary);
             var replacementLine = Assert.Single(inspected.Replacements);
-            var completion = new CompleteExchangeRequest(inspected.Difference!.Value, "RECEIPT-" + scenario, [new(replacementLine.Id, newLot.Id, 1)]);
+            var completion = new CompleteExchangeRequest(inspected.Difference!.Value, Lots: [new(replacementLine.Id, newLot.Id, 1)]);
             await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.CompleteAsync(created.Id, completion with { ConfirmedDifference = 999m }, Token)));
             await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.CompleteAsync(created.Id, completion with { Lots = [new(replacementLine.Id, oldLot.Id, 1)] }, Token)));
             Assert.Equal("READY_TO_COMPLETE", (await Detail(created.Id)).Status);
@@ -215,6 +215,7 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             }
             var finished = await Run(s => s.CompleteAsync(created.Id, completion, Token));
             Assert.Equal("COMPLETED", finished.Status); Assert.NotNull(finished.ReplacementOrderId);
+            Assert.Equal(finished.ReplacementOrderNumber, finished.SettlementReference);
             session.CurrentUser.UserId = admin.Id; session.CurrentUser.Role = "ADMIN";
             Assert.NotNull((await Run(s => s.ExchangeableAsync(order.Id, false, Token))).ExchangeBlockedReason);
             // A completed exchange consumes the only exchange opportunity, including on the new order.

@@ -90,6 +90,18 @@ public sealed class InventoryLot : SoftDeletableEntity
 
     public LotBalanceChange ReceiveLooseStock(long quantity, decimal unitCost) => Balance.ReceiveLooseStock(quantity, unitCost);
 
+    // RETURN_IN of a sales return. A lot whose whole/loose counts are known keeps them: goods sold in whole management
+    // packages come back as whole packages, anything smaller as loose stock. Only a lot that was never counted stays
+    // unknown. (A plain ReceiveStock would wipe the counts and leave the lot unsellable until it is counted again.)
+    public LotBalanceChange ReceiveReturnedStock(long quantity, decimal unitCost, long soldConversionToBase)
+    {
+        if (!Balance.PackagingConfirmed) return Balance.Increase(quantity, unitCost);
+        var conversion = Balance.StockPackagingConversion!.Value;
+        return soldConversionToBase % conversion == 0 && quantity % conversion == 0
+            ? Balance.ReceiveWholePackages(quantity, unitCost, Balance.StockPackagingId!.Value, conversion)
+            : Balance.ReceiveLooseStock(quantity, unitCost);
+    }
+
     // SALE: issues previously reserved quantity at the current Weighted Average Cost.
     public LotBalanceChange IssueReserved(long quantity, DateOnly today, InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {

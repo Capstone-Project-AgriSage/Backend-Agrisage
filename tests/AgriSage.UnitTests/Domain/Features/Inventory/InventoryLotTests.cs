@@ -34,6 +34,44 @@ public class InventoryLotTests
         Assert.Equal(145 * 8880, lot.Balance.TotalCostValue);
     }
 
+    [Fact]
+    public void A_loose_reservation_opens_whole_packages_on_its_own_when_loose_stock_is_short()
+    {
+        var lot = CreateStockedLot(813, 1000);
+        lot.ConfirmPackaging(Guid.NewGuid(), 20, 40, 13);
+        lot.Reserve(15, Today, InventoryPackagingKind.Loose);
+        Assert.Equal(39, lot.Balance.WholePackageCount);
+        Assert.Equal(33, lot.Balance.LooseBaseQuantity);
+        Assert.Equal(18, lot.Balance.AvailableLooseBaseQuantity);
+        lot.Reserve(10, Today, InventoryPackagingKind.Loose);
+        Assert.Equal(39, lot.Balance.WholePackageCount);
+        var issued = lot.IssueReserved(25, Today, InventoryPackagingKind.Loose);
+        Assert.Equal(-25, issued.QuantityDelta);
+        Assert.Equal(788, lot.Balance.QuantityOnHand);
+        Assert.Equal(8, lot.Balance.LooseBaseQuantity);
+    }
+
+    [Fact]
+    public void A_loose_reservation_never_opens_packages_already_reserved_whole()
+    {
+        var lot = CreateStockedLot(45, 1000);
+        lot.ConfirmPackaging(Guid.NewGuid(), 20, 2, 5);
+        lot.Reserve(20, Today, InventoryPackagingKind.Whole);
+        lot.Reserve(25, Today, InventoryPackagingKind.Loose);
+        Assert.Equal(1, lot.Balance.WholePackageCount);
+        Assert.Throws<DomainException>(() => lot.Reserve(20, Today, InventoryPackagingKind.Whole));
+    }
+
+    [Fact]
+    public void A_loose_reservation_larger_than_loose_and_free_packages_is_refused_without_opening()
+    {
+        var lot = CreateStockedLot(45, 1000);
+        lot.ConfirmPackaging(Guid.NewGuid(), 20, 2, 5);
+        Assert.Throws<DomainException>(() => lot.Reserve(46, Today, InventoryPackagingKind.Loose));
+        Assert.Equal(2, lot.Balance.WholePackageCount);
+        Assert.Equal(5, lot.Balance.LooseBaseQuantity);
+    }
+
     [Theory]
     [InlineData(0, 145)]
     [InlineData(2, 9)]
@@ -47,6 +85,33 @@ public class InventoryLotTests
         Assert.Throws<DomainException>(() => lot.AdjustCount(-5, null, whole, loose));
         Assert.Equal(150, lot.Balance.QuantityOnHand);
         Assert.Equal(50, lot.Balance.LooseBaseQuantity);
+    }
+
+    // 2026-12-11: a restocked sales return wiped the counts, so the lot could no longer be sold in any packaging.
+    [Theory]
+    [InlineData(20, 20, 41, 13)]   // one sealed box of 20 comes back as a whole box
+    [InlineData(200, 200, 50, 13)] // a carton of 10 boxes comes back as 10 whole boxes
+    [InlineData(1, 3, 40, 16)]     // three single packets come back as loose stock
+    public void Returned_stock_keeps_the_whole_and_loose_counts(long soldConversion, long returned, long whole, long loose)
+    {
+        var lot = CreateStockedLot(813, 1000);
+        var box = Guid.NewGuid();
+        lot.ConfirmPackaging(box, 20, 40, 13);
+        lot.ReceiveReturnedStock(returned, 1000, soldConversion);
+        Assert.True(lot.Balance.PackagingConfirmed);
+        Assert.Equal(box, lot.Balance.StockPackagingId);
+        Assert.Equal(whole, lot.Balance.WholePackageCount);
+        Assert.Equal(loose, lot.Balance.LooseBaseQuantity);
+        Assert.Equal(813 + returned, lot.Balance.QuantityOnHand);
+    }
+
+    [Fact]
+    public void Returned_stock_into_a_lot_never_counted_stays_uncounted()
+    {
+        var lot = CreateStockedLot(100, 1000);
+        lot.ReceiveReturnedStock(20, 1000, 20);
+        Assert.False(lot.Balance.PackagingConfirmed);
+        Assert.Equal(120, lot.Balance.QuantityOnHand);
     }
 
     [Fact]

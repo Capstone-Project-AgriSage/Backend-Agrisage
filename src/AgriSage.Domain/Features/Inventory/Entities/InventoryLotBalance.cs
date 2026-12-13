@@ -57,6 +57,22 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         LooseBaseQuantity = checked(LooseBaseQuantity!.Value + baseQuantity);
     }
 
+    // Loose sales open whole packages of this lot on their own when the loose stock is short (owner decision
+    // 2026-12-11: no staff confirmation). Opens the fewest packages that cover the shortfall; on-hand and value stay.
+    internal long PackagesToOpenFor(long looseQuantity)
+    {
+        if (!PackagingConfirmed || looseQuantity <= AvailableLooseBaseQuantity) return 0;
+        var conversion = StockPackagingConversion!.Value;
+        var count = (looseQuantity - AvailableLooseBaseQuantity + conversion - 1) / conversion;
+        return count <= AvailableWholeBaseQuantity / conversion ? count : 0;
+    }
+
+    private void OpenPackagesFor(long looseQuantity)
+    {
+        var count = PackagesToOpenFor(looseQuantity);
+        if (count > 0) OpenPackages(count);
+    }
+
     private void InvalidatePackaging() { WholePackageCount = null; LooseBaseQuantity = null; }
 
     internal LotBalanceChange AdjustCount(long delta, decimal? unitCost, long? whole, long? loose)
@@ -95,7 +111,7 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         if (quantity > available || (kind == InventoryPackagingKind.Whole && quantity % StockPackagingConversion!.Value != 0))
             throw new DomainException(kind == InventoryPackagingKind.Whole
                 ? "Không đủ bao nguyên khả dụng hoặc số lượng không khớp quy cách bao."
-                : "Không đủ hàng lẻ khả dụng. Nhân viên cần xác nhận mở bao trước khi bán.");
+                : "Không đủ hàng lẻ và bao nguyên khả dụng để bán lẻ.");
     }
 
     public long AvailableQuantity => QuantityOnHand - QuantityReserved;
@@ -107,6 +123,7 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
     internal void Reserve(long quantity, InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {
         Guard.Positive(quantity);
+        if (kind == InventoryPackagingKind.Loose) OpenPackagesFor(quantity);
         EnsurePackagingQuantity(quantity, kind, reserved: false);
 
         if (quantity > AvailableQuantity)

@@ -27,7 +27,16 @@ public sealed record DebtEntryListRequest : PaginationRequest
     public string? DueState { get; init; }
     public bool RolledOverOnly { get; init; }
     public bool NeedsDecision { get; init; }
+    // Only entries with money still owed (the entries behind "Tổng dư nợ").
+    public bool HasOutstanding { get; init; }
+    // Only entries collected outside any season (the "Ngoài vụ mùa" row of debt by season).
+    public bool WithoutCollectionSeason { get; init; }
 }
+// Totals of every entry that matches a list's filters, not only the page shown. Original = Paid + Reduced + Outstanding.
+public sealed record DebtEntryListSummary(long Count, decimal OriginalAmount, decimal TotalPaid, decimal ReducedAmount,
+    decimal OutstandingAmount, decimal OverdueAmount);
+// Totals of every customer that matches the debt account list's filters.
+public sealed record DebtAccountListSummary(long Count, decimal CurrentBalance, decimal OverdueAmount);
 public sealed record DebtAccountListRequest : PaginationRequest
 {
     public string? Search { get; init; }
@@ -62,12 +71,14 @@ public sealed record CreditLimitAlert(Guid FarmerProfileId, string FullName, str
 public sealed record DebtAccountListItem(Guid Id, Guid FarmerProfileId, string FullName, string? PhoneNumber,
     CustomerReference? CustomerGroup, decimal CurrentBalance, decimal OverdueAmount, DateOnly? OldestDueDate);
 // F3.23: LastFollowUp is the customer's latest reminder, on staff lists only (never on /api/me).
+// ReducedAmount: what returns, reductions and write-offs took off the debt, so OriginalAmount = TotalPaid + ReducedAmount
+// + OutstandingAmount.
 public sealed record DebtEntryListItem(Guid Id, string EntryNumber, Guid FarmerProfileId, string FullName,
     string? PhoneNumber, string SourceType, string? OrderNumber, decimal OriginalAmount, decimal TotalPaid,
     decimal OutstandingAmount, DateOnly DueDate, bool IsOverdue, int OverdueDays, string Status, DateTimeOffset CreatedAt,
     DebtSeasonReference? OriginSeason, DebtSeasonReference? CollectionSeason, DateOnly OriginalDueDate, int RolloverCount,
     bool IsRolledOver, string? DueState, bool NeedsDecision,
-    DebtFollowUpSummary? LastFollowUp = null);
+    DebtFollowUpSummary? LastFollowUp = null, decimal ReducedAmount = 0);
 public sealed record DebtTransactionResponse(Guid Id, Guid? DebtEntryId, string TransactionType, decimal AmountDelta,
     decimal BalanceBefore, decimal BalanceAfter, DateTimeOffset OccurredAt, string Status, Guid? PaymentAllocationId,
     Guid? SalesReturnId, Guid? DebtEntryActionId, string? Note, Guid? CreatedBy);
@@ -85,7 +96,7 @@ public sealed record DebtEntryResponse(Guid Id, string EntryNumber, string Sourc
     OrderResponse? Order, IReadOnlyList<DebtActionResponse> Actions, IReadOnlyList<DebtTransactionResponse> Transactions,
     IReadOnlyList<PaymentResponse> Payments, DateTimeOffset CreatedAt, DebtSeasonReference? OriginSeason,
     DebtSeasonReference? CollectionSeason, DateOnly OriginalDueDate, int RolloverCount, bool IsRolledOver, string? DueState,
-    bool NeedsDecision);
+    bool NeedsDecision, decimal ReducedAmount = 0);
 public sealed record AllocationPreviewItem(Guid DebtEntryId, string EntryNumber, DateOnly DueDate,
     decimal OutstandingAmount, decimal AllocatedAmount);
 public sealed record AllocationPreviewResponse(decimal Amount, IReadOnlyList<AllocationPreviewItem> Allocations, decimal UnallocatedAmount);
@@ -104,6 +115,9 @@ public interface IDebtService
     Task<PagedResult<DebtEntryListItem>> OwnEntriesAsync(DebtEntryListRequest request, CancellationToken token);
     Task<DebtEntryResponse> EntryAsync(Guid id, CancellationToken token);
     Task<PagedResult<DebtAccountListItem>> AccountsAsync(DebtAccountListRequest request, CancellationToken token);
+    // Totals over every row the same filters select (paging is ignored).
+    Task<DebtEntryListSummary> EntriesSummaryAsync(DebtEntryListRequest request, CancellationToken token);
+    Task<DebtAccountListSummary> AccountsSummaryAsync(DebtAccountListRequest request, CancellationToken token);
     Task<DebtAccountResponse> AccountAsync(Guid farmerId, CancellationToken token);
     Task<PagedResult<DebtTransactionResponse>> TransactionsAsync(Guid farmerId, DebtTransactionListRequest request, CancellationToken token);
     Task<AllocationPreviewResponse> PreviewAsync(Guid farmerId, decimal amount, CancellationToken token);
@@ -131,6 +145,8 @@ public sealed class DebtEntryListRequestValidator : AbstractValidator<DebtEntryL
             .WithMessage("Unknown due state. Use NOT_DUE, DUE_SOON or OVERDUE.");
         RuleFor(r => r.OriginSeasonId).NotEqual(Guid.Empty).When(r => r.OriginSeasonId.HasValue);
         RuleFor(r => r.CollectionSeasonId).NotEqual(Guid.Empty).When(r => r.CollectionSeasonId.HasValue);
+        RuleFor(r => r.WithoutCollectionSeason).Equal(false).When(r => r.CollectionSeasonId.HasValue)
+            .WithMessage("Choose either a collection season or entries without one, not both.");
     }
 }
 public sealed class DebtAccountListRequestValidator : AbstractValidator<DebtAccountListRequest>

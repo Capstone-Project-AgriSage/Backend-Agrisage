@@ -124,7 +124,8 @@ public sealed class OrderBuilder(
     // What each line of the order still needs from stock, in base units.
     public static IReadOnlyList<OrderStockCheck.Demand> StockDemands(Order order) =>
         order.Items.Select(i => new OrderStockCheck.Demand(
-            i.StoreProductId, i.RemainingBaseQuantity, i.ConversionToBaseSnapshot, i.ProductNameSnapshot, i.PackagingNameSnapshot)).ToList();
+            i.StoreProductId, i.RemainingBaseQuantity, i.ConversionToBaseSnapshot, i.ProductNameSnapshot, i.PackagingNameSnapshot,
+            i.ProductPackagingId)).ToList();
 
     // Adds the resolved line to the order and returns the new item.
     public static OrderItem AddLine(Order order, ResolvedOrderLine line) =>

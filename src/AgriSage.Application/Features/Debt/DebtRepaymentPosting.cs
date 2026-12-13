@@ -56,6 +56,7 @@ public sealed class DebtRepaymentPosting(IAgriSageDbContext db, IRowLockService 
             db.DebtTransactions.Add(account.ApplyPayment(entry, allocation, clock.UtcNow, actorId));
             result.Add(new(entry.Id, allocation.Id, a.Amount));
         }
+        await db.CloseSettledAsync(entries, clock.UtcNow, token);
         return result;
     }
 }

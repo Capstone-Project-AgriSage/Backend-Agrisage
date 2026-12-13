@@ -1,7 +1,5 @@
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Inventory;
-using AgriSage.Domain.Features.Inventory.Enums;
-using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Orders;
 
@@ -15,12 +13,7 @@ public static class FefoProposals
         IAgriSageDbContext context, DateOnly today, IReadOnlyList<FefoDemand> demands, CancellationToken cancellationToken)
     {
         var productIds = demands.Select(d => d.StoreProductId).Distinct().ToList();
-        var lots = await context.InventoryLots.AsNoTracking().Include(l => l.Balance)
-            .Where(l => productIds.Contains(l.StoreProductId)
-                && l.Status == InventoryLotStatus.Active
-                && (l.ExpiryDate == null || l.ExpiryDate >= today)
-                && l.Balance.QuantityOnHand - l.Balance.QuantityReserved > 0)
-            .ToListAsync(cancellationToken);
+        var lots = await PurchasableStock.LoadLotsAsync(context, productIds, today, cancellationToken);
         var byId = lots.ToDictionary(l => l.Id);
         var modes = await LotPackagingPolicy.LoadAsync(context, productIds, cancellationToken);
 
