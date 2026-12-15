@@ -166,7 +166,7 @@ public sealed class CompleteExchangeRequestValidator : AbstractValidator<Complet
 {
     public CompleteExchangeRequestValidator()
     {
-        RuleFor(x => x.ConfirmedDifference).Must(v => decimal.Round(v, 2) == v && v >= -9999999999999999.99m && v <= 9999999999999999.99m);
+        RuleFor(x => x.ConfirmedDifference).Must(v => AgriSage.Domain.Common.CostRounding.IsMoney(v) && v >= -9999999999999999.99m && v <= 9999999999999999.99m);
         // The reference is optional for both methods; the service defaults it to the replacement order number.
         // IN_STORE still requires actual lots. Sent but blank references / empty lot lists stay invalid.
         RuleFor(x => x.SettlementReference).Must(v => v == null || !string.IsNullOrWhiteSpace(v))

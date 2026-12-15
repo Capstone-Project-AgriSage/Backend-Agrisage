@@ -98,7 +98,7 @@ public sealed class GoodsReceiptItem : SoftDeletableChildEntity
         BaseQuantity = checked(AcceptedQuantity * ConversionToBaseSnapshot);
         BaseUnitCost = CostRounding.RoundUnitCost(PurchaseUnitCost / ConversionToBaseSnapshot);
 
-        // Exact: quantity × a 2-decimal cost needs no rounding.
+        // Exact: quantity × a whole-dong cost needs no rounding.
         LineTotalAmount = AcceptedQuantity * PurchaseUnitCost;
 
         SupplierLotNumber = supplierLotNumber;

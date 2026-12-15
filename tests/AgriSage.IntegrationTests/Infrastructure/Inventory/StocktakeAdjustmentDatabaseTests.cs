@@ -299,7 +299,7 @@ public class StocktakeAdjustmentDatabaseTests
         Assert.Equal("ADJUSTMENT_OUT", removed.MovementType);
         Assert.Equal(-4, Assert.Single(removed.Items).QuantityDeltaBase);
         Assert.Equal(133.333333m, removed.Items[0].UnitCostSnapshot);
-        Assert.Equal(1466.666668m, removed.Items[0].TotalCostValueAfter);
+        Assert.Equal(1466.666667m, removed.Items[0].TotalCostValueAfter);
         var defaultCost = await env.Adjust(new StockAdjustmentLine(env.LotIds[1], 2));
         Assert.Equal(200m, Assert.Single(defaultCost.Items).UnitCostSnapshot);
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Adjust(new StockAdjustmentLine(env.LotIds[2], 2)));

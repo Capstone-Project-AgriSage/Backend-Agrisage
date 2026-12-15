@@ -80,26 +80,28 @@ public sealed class InventoryLot : SoftDeletableEntity
     }
 
     // STOCK_IN, RETURN_IN, ADJUSTMENT_IN and reversal of an outflow.
-    public LotBalanceChange ReceiveStock(long quantity, decimal unitCost) => Balance.Increase(quantity, unitCost);
+    public LotBalanceChange ReceiveStock(long quantity, decimal unitCost, decimal? exactTotalCost = null) =>
+        Balance.Increase(quantity, unitCost, exactTotalCost);
 
     public LotBalanceChange AdjustCount(long delta, decimal? unitCost, long? whole, long? loose) =>
         Balance.AdjustCount(delta, unitCost, whole, loose);
 
-    public LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion) =>
-        Balance.ReceiveWholePackages(quantity, unitCost, packagingId, conversion);
+    public LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion,
+        decimal? exactTotalCost = null) =>
+        Balance.ReceiveWholePackages(quantity, unitCost, packagingId, conversion, exactTotalCost);
 
     public LotBalanceChange ReceiveLooseStock(long quantity, decimal unitCost) => Balance.ReceiveLooseStock(quantity, unitCost);
 
     // RETURN_IN of a sales return. A lot whose whole/loose counts are known keeps them: goods sold in whole management
     // packages come back as whole packages, anything smaller as loose stock. Only a lot that was never counted stays
     // unknown. (A plain ReceiveStock would wipe the counts and leave the lot unsellable until it is counted again.)
-    public LotBalanceChange ReceiveReturnedStock(long quantity, decimal unitCost, long soldConversionToBase)
+    public LotBalanceChange ReceiveReturnedStock(long quantity, decimal unitCost, long soldConversionToBase, decimal? exactTotalCost = null)
     {
-        if (!Balance.PackagingConfirmed) return Balance.Increase(quantity, unitCost);
+        if (!Balance.PackagingConfirmed) return Balance.Increase(quantity, unitCost, exactTotalCost);
         var conversion = Balance.StockPackagingConversion!.Value;
         return soldConversionToBase % conversion == 0 && quantity % conversion == 0
-            ? Balance.ReceiveWholePackages(quantity, unitCost, Balance.StockPackagingId!.Value, conversion)
-            : Balance.ReceiveLooseStock(quantity, unitCost);
+            ? Balance.ReceiveWholePackages(quantity, unitCost, Balance.StockPackagingId!.Value, conversion, exactTotalCost)
+            : Balance.ReceiveLooseStock(quantity, unitCost, exactTotalCost);
     }
 
     // SALE: issues previously reserved quantity at the current Weighted Average Cost.
@@ -114,8 +116,8 @@ public sealed class InventoryLot : SoftDeletableEntity
         Balance.DecreaseAtAverageCost(quantity, fromReserved: false);
 
     // Reversal of an inflow (e.g. STOCK_IN) at that inflow's unit cost.
-    public LotBalanceChange RemoveStockAtCost(long quantity, decimal unitCost) =>
-        Balance.DecreaseAtCost(quantity, unitCost);
+    public LotBalanceChange RemoveStockAtCost(long quantity, decimal unitCost, decimal? exactTotalCost = null) =>
+        Balance.DecreaseAtCost(quantity, unitCost, exactTotalCost);
 
     private void EnsureEligibleForSale(DateOnly today)
     {

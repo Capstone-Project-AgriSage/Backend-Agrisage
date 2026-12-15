@@ -74,7 +74,7 @@ public sealed class DebtFollowUpRequestValidator : AbstractValidator<DebtFollowU
         RuleFor(r => r.PromisedAmount).Null().When(r => !IsPromised(r.Outcome))
             .WithMessage("A promised amount is only recorded with the outcome PROMISED.");
         RuleFor(r => r.PromisedAmount).Must(a => a > 0 && Credit.CreditMoney.Valid(a!.Value)).When(r => r.PromisedAmount is not null)
-            .WithMessage("The promised amount must be positive with at most 2 decimals.");
+            .WithMessage("The promised amount must be positive in whole VND.");
     }
 
     private static bool IsPromised(string? outcome) =>

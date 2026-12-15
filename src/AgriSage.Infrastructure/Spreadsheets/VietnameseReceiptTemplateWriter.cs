@@ -96,7 +96,7 @@ internal static class VietnameseReceiptTemplateWriter
         Prompt(input.Range(6, 1, last, 1), "Mã sản phẩm", "Đối chiếu mã và quy cách cùng dòng tại trang Sản phẩm; khi tách lô, chép mã của dòng đặt hàng.");
         Prompt(input.Range(6, 3, last, 3), "Quy cách nhập", "Số lượng và giá tính cho một quy cách. Khi tách lô, chép đúng quy cách của dòng đặt hàng.");
         Prompt(input.Range(6, quantityColumn, last, quantityColumn), "Số lượng nhận", "Nhập số nguyên từ 1. Nhận 2 thùng thì nhập 2, không nhập số chai.").WholeNumber.EqualOrGreaterThan(1);
-        Prompt(input.Range(6, costColumn, last, costColumn), "Giá nhập thực tế", "Giá mua 1 quy cách, không âm, tối đa 2 số lẻ. Gõ 80000 cho 80.000 đồng.").Custom("AND(COUNT(I6)=1,I6>=0,I6=ROUND(I6,2))");
+        Prompt(input.Range(6, costColumn, last, costColumn), "Giá nhập thực tế", "Giá mua 1 quy cách, không âm, nguyên đồng. Gõ 80000 cho 80.000 đồng.").Custom("AND(COUNT(I6)=1,I6>=0,I6=ROUND(I6,0))");
         Prompt(input.Range(6, lotColumn, last, lotColumn), "Số lô nhà sản xuất", "Chép đúng số lô, giữ số 0 đầu. Không dùng số hóa đơn thay số lô.").TextLength.EqualOrLessThan(100);
         Prompt(input.Range(6, 14, last, 14), "Số lượng lỗi", "Số nguyên từ 0 đến số lượng thực nhận. Để trống nếu không có hàng lỗi.").Custom("AND(COUNT(N6)=1,N6=INT(N6),N6>=0,N6<=H6)");
         Prompt(input.Range(6, 15, last, 15), "Ghi chú chất lượng", "Mô tả lỗi và cách giữ hàng để chờ xử lý, tối đa 500 ký tự.").TextLength.EqualOrLessThan(500);
@@ -138,7 +138,7 @@ internal static class VietnameseReceiptTemplateWriter
         VietnameseSpreadsheetStyle.TextLine(sheet, 7, 7, "Ví dụ: 2 quy cách × 80.000đ/quy cách = 160.000đ. Chọn chai: giá 1 chai. Chọn thùng: giá 1 thùng.");
         string[][] sections = [
             ["NGÀY THÁNG NĂM", "Gõ năm-tháng-ngày, ví dụ 2028-06-30 = ngày 30 tháng 6 năm 2028. Ô ngày hiển thị dd/mm/yyyy. Không chỉ ghi tháng/năm. Văn bản 30/06/2028 cũng được chấp nhận."],
-            ["GIÁ NHẬP / QUY CÁCH", "Giá mua của 1 quy cách đang chọn, không phải giá bán hay tổng tiền. 80.000 đồng: gõ 80000. Không gõ dấu phân cách hàng nghìn hoặc chữ đ. Tối đa 2 số lẻ, dấu chấm nếu nhập dạng văn bản."],
+            ["GIÁ NHẬP / QUY CÁCH", "Giá mua của 1 quy cách đang chọn, không phải giá bán hay tổng tiền. 80.000 đồng: gõ 80000. Không gõ dấu phân cách hàng nghìn hoặc chữ đ. Số tiền nguyên đồng, không nhập phần thập phân."],
             ["SỐ LÔ NHÀ SẢN XUẤT", "Chép đúng LOT / Batch / Số lô in trên bao bì. VD-LO-001 chỉ là ví dụ, phải thay bằng số lô thật. Giữ số 0 đầu. Không dùng mã sản phẩm hay số hóa đơn thay thế."],
             ["HẠN DÙNG VÀ NGÀY SẢN XUẤT", "Số lô, hạn dùng bắt buộc khi trang Sản phẩm ghi Có. Không nhận hàng hết hạn. Ngày sản xuất có thể trống, nếu nhập thì không sau hôm nay hay sau hạn dùng."],
             ["MÃ HÀNG, QUY CÁCH VÀ SỐ LƯỢNG", "Chọn đúng cặp mã sản phẩm và quy cách trên cùng dòng tại trang Sản phẩm. Nhận 2 thùng thì nhập 2. Các lô hoặc hạn dùng khác nhau ghi thành các dòng riêng."],

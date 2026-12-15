@@ -272,7 +272,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
 
     public async Task<AllocationPreviewResponse> PreviewAsync(Guid farmerId, decimal amount, CancellationToken token)
     {
-        if (amount <= 0 || !Credit.CreditMoney.Valid(amount)) throw new BusinessRuleException("Amount must be positive money with at most two decimal places.");
+        if (amount <= 0 || !Credit.CreditMoney.Valid(amount)) throw new BusinessRuleException("Amount must be positive whole VND.");
         var account = await AccountAsync(farmerId, token);
         var entries = await db.DebtEntries.AsNoTracking().Where(e => e.DebtAccountId == account.Id && e.OutstandingAmount > 0
             && e.Status != DebtEntryStatus.Paid && e.Status != DebtEntryStatus.Cancelled).OrderBy(e => e.DueDate).ThenBy(e => e.CreatedAt).ThenBy(e => e.Id)

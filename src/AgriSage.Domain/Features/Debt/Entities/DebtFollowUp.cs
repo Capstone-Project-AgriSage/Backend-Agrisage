@@ -54,8 +54,8 @@ public sealed class DebtFollowUp : SoftDeletableEntity
         if (outcome == DebtFollowUpOutcome.Promised)
         {
             if (promisedDate is null) throw new DomainException("A promise to pay needs the promised date.");
-            if (promisedAmount is { } amount && (amount <= 0 || amount > outstandingAmount || decimal.Round(amount, 2) != amount))
-                throw new DomainException("The promised amount must be positive, have at most 2 decimals and not exceed what is owed.");
+            if (promisedAmount is { } amount && (amount <= 0 || amount > outstandingAmount || !CostRounding.IsMoney(amount)))
+                throw new DomainException("The promised amount must be positive, be whole VND and not exceed what is owed.");
         }
         else if (promisedDate is not null || promisedAmount is not null)
         {

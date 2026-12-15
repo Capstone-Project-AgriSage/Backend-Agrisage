@@ -139,7 +139,7 @@ public sealed class OperationalReportService(IAgriSageDbContext db, ReportScope 
         var rows = data.Select(p => new CreditExposureRow(p.FarmerProfileId, p.FullName, EnumText.Format(p.Status), p.CreditLimit,
             p.Outstanding, p.Reserved, p.Outstanding + p.Reserved,
             p.Status == FarmerCreditProfileStatus.Active ? Math.Max(p.CreditLimit - p.Outstanding - p.Reserved, 0m) : 0m,
-            p.CreditLimit == 0 ? null : CostRounding.RoundMoney((p.Outstanding + p.Reserved) * 100m / p.CreditLimit))).ToList();
+            p.CreditLimit == 0 ? null : CostRounding.RoundPercent((p.Outstanding + p.Reserved) * 100m / p.CreditLimit))).ToList();
         return new(at, rows, new(rows.Sum(r => r.CreditLimit), rows.Sum(r => r.Outstanding), rows.Sum(r => r.ReservedCredit), rows.Sum(r => r.Exposure), rows.Sum(r => r.AvailableCredit)));
     }
 }

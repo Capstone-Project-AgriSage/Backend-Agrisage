@@ -4,6 +4,7 @@
 //
 //   dotnet run scripts/SeedDemoData.cs -- [--base-url http://localhost:5206] [--accounts-file <path>]
 //
+// For pending approvals supply AGRISAGE_OWNER_IDENTIFIER and AGRISAGE_OWNER_PASSWORD.
 // Admin login, first match wins (the password is never printed):
 //   1. environment AGRISAGE_ADMIN_IDENTIFIER + AGRISAGE_ADMIN_PASSWORD
 //   2. AdminBootstrap:Email / :Password in src/AgriSage.Api/appsettings.Local.json (gitignored)
@@ -220,11 +221,37 @@ async Task Run()
     var demoReceipts = Items(await Get("api/goods-receipts?pageSize=100"))
         .Where(r => Text(r, "supplierInvoiceNumber").StartsWith("DEMO-HD-", StringComparison.Ordinal)).ToList();
 
-    // A receipt a failed run left as DRAFT is confirmed first, so its lots are not received twice.
-    foreach (var draft in demoReceipts.Where(r => Text(r, "status") == "DRAFT"))
+    // Resume the existing receipt before checking lots. Never create a second receipt for a pending approval.
+    async Task ReceiveAsync(JsonNode receipt)
     {
-        await Send(HttpMethod.Post, $"api/goods-receipts/{Text(draft, "id")}/confirm");
-        Console.WriteLine($"  receipt {Text(draft, "supplierInvoiceNumber")}: confirmed (it was left as DRAFT)");
+        var path = $"api/goods-receipts/{Text(receipt, "id")}";
+        if (Text(receipt, "status") == "DRAFT")
+            receipt = await Send(HttpMethod.Post, $"{path}/submit");
+        if (Text(receipt, "status") == "CONFIRMED") return;
+        if (Text(receipt, "status") != "PENDING_APPROVAL")
+            throw new InvalidOperationException($"Unexpected receipt status for {path}.");
+
+        var identifier = Environment.GetEnvironmentVariable("AGRISAGE_OWNER_IDENTIFIER");
+        var password = Environment.GetEnvironmentVariable("AGRISAGE_OWNER_PASSWORD");
+        if (string.IsNullOrWhiteSpace(identifier) || string.IsNullOrWhiteSpace(password))
+            throw new InvalidOperationException($"Owner approval needed for {path}. Set AGRISAGE_OWNER_IDENTIFIER and AGRISAGE_OWNER_PASSWORD or approve in Management and rerun.");
+        var previous = http.DefaultRequestHeaders.Authorization;
+        try
+        {
+            var owner = await Send(HttpMethod.Post, "api/auth/login", new { identifier, password });
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Text(owner, "accessToken"));
+            await Send(HttpMethod.Post, $"{path}/confirm");
+        }
+        finally
+        {
+            http.DefaultRequestHeaders.Authorization = previous;
+        }
+    }
+
+    foreach (var draft in demoReceipts.Where(r => Text(r, "status") is "DRAFT" or "PENDING_APPROVAL"))
+    {
+        await ReceiveAsync(draft);
+        Console.WriteLine($"  receipt {Text(draft, "supplierInvoiceNumber")}: confirmed");
     }
 
     var nextInvoice = demoReceipts
@@ -272,7 +299,7 @@ async Task Run()
                 expiryDate = x.Lot.ExpiresInDays is { } days ? today.AddDays(days).ToString("yyyy-MM-dd") : null
             }).ToArray()
         });
-        await Send(HttpMethod.Post, $"api/goods-receipts/{Text(receipt, "id")}/confirm");
+        await ReceiveAsync(receipt);
         Console.WriteLine($"  receipt {invoice}: {lots.Count} lot(s) for {supplierCode} received and confirmed");
     }
 

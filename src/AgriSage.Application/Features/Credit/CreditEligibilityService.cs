@@ -34,7 +34,7 @@ public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimePro
 {
     public async Task<CreditEligibilityResponse> CheckAsync(Guid customerId, decimal orderAmount, CancellationToken token)
     {
-        if (!CreditMoney.Valid(orderAmount)) throw new BusinessRuleException("Order amount must be non-negative money with at most two decimal places.");
+        if (!CreditMoney.Valid(orderAmount)) throw new BusinessRuleException("Order amount must be non-negative whole VND.");
         var store = await ActiveStore.GetIdAsync(db, token);
         var customer = await db.FarmerProfiles.AsNoTracking().Where(f => f.Id == customerId && f.User.Role.Code == RoleCode.Farmer)
             .Select(f => new { f.User.Status }).FirstOrDefaultAsync(token);

@@ -464,7 +464,7 @@ public sealed class GoodsReceiptImportService(
         }
         else
         {
-            Error(ReceiptSheetColumns.UnitCost, "Must be a number ≥ 0 with at most 2 decimals (dot as decimal separator).");
+            Error(ReceiptSheetColumns.UnitCost, "Must be a number ≥ 0 in whole VND.");
         }
 
         var lotNumber = Texts.Clean(row.LotNumber);

@@ -72,7 +72,7 @@ public class SalesReturnDatabaseTests
         }
     }
     private static async Task<Env> Prepare(RealDb.Session session, bool delivery = false, bool fulfilled = true, decimal price = 1000m, long packages = 10, bool splitPickup = false, Env? customer = null,
-        DateTimeOffset? receivedAt = null)
+        DateTimeOffset? receivedAt = null, decimal? exactStockValue = null, long initialQuantity = 100)
     {
         await using var db = session.NewContext(); var tag = Guid.NewGuid().ToString("N")[..10]; var now = receivedAt ?? DateTimeOffset.UtcNow;
         async Task<User> Actor(RoleCode code)
@@ -90,7 +90,7 @@ public class SalesReturnDatabaseTests
         var category = new Category($"C-{tag}", "Test"); var unit = new Unit($"U-{tag}", "Test"); var product = new Product(category.Id, $"P-{tag}", "Test return product");
         var packUnit = new Unit($"PACK-{tag}", "Pack"); db.Units.Add(packUnit);
         product.AddPackaging(unit.Id, 1, true, true, true, "ACTIVE"); var packaging = product.AddPackaging(packUnit.Id, 3, false, true, true, "ACTIVE", packagingName: "Pack 3");
-        var sp = new StoreProduct(store.Id, product.Id); var lot = new InventoryLot(sp.Id, "ORIGINAL"); lot.ReceiveStock(100, 10m);
+        var sp = new StoreProduct(store.Id, product.Id); var lot = new InventoryLot(sp.Id, "ORIGINAL"); lot.ReceiveStock(initialQuantity, exactStockValue is { } value ? AgriSage.Domain.Common.CostRounding.RoundUnitCost(value / initialQuantity) : 10m, exactStockValue);
         var address = new DeliveryAddress("Tester", "0900000000", "Address", "Province");
         var order = new Order(store.Id, $"OD-{tag}", OrderSource.Counter, CustomerType.Registered, staff.Id, "Tester",
             SettlementType.FullPayment, delivery ? FulfillmentType.Delivery : FulfillmentType.Pickup, farmer.Id, deliveryAddress: delivery ? address : null);
@@ -122,6 +122,35 @@ public class SalesReturnDatabaseTests
         db.AddRange(category, unit, product, sp, lot, order); await db.SaveChangesAsync(Token);
         return new(session, staff.Id, user.Id, farmer.Id, order.Id, item.Id, lot.Id, saleItem?.Id ?? Guid.NewGuid(), sale.Id, allocationId, tag);
     }
+    [RealDbFact]
+    public Task Six_separate_returns_restore_exact_sale_cost_and_post_identical_stock_values() => VerifyExactReturnCost(false);
+
+    [RealDbFact]
+    public Task Delivery_returns_restore_the_original_sale_total_instead_of_rounded_unit_cost() => VerifyExactReturnCost(true);
+
+    private static async Task VerifyExactReturnCost(bool delivery)
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session, delivery: delivery, packages: 6, exactStockValue: 100m, initialQuantity: 18);
+        decimal total = 0m;
+        for (var n = 0; n < 6; n++)
+        {
+            var request = await env.Create(env.Line(3));
+            await env.Inspect(request.Id);
+            await env.Run(s => s.CompleteInspectionAsync(request.Id, Token));
+            await using var check = session.NewContext();
+            var line = await check.SalesReturnItems.AsNoTracking().SingleAsync(i => i.SalesReturnId == request.Id, Token);
+            var posting = await check.StockMovementItems.AsNoTracking().SingleAsync(i => i.StockMovementId == line.ReturnStockMovementId, Token);
+            Assert.Equal(line.ReturnInventoryCostValue, posting.TotalCostSnapshot);
+            total += posting.TotalCostSnapshot;
+        }
+        await using var db = session.NewContext();
+        var balance = await db.InventoryLotBalances.AsNoTracking().SingleAsync(b => b.InventoryLotId == env.Lot, Token);
+        Assert.Equal(100m, total);
+        Assert.Equal(100m, balance.TotalCostValue);
+        Assert.Equal(18, balance.QuantityOnHand);
+    }
+
     [RealDbFact]
     public async Task Farmer_order_filter_intersects_ownership_before_pagination()
     {

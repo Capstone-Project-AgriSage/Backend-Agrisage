@@ -56,7 +56,7 @@ public sealed class GoodsReceiptCorrections(IAgriSageDbContext context, IRowLock
             .ToDictionary(group => group.Key, group => group.Sum(line => line.BaseQuantity));
         if (reverse && receipt.Items.Any(item => allocated.ContainsKey(item.Id)))
             throw new BusinessRuleException("Phiếu đã liên kết giao bù, không thể đảo phiếu nhập.");
-        var source = await context.StockMovements.SingleOrDefaultAsync(m =>
+        var source = await context.StockMovements.Include(m => m.Items).SingleOrDefaultAsync(m =>
             m.GoodsReceiptId == receiptId && m.MovementType == StockMovementType.StockIn && m.Status == StockMovementStatus.Posted, token)
             ?? throw new BusinessRuleException("The receipt has no posted stock entry.");
 
@@ -101,7 +101,9 @@ public sealed class GoodsReceiptCorrections(IAgriSageDbContext context, IRowLock
         {
             var item = receiptItems[line.ReceiptItemId];
             var lot = lots[item.InventoryLotId!.Value];
-            var change = reverse ? lot.RemoveStockAtCost(line.BaseQuantity, item.BaseUnitCost)
+            var sourceCosts = source.Items.Where(i => !i.IsDeleted && i.GoodsReceiptItemId == item.Id).ToList();
+            var change = reverse ? lot.RemoveStockAtCost(line.BaseQuantity, item.BaseUnitCost,
+                    sourceCosts.Count > 0 ? sourceCosts.Sum(i => i.TotalCostSnapshot) : null)
                 : lot.IssueUnreserved(line.BaseQuantity);
             movement.AddItem(lot.Id, change, goodsReceiptItemId: item.Id);
         }

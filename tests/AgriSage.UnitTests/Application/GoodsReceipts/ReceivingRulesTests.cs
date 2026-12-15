@@ -136,8 +136,8 @@ public class ReceivingRulesTests
 
     [Theory]
     [InlineData(100, true)]
-    [InlineData(100.5, true)]
-    [InlineData(100.55, true)]
+    [InlineData(100.5, false)]
+    [InlineData(100.55, false)]
     [InlineData(0, true)]
     [InlineData(-0.01, false)]
     public void Receipt_line_cost_must_not_be_negative(double cost, bool valid) =>
@@ -150,7 +150,7 @@ public class ReceivingRulesTests
 
         Assert.False(validator.Validate(Line(cost: 0.005m)).IsValid);
         Assert.False(validator.Validate(Line(cost: 10.123m)).IsValid);
-        Assert.True(validator.Validate(Line(cost: 10.50m)).IsValid);
+        Assert.False(validator.Validate(Line(cost: 10.50m)).IsValid);
     }
 
     [Fact]

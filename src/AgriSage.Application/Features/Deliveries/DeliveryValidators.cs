@@ -103,7 +103,7 @@ public sealed class CompleteAttemptRequestValidator : AbstractValidator<Complete
             item.RuleFor(i => i.AllocationId).NotEmpty();
             item.RuleFor(i => i.DeliveredBaseQuantity).GreaterThanOrEqualTo(0);
         }).When(r => r.Items is not null);
-        RuleFor(r => r.CodCashCollected).GreaterThanOrEqualTo(0).Must(v => decimal.Round(v, 2) == v);
+        RuleFor(r => r.CodCashCollected).GreaterThanOrEqualTo(0).Must(v => AgriSage.Domain.Common.CostRounding.IsMoney(v));
         RuleFor(r => r.ReceiverName).MaximumLength(150);
         RuleFor(r => r.ProofImageUrl).MaximumLength(1000);
         RuleFor(r => r.Note).MaximumLength(1000);

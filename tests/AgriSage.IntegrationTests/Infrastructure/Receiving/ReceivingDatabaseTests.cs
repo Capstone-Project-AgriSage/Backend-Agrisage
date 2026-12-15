@@ -826,12 +826,12 @@ public class ReceivingDatabaseTests
             new ReceiptImportRequest(supplier.Id, SupplierInvoiceNumber: "HD-001", IdempotencyKey: Guid.NewGuid(), ConfirmNewDelivery: true, NewDeliveryReason: "Confirmed test delivery"),
             Sheet(
                 [storeSku.ToLowerInvariant(), "BOX", 2, 120_000, "LOT-A", Date(Today.AddYears(1)), Date(Today.AddMonths(-1))],
-                [stocked.Product.Sku, "Box", 1, 60_000.5, "lot-a ", $"{Today.AddYears(1):dd/MM/yyyy}"]),
+                [stocked.Product.Sku, "Box", 1, 60_001, "lot-a ", $"{Today.AddYears(1):dd/MM/yyyy}"]),
             Token);
 
         Assert.Equal(("DRAFT", "EXCEL_TEMPLATE", "HD-001"), (draft.Status, draft.SourceType, draft.SupplierInvoiceNumber));
         Assert.Equal(2, draft.Items.Count);
-        Assert.Equal(300_000.5m, draft.TotalAmount);
+        Assert.Equal(300_001m, draft.TotalAmount);
         Assert.Equal(
             "nhap-kho.xlsx",
             await env.Context.GoodsReceipts.Where(r => r.Id == draft.Id).Select(r => r.SourceFileName).SingleAsync(Token));

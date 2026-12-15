@@ -76,8 +76,8 @@ public sealed class PayOsPaymentRequestValidator : AbstractValidator<PayOsPaymen
             .When(r => EnumText.TryParse<PaymentContext>(r.PaymentContext, out var c) && c == PaymentContext.DebtRepayment)
             .WithMessage("A DEBT_REPAYMENT needs an amount.");
         // Whole VND is a business rule (decision C-D9, 422); here only the money shape.
-        RuleFor(r => r.Amount).GreaterThan(0).Must(a => decimal.Round(a!.Value, 2) == a)
-            .When(r => r.Amount is not null).WithMessage("amount must be positive with at most 2 decimals.");
+        RuleFor(r => r.Amount).GreaterThan(0).Must(a => AgriSage.Domain.Common.CostRounding.IsMoney(a!.Value))
+            .When(r => r.Amount is not null).WithMessage("amount must be positive in whole VND.");
         RuleFor(r => r.FarmerProfileId).NotEqual(Guid.Empty);
         RuleFor(r => r.Allocations).Null()
             .When(r => EnumText.TryParse<PaymentContext>(r.PaymentContext, out var c) && c == PaymentContext.OrderPayment)

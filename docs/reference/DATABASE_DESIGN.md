@@ -6376,9 +6376,12 @@ Unit-cost fields stored as numeric(20,6) (base_unit_cost, average_unit_cost,
 unit_cost_snapshot) are rounding results of a division and use
 MidpointRounding.AwayFromZero to 6 decimal places.
 
-Money fields stored as numeric(18,2) are never rounded by Backend.
-Any input unit price/cost with more than 2 decimal places is rejected
-at the Domain boundary instead of being rounded.
+Updated 2026-12-14 by the explicit whole-VND audit request: new/changed
+monetary inputs must be whole dong and are rejected rather than rounded.
+Computed transaction values round once to one dong, midpoint away from zero.
+numeric(18,2) is retained for legacy storage and capacity; the WholeDongWriteSafety
+write trigger rejects new/changed fractions and leaves unchanged history intact.
+Internal costs retain numeric(20,6). Percentages retain their own two decimals.
 
 This keeps quantity × unit_price = line_total exact for every money field.
 ```
@@ -6567,13 +6570,19 @@ from the Order Item.
 
 return_value
 =
-round2(returned_base_quantity × unit_price ÷ conversion_to_base_snapshot)
+round0(cumulative accepted base quantity × unit_price ÷ conversion_to_base_snapshot)
+minus previously allocated compensation; allocate by order item across FEFO lots
+and settled accepted returns under the order lock (2026-12-14).
 using MidpointRounding.AwayFromZero, multiplying before dividing.
 This is the only computed money amount that is rounded (exception to
 coding rule #61); returning a whole packaging reproduces its price.
 
-return_inventory_cost_value = returned_base_quantity × original_cogs_unit_cost
-when original_cogs_unit_cost is known.
+At creation, return_inventory_cost_value is the unit-cost snapshot estimate.
+At inspection posting, allocate the immutable source TotalCostSnapshot cumulatively across accepted returns:
+round(source_total_cost × cumulative_accepted_quantity / source_quantity, 6) − previously_allocated_cost.
+The last return takes the exact remainder. Both RESTOCK and WRITE_OFF consume source cost capacity;
+only RESTOCK increases inventory. Keep original_cogs_unit_cost as the six-decimal audit snapshot.
+Missing or inconsistent historical source cost requires manual reconciliation, never silent rounding.
 ```
 
 ## 35.11 Return inspection, settlement and refunds (tables 52, 53, 54)
@@ -6587,7 +6596,7 @@ PENDING_INSPECTION           → NONE
 Only RESTOCK lines may be linked to a RETURN_IN stock movement.
 
 Team decision 2026-12-06: on inspection, refused lines have return_value = 0 and
-return_inventory_cost_value = 0; accepted lines retain the snapshot-derived values.
+return_inventory_cost_value = 0; accepted lines receive the cumulative source-cost allocation above.
 The condition enum remains varchar(30); migration ReturnInspectionCompensationPolicy expands its CHECK only,
 without recalculating posted records.
 An all-refused inspection closes as REJECTED without stock/debt/refund postings.
@@ -6989,13 +6998,15 @@ sales report reads the POSTED SALE stock movements of a period (Vietnam days on 
 not the orders. stock_movement_items name a lot, not an order item, so the value of a sale
 is computed per (stock movement, order, store product):
 
-  fulfilled value = round2( base units that left x sum(order line totals of that product)
+  fulfilled value = round0( base units that left x sum(order line totals of that product)
                             / sum(order line base quantities of that product) )
 
 which is the order line's own price per base unit when the order sells the product in one
 packaging, and the weighted average per base unit when it sells it in several. Multiplying
 before dividing keeps a fully handed-over order equal to its total; across several partial
-movements the rounding of each movement can differ from the total by cents.
+movements the rounding of each movement can differ from the total by dong; historical
+product-weighted attribution remains the existing report policy and requires
+separate reconciliation when multiple selling packagings share a product.
 
 cost of goods = sum(total_cost_snapshot) of the movement items, rounded per line.
 return value  = return_value of the lines of sales returns COMPLETED in the period.
@@ -7022,7 +7033,7 @@ refund per payment records what staff hand back.
 
 Refundable amount of the order = paid (sum of active ORDER allocations of PAID payments)
   - max(prepayment consumed, value of what was fulfilled), never below 0, where the
-    fulfilled value = sum over order items of round2(fulfilled_base_quantity x unit_price /
+    fulfilled value = sum over order items of round0(fulfilled_base_quantity x unit_price /
     conversion_to_base_snapshot). Consumption is posted with the debt (F3.4), so the
     fulfilled value keeps the amount right before and after it exists (afterwards they
     agree). The newest payments give back first. Idempotent: a second call finds nothing.
@@ -7341,3 +7352,20 @@ failures with bounded exponential delay. Migration `DebtSmsOutbox` adds only thi
 `financial_write_operations`: UUID primary key; store_id and actor_id restricted foreign keys; operation varchar(32), request_key UUID, request_hash varchar(64), result_id UUID, optional related_result_id UUID, recorded_at timestamptz. Unique (store_id, operation, request_key). Immutable operation markers commit with the owning financial transaction. Result UUID is polymorphic (Payment or DebtEntry); historical rows are not backfilled or changed.
 
 Bank transfer remediation: payments.bank_transaction_code nullable varchar(150), normalized trimmed uppercase for new explicit bank codes; unique (store_id, bank_transaction_code) WHERE bank_transaction_code IS NOT NULL. Legacy free-text reference is untouched; rejected receipts retain codes.
+
+
+## Currency write safety and Local correction — 2026-12-14
+
+The current user acceptance criteria supersede the earlier two-decimal transaction input rule.
+`20261214153000_WholeDongWriteSafety` adds write guards only; it does not alter numeric types,
+rewrite snapshots, round history or delete records. Money columns are numeric(18,2), plus
+advisory estimated_amount numeric(14,2); internal numeric(20,6), ratios and coordinates are excluded.
+Existing fractional monetary values may receive unrelated metadata/status updates, but a new
+or changed monetary value must be whole VND. This is prospective enforcement, not a claim that
+all legacy rows comply with the new policy.
+
+The Local COD repair scripts under `scripts/currency/` are narrowly scoped to the confirmed
+DL-20261210-0025 receipt (actual cash 1,200,000 VND, confirmed by the user). They validate exact
+original values, hold row locks, append four before/after audit entries, preserve transaction IDs,
+and provide a guarded rollback. They refuse any database except `currency_current_local`.
+Dev/Supabase deployment and data correction require a separate explicit approval.

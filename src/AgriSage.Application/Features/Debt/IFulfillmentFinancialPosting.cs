@@ -28,5 +28,5 @@ public sealed record FulfillmentPostingContext(
     DateTimeOffset FulfilledAt,
     bool StockAlreadyPosted = false);
 
-// FulfilledValue = round2(fulfilled base quantity × unit price ÷ conversion), computed by the caller per line.
+// FulfilledValue = round0(fulfilled base quantity × unit price ÷ conversion), computed by the caller per line.
 public sealed record FulfilledLine(Guid OrderItemId, long FulfilledBaseQuantity, decimal FulfilledValue);

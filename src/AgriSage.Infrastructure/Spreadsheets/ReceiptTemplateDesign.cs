@@ -93,7 +93,7 @@ internal static class ReceiptTemplateDesign
         sheet.Rows(6, last).Height = 24;
         foreach (var address in new[] { $"H6:L{last}", $"N6:O{last}" }) Band(sheet.Range(address), Yellow, Ink, false);
         foreach (var column in new[] { 13, 16 }) Band(sheet.Range(6, column, last, column), Pale, Dark);
-        foreach (var column in new[] { 5, 9, 13 }) sheet.Range(6, column, last, column).Style.NumberFormat.Format = "#,##0.00\" đ\"";
+        foreach (var column in new[] { 5, 9, 13 }) sheet.Range(6, column, last, column).Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
         // Product/packaging inputs on extra rows retain the same unlock rules as the existing template.
         for (var row = 6; row <= last; row++)
             foreach (var column in new[] { 1, 3 })

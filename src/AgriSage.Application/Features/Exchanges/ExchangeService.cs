@@ -248,10 +248,11 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         }, token, permission: "RECEIVE");
     public Task<ExchangeResponse> ReceiveAsync(Guid id, CancellationToken token) => ChangeAsync(id, false, "RECEIVE", (e, r, _, actor) =>
     { e.Receive(); r.MarkReceived(actor, clock.UtcNow); return Task.CompletedTask; }, token);
-    public Task<ExchangeResponse> InspectAsync(Guid id, Guid itemId, ReturnInspectionRequest request, CancellationToken token) => ChangeAsync(id, false, "INSPECT", (_, r, _, _) =>
+    public Task<ExchangeResponse> InspectAsync(Guid id, Guid itemId, ReturnInspectionRequest request, CancellationToken token) => ChangeAsync(id, false, "INSPECT", async (_, r, _, _) =>
     {
         var (condition, note) = ReturnInspectionPolicy.Resolve(request);
-        r.InspectItem(itemId, condition, note); return Task.CompletedTask;
+        r.InspectItem(itemId, condition, note);
+        await returns.AllocateAcceptedValuesAsync(r, token);
     }, token, request.InspectionNote);
     public Task<ExchangeResponse> FinishInspectionAsync(Guid id, CancellationToken token) => ChangeAsync(id, false, "COMPLETE_INSPECTION", async (e, r, o, actor) =>
     {

@@ -243,14 +243,25 @@ public class LotPackagingDatabaseTests
     }
 
     [PackagingDbFact]
-    public async Task Loose_sale_cannot_silently_open_bags_and_whole_sale_cannot_consume_loose_stock()
+    public async Task Loose_sale_opens_available_bags_without_changing_cost_and_whole_sale_cannot_consume_loose_stock()
     {
         foreach (var bag in new[] { true, false })
         {
             var f = await Prepare(bag ? 0 : 20, bag ? 1000 : 0);
             await using var db = Db(f.Actor); var order = await Order(db, f, bag, 1);
             await using var tx = await db.BeginTransactionAsync(Token);
-            await Assert.ThrowsAsync<BusinessRuleException>(() => Confirmer(db, f).ConfirmCoreAsync(order, null, Token));
+            if (bag)
+                await Assert.ThrowsAsync<BusinessRuleException>(() => Confirmer(db, f).ConfirmCoreAsync(order, null, Token));
+            else
+            {
+                // Current policy, also covered by InventoryLotTests: a loose reservation opens an available bag.
+                var reservation = await Confirmer(db, f).ConfirmCoreAsync(order, null, Token);
+                Assert.Equal(1, Assert.Single(reservation.Items).RemainingQuantity);
+                var lot = await db.InventoryLots.Include(l => l.Balance).SingleAsync(l => l.Id == f.Lot, Token);
+                Assert.Equal(19, lot.Balance.WholePackageCount);
+                Assert.Equal(50, lot.Balance.LooseBaseQuantity);
+                Assert.Equal(1000 * 12500m, lot.Balance.TotalCostValue);
+            }
             await tx.RollbackAsync(Token);
             Assert.Equal(0, (await Read(f)).QuantityReserved);
         }
@@ -288,7 +299,7 @@ public class LotPackagingDatabaseTests
     {
         var f = await Prepare(1, 0);
         await using var db = Db(f.Actor);
-        var early = await db.InventoryLots.SingleAsync(l => l.Id == f.Lot, Token);
+        var early = await db.InventoryLots.Include(l => l.Balance).SingleAsync(l => l.Id == f.Lot, Token);
         var late = new InventoryLot(f.Product, "Loose-" + Guid.NewGuid().ToString("N"), expiryDate: Today.AddDays(120));
         late.ReceiveStock(59, 12500); late.ConfirmPackaging(f.Bag, 50, 0, 59); db.InventoryLots.Add(late); await db.SaveChangesAsync(Token);
         var loose = Assert.Single(await FefoProposals.ProposeAsync(db, Today, [new(Guid.NewGuid(), f.Product, 55, f.Kg, 1)], Token));
@@ -298,7 +309,11 @@ public class LotPackagingDatabaseTests
         Assert.Equal(50, bag.ShortageBaseQuantity); Assert.Equal(50, Assert.Single(bag.Lots).SuggestedBaseQuantity);
         late.ChangeStatus(InventoryLotStatus.Blocked); await db.SaveChangesAsync(Token);
         var blocked = Assert.Single(await FefoProposals.ProposeAsync(db, Today, [new(Guid.NewGuid(), f.Product, 1, f.Kg, 1)], Token));
-        Assert.Equal(1, blocked.ShortageBaseQuantity); Assert.Empty(blocked.Lots);
+        // The blocked loose lot is excluded; the eligible early bag can supply one loose base unit by opening.
+        Assert.Equal(0, blocked.ShortageBaseQuantity);
+        Assert.Equal(early.Id, Assert.Single(blocked.Lots).InventoryLotId);
+        Assert.Equal(1, Assert.Single(blocked.Lots).SuggestedBaseQuantity);
+        Assert.Equal(1, early.Balance.WholePackageCount); // a proposal itself never mutates physical stock
     }
 
     [PackagingDbFact]

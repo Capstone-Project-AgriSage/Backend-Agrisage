@@ -32,7 +32,7 @@ public sealed class CreditDebtDatabaseTests
         using var s = e.Scope(); var services = s.ServiceProvider; var db = services.GetRequiredService<AgriSageDbContext>();
         var check = services.GetRequiredService<ICreditEligibilityService>();
         Assert.True((await check.CheckAsync(e.FarmerId, 20_000_000, Token)).Eligible);
-        Assert.Equal("INSUFFICIENT_CREDIT", (await check.CheckAsync(e.FarmerId, 20_000_000.01m, Token)).ReasonCode);
+        Assert.Equal("INSUFFICIENT_CREDIT", (await check.CheckAsync(e.FarmerId, 20_000_001m, Token)).ReasonCode);
         Assert.Equal("CUSTOMER_NOT_FOUND", (await check.CheckAsync(Guid.NewGuid(), 1, Token)).ReasonCode);
         var user = await db.Users.SingleAsync(u => u.Id == e.FarmerUserId, Token); user.ChangeStatus(UserStatus.Locked);
         await db.SaveChangesAsync(Token);

@@ -149,12 +149,14 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         if (kind == InventoryPackagingKind.Whole) WholeReservedBaseQuantity -= quantity;
     }
 
-    internal LotBalanceChange Increase(long quantity, decimal unitCost)
+    internal LotBalanceChange Increase(long quantity, decimal unitCost, decimal? exactTotalCost = null)
     {
         Guard.Positive(quantity);
         Guard.UnitCost(unitCost);
 
-        var totalCost = quantity * unitCost;
+        var totalCost = exactTotalCost is { } exact ? Guard.UnitCost(exact) : quantity * unitCost;
+        if (Math.Abs(totalCost - quantity * unitCost) > (quantity + 1m) * 0.0000005m)
+            throw new DomainException("Exact receipt cost must agree with the base-unit cost snapshot.");
 
         QuantityOnHand = checked(QuantityOnHand + quantity);
         TotalCostValue += totalCost;
@@ -163,14 +165,14 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         return Snapshot(quantity, unitCost, totalCost);
     }
 
-    internal LotBalanceChange ReceiveLooseStock(long quantity, decimal unitCost)
+    internal LotBalanceChange ReceiveLooseStock(long quantity, decimal unitCost, decimal? exactTotalCost = null)
     {
         var known = PackagingConfirmed;
         var packaging = StockPackagingId;
         var conversion = StockPackagingConversion;
         var whole = WholePackageCount;
         var loose = LooseBaseQuantity;
-        var change = Increase(quantity, unitCost);
+        var change = Increase(quantity, unitCost, exactTotalCost);
         if (known)
         {
             StockPackagingId = packaging; StockPackagingConversion = conversion;
@@ -181,7 +183,8 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
 
     // A newly confirmed receipt explicitly declares unopened management packages.
     // Preserve known physical counts; an unknown existing remainder stays unknown.
-    internal LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion)
+    internal LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion,
+        decimal? exactTotalCost = null)
     {
         if (packagingId == Guid.Empty || conversion <= 1 || quantity <= 0 || quantity % conversion != 0)
             throw new DomainException("Số lượng nhập bao nguyên phải khớp quy cách quản lý.");
@@ -189,7 +192,7 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
             || (PackagingConfirmed && StockPackagingId == packagingId && StockPackagingConversion == conversion);
         var whole = known ? WholePackageCount ?? 0 : 0;
         var loose = known ? LooseBaseQuantity ?? 0 : 0;
-        var change = Increase(quantity, unitCost);
+        var change = Increase(quantity, unitCost, exactTotalCost);
         if (known)
         {
             StockPackagingId = packagingId; StockPackagingConversion = conversion;
@@ -209,7 +212,9 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
             EnsurePackagingQuantity(quantity, kind, reserved: true);
         }
         var unitCost = AverageUnitCost!.Value;
-        var change = Decrease(quantity, unitCost, quantity * unitCost, fromReserved);
+        // Multiply the unrounded ratio, then store six decimals once. The last issue takes the remainder.
+        var change = Decrease(quantity, unitCost,
+            CostRounding.RoundUnitCost(TotalCostValue * quantity / QuantityOnHand), fromReserved);
         if (fromReserved)
         {
             if (kind == InventoryPackagingKind.Whole)
@@ -225,12 +230,15 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
     }
 
     // Reverses an earlier inflow at that inflow's own unit cost; only unreserved stock can leave.
-    internal LotBalanceChange DecreaseAtCost(long quantity, decimal unitCost)
+    internal LotBalanceChange DecreaseAtCost(long quantity, decimal unitCost, decimal? exactTotalCost = null)
     {
         Guard.Positive(quantity);
         Guard.UnitCost(unitCost);
         EnsureCanDecrease(quantity, fromReserved: false);
-        var change = Decrease(quantity, unitCost, quantity * unitCost, fromReserved: false);
+        var total = exactTotalCost is { } exact ? Guard.UnitCost(exact) : quantity * unitCost;
+        if (Math.Abs(total - quantity * unitCost) > (quantity + 1m) * 0.0000005m)
+            throw new DomainException("Reversed cost must agree with the original cost snapshot.");
+        var change = Decrease(quantity, unitCost, total, fromReserved: false);
         InvalidatePackaging();
         return change;
     }

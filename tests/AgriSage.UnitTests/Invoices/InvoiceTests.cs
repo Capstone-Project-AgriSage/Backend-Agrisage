@@ -31,7 +31,7 @@ public class InvoiceTests
         var day = new DateOnly(2026, 11, 23);
         Assert.True(validator.Validate(new InvoiceListRequest { FromDate = day, ToDate = day, MinAmount = 0, MaxAmount = 0, EmailStatus = "sent", HasCustomerEmail = false }).IsValid);
         Assert.True(validator.Validate(new InvoiceListRequest { FromDate = day }).IsValid);
-        Assert.True(validator.Validate(new InvoiceListRequest { ToDate = day, MaxAmount = 9999999999999999.99m }).IsValid);
+        Assert.True(validator.Validate(new InvoiceListRequest { ToDate = day, MaxAmount = 9999999999999999m }).IsValid);
         foreach (var request in new InvoiceListRequest[]
         {
             new() { FromDate = day, ToDate = day.AddDays(-1) },

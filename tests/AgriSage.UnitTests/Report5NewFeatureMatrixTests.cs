@@ -83,7 +83,7 @@ public sealed class Report5NewFeatureMatrixTests
             5 => new() { MinAmount=-0.01m },
             6 => new() { MaxAmount=0.001m },
             7 => new() { MinAmount=200, MaxAmount=100 },
-            8 => new() { MaxAmount=9999999999999999.99m },
+            8 => new() { MaxAmount=9999999999999999m },
             9 => new() { MaxAmount=10000000000000000m },
             10 => new() { EmailStatus=" sent " },
             11 => new() { EmailStatus="PAID" },

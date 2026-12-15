@@ -109,6 +109,7 @@ public sealed class ExchangeOneTrip(IAgriSageDbContext db, IRowLockService locks
 
         // The exchange credit pays the replacement first; only what is left reduces the original debt (CREDIT original),
         // and what the debt does not take is refunded.
+        await returns.AllocateAcceptedValuesAsync(r, token);
         var value = r.TotalReturnAmount;
         var credit = Math.Min(value, e.ReplacementAmount);
         await returns.CompleteInspectionCoreAsync(r, original, actor, token, debtCap: value - credit);

@@ -25,5 +25,5 @@ public class OrderDiscountTests
     }
     [Fact]
     public void Does_not_round_up_beyond_the_configured_ceiling() =>
-        Assert.Equal(31.67m, OrderDiscounts.Apply(33.33m, new("PERCENT", 5, "Reason"), 5));
+        Assert.Equal(32m, OrderDiscounts.Apply(33m, new("PERCENT", 5, "Reason"), 5));
 }

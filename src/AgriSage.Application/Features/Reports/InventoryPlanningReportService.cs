@@ -39,7 +39,7 @@ public sealed class InventoryPlanningReportService(InventoryPlanningData data) :
             foreach (var l in all.Where(l => l.Expiry.HasValue && l.Expiry <= s.Today.AddDays(request.WithinDays))) {
                 long? atRisk = l.Expiry < s.Today || l.Status != "ACTIVE" ? l.OnHand :
                     risk.TryGetValue(l.Id, out var amount) ? amount : null;
-                var value = atRisk.HasValue ? Math.Round(l.Value * atRisk.Value / l.OnHand, 2) : (decimal?)null;
+                var value = atRisk.HasValue ? AgriSage.Domain.Common.CostRounding.RoundMoney(l.Value * atRisk.Value / l.OnHand) : (decimal?)null;
                 rows.Add(new(l.Id, p.Id, p.Sku, p.Name, p.Unit, l.Number, l.Expiry!.Value, l.Status,
                     l.OnHand, l.Reserved, atRisk, value, l.Expiry < s.Today ? "EXPIRED"
                         : l.Status != "ACTIVE" ? "HELD_STOCK" : !l.SaleAllowed ? "PACKAGING_UNVERIFIED" : rate is null ? "INSUFFICIENT_HISTORY" : "ESTIMATED"));

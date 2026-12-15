@@ -44,6 +44,7 @@ public sealed class OrderDiscountRequestValidator : AbstractValidator<OrderDisco
     {
         RuleFor(r => r.Type).Must(t => t is "PERCENT" or "AMOUNT");
         RuleFor(r => r.Value).GreaterThan(0).LessThan(1_000_000_000_000_000m).PrecisionScale(18, 2, true);
+        RuleFor(r => r.Value).Must(AgriSage.Domain.Common.CostRounding.IsMoney).When(r => r.Type == "AMOUNT");
         RuleFor(r => r.Reason).NotEmpty().MaximumLength(500);
     }
 }

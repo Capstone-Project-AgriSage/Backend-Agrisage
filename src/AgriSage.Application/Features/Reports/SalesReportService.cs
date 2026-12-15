@@ -10,7 +10,7 @@ namespace AgriSage.Application.Features.Reports;
 
 // Sales report (task F1.8, FLOW_1 §10; design §35.22). Revenue is recognized when goods leave, so the
 // source is the POSTED SALE stock movements of the period (Vietnam days, on the posting time), not the orders:
-//   fulfilledValue = per (movement, order, product) round2(base quantity × the order's price per base unit of that product);
+//   fulfilledValue = per (movement, order, product) round0(base quantity × the order's price per base unit of that product);
 //   a stock movement item names no order line, so the price per base unit is Σ line totals ÷ Σ base quantities of the
 //   order's lines of that product (the one line's own price, or the weighted average when the order sells the product in
 //   several packagings). A fully handed-over order adds up to its total.

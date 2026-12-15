@@ -163,8 +163,8 @@ public sealed class GoodsReceiptConfirmer(
             var wholeReceipt = packagingModes.TryGetValue(item.StoreProductId, out var mode)
                 && item.ProductPackagingId == mode.PackagingId && item.ConversionToBaseSnapshot == mode.Conversion;
             var change = wholeReceipt
-                ? lot.ReceiveWholePackages(item.BaseQuantity, item.BaseUnitCost, mode!.PackagingId, mode.Conversion)
-                : lot.ReceiveStock(item.BaseQuantity, item.BaseUnitCost);
+                ? lot.ReceiveWholePackages(item.BaseQuantity, item.BaseUnitCost, mode!.PackagingId, mode.Conversion, item.LineTotalAmount)
+                : lot.ReceiveStock(item.BaseQuantity, item.BaseUnitCost, item.LineTotalAmount);
 
             movement.AddItem(lot.Id, change, item.Note, item.Id);
             lotIdsByItem[item.Id] = lot.Id;

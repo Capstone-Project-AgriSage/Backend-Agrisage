@@ -30,9 +30,10 @@ public sealed class CounterDiscountEndToEndTests(StaffHttpTests.StaffApiFactory 
         var discounted = await OkAsync(await staff.PostAsJsonAsync("/api/counter-sales/preview", Request(new("PERCENT", 5, "Khách hàng thân thiết")), token), token);
         Assert.Equal(listed * .95m, discounted.GetProperty("items")[0].GetProperty("unitPrice").GetDecimal());
         Assert.Equal(listed, discounted.GetProperty("items")[0].GetProperty("suggestedUnitPrice").GetDecimal());
-        foreach (var invalid in new[] { Request(new("PERCENT", 6, "Over limit")), Request(new("AMOUNT", listed * .05m + .01m, "Over limit")), Request(price: listed * .95m) })
+        foreach (var invalid in new[] { Request(new("PERCENT", 6, "Over limit")), Request(new("AMOUNT", listed * .05m + 1m, "Over limit")), Request(price: listed * .95m) })
             Assert.Equal(HttpStatusCode.UnprocessableEntity, (await staff.PostAsJsonAsync("/api/counter-sales/preview", invalid, token)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync("/api/counter-sales/preview", Request(new("PERCENT", 1, " ")), token)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync("/api/counter-sales/preview", Request(new("AMOUNT", 1.2m, "Invalid fraction")), token)).StatusCode);
         var update = new UpdateCounterDiscountPolicy(10, policy.GetProperty("updatedAt").GetDateTimeOffset());
         Assert.Equal(HttpStatusCode.Forbidden, (await staff.PutAsJsonAsync(policyRoute, update, token)).StatusCode);
         var changed = await OkAsync(await owner.PutAsJsonAsync(policyRoute, update, token), token);

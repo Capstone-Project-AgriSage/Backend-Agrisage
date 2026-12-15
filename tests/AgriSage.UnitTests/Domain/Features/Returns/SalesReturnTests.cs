@@ -195,18 +195,42 @@ public class SalesReturnTests
     {
         var order = CreateOrder();
         var (product, _, box) = CreateProductWithPackagings();
-        var item = order.AddItem(CreateStoreProduct(product), box, product.Sku, product.Name, "Box of 6", 2, 0.03m);
+        var item = order.AddItem(CreateStoreProduct(product), box, product.Sku, product.Name, "Box of 6", 2, 3m);
         order.Confirm(StaffId, Now);
         order.RecordFulfillment(item.Id, 12, StaffId, Now);
         var salesReturn = new SalesReturn(order, "SR-0002", StaffId, Now);
 
-        // 1 × 0.03 ÷ 6 = 0.005 → 0.01 (banker's rounding would give 0.00).
+        // 1 × 3 ÷ 6 = 0.5 → 1 dong (banker's rounding would give zero).
         var single = salesReturn.AddItem(order, item, 1, 0, Guid.NewGuid(), "OTHER", originalStockMovementItemId: Guid.NewGuid());
         // A whole packaging returns exactly its price.
         var box6 = salesReturn.AddItem(order, item, 6, 0, Guid.NewGuid(), "OTHER", originalStockMovementItemId: Guid.NewGuid());
 
-        Assert.Equal(0.01m, single.ReturnValue);
-        Assert.Equal(0.03m, box6.ReturnValue);
+        Assert.Equal(1m, single.ReturnValue);
+        Assert.Equal(3m, box6.ReturnValue);
+    }
+
+    [Fact]
+    public void Fefo_split_returns_allocate_one_packaging_price_without_rounding_each_lot_up()
+    {
+        var order = CreateOrder();
+        var (product, _, box) = CreateProductWithPackagings();
+        var item = order.AddItem(CreateStoreProduct(product), box, product.Sku, product.Name, "Box of 6", 1, 3m);
+        order.Confirm(StaffId, Now);
+        order.RecordFulfillment(item.Id, 6, StaffId, Now);
+        var r = new SalesReturn(order, "SR-SPLIT", StaffId, Now);
+        var lines = Enumerable.Range(0, 6).Select(_ => r.AddItem(order, item, 1, 0, Guid.NewGuid(), "OTHER",
+            originalStockMovementItemId: Guid.NewGuid())).ToArray();
+        r.Approve(StaffId, Now);
+        r.MarkReceived(StaffId, Now);
+        foreach (var line in lines) r.InspectItem(line.Id, ReturnConditionStatus.StoreFault, "Store accepts responsibility");
+        r.AllocateAcceptedValues(new Dictionary<Guid, (long, decimal)>());
+        Assert.Equal(3m, r.TotalReturnAmount);
+        Assert.Equal(3m, lines.Sum(i => i.ReturnValue));
+        Assert.All(lines, i => Assert.InRange(i.ReturnValue, 0m, 1m));
+        // Three base units previously compensated at 2 dong leave exactly one dong for the other three.
+        foreach (var line in lines.Take(3)) r.InspectItem(line.Id, ReturnConditionStatus.Damaged);
+        r.AllocateAcceptedValues(new Dictionary<Guid, (long, decimal)> { [item.Id] = (3, 2m) });
+        Assert.Equal(1m, r.TotalReturnAmount);
     }
 
     [Fact]

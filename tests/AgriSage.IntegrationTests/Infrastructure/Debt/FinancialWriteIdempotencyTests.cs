@@ -94,15 +94,15 @@ public sealed class FinancialWriteIdempotencyTests
         Guid entryId;
         using (var scope = e.Scope())
             entryId = await scope.ServiceProvider.GetRequiredService<AgriSageDbContext>().DebtEntries.Select(d => d.Id).SingleAsync(Token);
-        var request = new DebtAdjustmentRequest(100.25m, "Correction", "KHAC", Guid.NewGuid());
+        var request = new DebtAdjustmentRequest(100m, "Correction", "KHAC", Guid.NewGuid());
         async Task<decimal> Adjust(DebtAdjustmentRequest body)
         {
             using var scope = e.Scope();
             return (await scope.ServiceProvider.GetRequiredService<IDebtService>().AdjustOnceAsync(entryId, body, Token)).OutstandingAmount;
         }
         var pair = await Task.WhenAll(Adjust(request), Adjust(request));
-        Assert.All(pair, value => Assert.Equal(1_999_899.75m, value));
-        await Assert.ThrowsAsync<ConflictException>(() => Adjust(request with { Amount = 101.25m }));
+        Assert.All(pair, value => Assert.Equal(1_999_900m, value));
+        await Assert.ThrowsAsync<ConflictException>(() => Adjust(request with { Amount = 101m }));
         using var check = e.Scope();
         var db = check.ServiceProvider.GetRequiredService<AgriSageDbContext>();
         Assert.Single(await db.FinancialWriteOperations.ToListAsync(Token));

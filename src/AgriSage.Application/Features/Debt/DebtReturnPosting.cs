@@ -14,7 +14,7 @@ public sealed class DebtReturnPosting(IAgriSageDbContext db, IRowLockService loc
     public async Task<decimal> ApplyReturnAsync(Guid orderId, Guid salesReturnId, decimal returnValue,
         Guid actorId, Guid? sourceStockMovementId, CancellationToken token)
     {
-        if (!Credit.CreditMoney.Valid(returnValue)) throw new BusinessRuleException("Return value must be non-negative money with at most two decimal places.");
+        if (!Credit.CreditMoney.Valid(returnValue)) throw new BusinessRuleException("Return value must be non-negative whole VND.");
         var store = await ActiveStore.GetIdAsync(db, token);
         var order = await db.Orders.SingleOrDefaultAsync(o => o.Id == orderId && o.StoreId == store, token)
             ?? throw new NotFoundException("Order", orderId);

@@ -33,7 +33,7 @@ public sealed class CodRemitValidator : AbstractValidator<CodRemitRequest>
         RuleForEach(r => r.Items).ChildRules(i =>
         {
             i.RuleFor(l => l.CollectionId).NotEmpty();
-            i.RuleFor(l => l.Amount).GreaterThan(0).Must(v => decimal.Round(v, 2) == v);
+            i.RuleFor(l => l.Amount).GreaterThan(0).Must(v => AgriSage.Domain.Common.CostRounding.IsMoney(v));
         }).When(r => r.Items is not null);
     }
 }
@@ -45,7 +45,7 @@ public sealed class CodService(IAgriSageDbContext db, IRowLockService locks, Del
     public async Task CollectAsync(Order order, Delivery delivery, DeliveryAttempt attempt,
         decimal cash, decimal deliveredValue, Guid actor, CancellationToken token)
     {
-        if (cash < 0 || decimal.Round(cash, 2) != cash) throw new BusinessRuleException("Invalid COD amount.");
+        if (cash < 0 || !AgriSage.Domain.Common.CostRounding.IsMoney(cash)) throw new BusinessRuleException("Invalid COD amount.");
         if (order.SettlementType != SettlementType.Cod)
         {
             if (cash != 0) throw new BusinessRuleException("Only COD deliveries collect cash at the door.");

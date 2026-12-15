@@ -79,7 +79,9 @@ public class InitialCreateMigrationTests
                 "20261209145951_SalesFulfillmentCod",
                 "20261210161500_AddSalesReturnEvidenceImage",
                 "20261210161600_StaffDiscountLimit",
-                "20261210200401_StaffStockDisposalPermission"
+                "20261210200401_StaffStockDisposalPermission",
+                "20261212053120_CloseSettledExtensionRequests",
+                "20261214153000_WholeDongWriteSafety"
             ],
             context.Database.GetMigrations());
     }

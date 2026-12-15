@@ -68,7 +68,7 @@ public sealed class AdvisoryDiagnosisReportService(IAgriSageDbContext db, Report
 
         return new(counts?.Sessions ?? 0, counts?.Farmers ?? 0, counts?.Text ?? 0, counts?.Diagnosis ?? 0,
             withProducts, estimated, converted,
-            withProducts == 0 ? null : CostRounding.RoundMoney(converted * 100m / withProducts),
+            withProducts == 0 ? null : CostRounding.RoundPercent(converted * 100m / withProducts),
             convertedValue);
     }
 

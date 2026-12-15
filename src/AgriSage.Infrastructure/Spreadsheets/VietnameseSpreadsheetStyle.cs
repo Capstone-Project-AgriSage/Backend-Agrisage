@@ -4,7 +4,7 @@ namespace AgriSage.Infrastructure.Spreadsheets;
 
 internal static class VietnameseSpreadsheetStyle
 {
-    public const string MoneyFormat = "#,##0.00";
+    public const string MoneyFormat = "[>=0.5]#,##0\" đ\";[<=-0.5]-#,##0\" đ\";\"0 đ\"";
     public const string QuantityFormat = "#,##0.##";
     public const string DateFormat = "dd/mm/yyyy";
 

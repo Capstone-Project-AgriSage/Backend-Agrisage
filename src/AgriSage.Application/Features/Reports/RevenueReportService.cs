@@ -27,7 +27,7 @@ public sealed class RevenueReportService(IAgriSageDbContext db, ReportScope scop
     internal static RevenueMetrics Metrics(int orders, decimal value, decimal cost, decimal returned) =>
         new(orders, value, cost, value - cost, returned, value - returned,
             orders == 0 ? 0m : CostRounding.RoundMoney(value / orders),
-            value == 0 ? null : CostRounding.RoundMoney((value - cost) * 100m / value));
+            value == 0 ? null : CostRounding.RoundPercent((value - cost) * 100m / value));
 
     internal static async Task<RevenueMetrics> TotalsAsync(IQueryable<RevenueLedger.Entry> query, CancellationToken token)
     {
@@ -51,7 +51,7 @@ public sealed class RevenueReportService(IAgriSageDbContext db, ReportScope scop
         var current = await TotalsAsync(ledger.Query(store, request), token);
         var previous = await TotalsAsync(ledger.Query(store, request with { FromDate = previousFrom, ToDate = previousTo }), token);
         return new(from, to, current, previousFrom, previousTo, previous,
-            previous.NetSales == 0 ? null : CostRounding.RoundMoney((current.NetSales - previous.NetSales) * 100m / Math.Abs(previous.NetSales)));
+            previous.NetSales == 0 ? null : CostRounding.RoundPercent((current.NetSales - previous.NetSales) * 100m / Math.Abs(previous.NetSales)));
     }
 
     public async Task<RevenueReportResponse> GetAsync(RevenueReportRequest request, CancellationToken token)

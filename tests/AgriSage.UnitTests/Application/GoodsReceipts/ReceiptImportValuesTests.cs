@@ -34,10 +34,10 @@ public class ReceiptImportValuesTests
 
     [Theory]
     [InlineData("240000", 240000)]
-    [InlineData("240000.5", 240000.5)]
+    [InlineData("240000.00", 240000)]
     [InlineData("0", 0)]
-    [InlineData("12.34", 12.34)]
-    public void Unit_costs_are_money_with_at_most_two_decimals(string text, decimal expected)
+    [InlineData("12.00", 12)]
+    public void Unit_costs_are_whole_dong_money(string text, decimal expected)
     {
         Assert.True(ReceiptImportValues.TryParseMoney(text, out var amount));
         Assert.Equal(expected, amount);
@@ -45,6 +45,8 @@ public class ReceiptImportValuesTests
 
     [Theory]
     [InlineData("1.234")]
+    [InlineData("240000.5")]
+    [InlineData("12.34")]
     [InlineData("-1")]
     [InlineData("1,5")]
     [InlineData("240.000,50")]
