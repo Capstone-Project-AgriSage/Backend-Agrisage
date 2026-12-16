@@ -16,6 +16,9 @@ internal sealed class DebtTransactionConfiguration : EntityConfiguration<DebtTra
     {
         builder.Property(transaction => transaction.TransactionType).HasMaxLength(30);
         builder.Property(transaction => transaction.AmountDelta).IsMoney();
+        builder.Property(transaction => transaction.InterestDelta).IsMoney().HasDbDefault(0m);
+        builder.Property(transaction => transaction.OverdueInterestDelta).IsMoney().HasDbDefault(0m);
+        builder.Ignore(transaction => transaction.PrincipalDelta);
         builder.Property(transaction => transaction.BalanceAfter).IsMoney();
         builder.Property(transaction => transaction.Status).HasMaxLength(20);
         builder.Property(transaction => transaction.Note).HasMaxLength(1000);

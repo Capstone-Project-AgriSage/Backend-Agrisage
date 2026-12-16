@@ -295,7 +295,9 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
     {
         var excess = Math.Max(0m, r.TotalReturnAmount - replacementAmount);
         var outstanding = await db.DebtEntries.AsNoTracking().Where(d => d.OrderId == r.OrderId && d.OutstandingAmount > 0
-            && d.Status != AgriSage.Domain.Features.Debt.Enums.DebtEntryStatus.Cancelled).SumAsync(d => (decimal?)d.OutstandingAmount, token) ?? 0m;
+            && d.Status != AgriSage.Domain.Features.Debt.Enums.DebtEntryStatus.Cancelled).SumAsync(d =>
+                // A return takes off principal only, never interest that already arose.
+                (decimal?)(d.OutstandingAmount - d.InterestOutstanding - d.OverdueInterestOutstanding), token) ?? 0m;
         return r.TotalReturnAmount - Math.Min(excess, outstanding);
     }
     public Task<ExchangeResponse> CompleteAsync(Guid id, CompleteExchangeRequest request, CancellationToken token) => ChangeAsync(id, false, "COMPLETE", async (e, r, o, actor) =>
@@ -419,6 +421,9 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         var replacement = await builder.BuildAsync(Draft(o, e.Items.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId,
             i.Quantity, i.UnitPrice, "Exchange price snapshot")).ToList(), true, address, onCredit), token);
         if (replacement.TotalAmount != e.ReplacementAmount) throw new BusinessRuleException("Replacement value changed.");
+        // The difference added to debt is paid under the terms the customer accepted for the original order.
+        if (onCredit && o.AcceptedCreditTerms is { } terms)
+            replacement.AcceptCreditTerms(terms, o.CreditTermsAcceptedBy!.Value, o.CreditTermsAcceptedAt!.Value);
         foreach (var item in e.Items)
         {
             var line = replacement.Items.Single(i => i.StoreProductId == item.StoreProductId && i.ProductPackagingId == item.ProductPackagingId);
@@ -603,7 +608,9 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (e.OriginalSettlement == ExchangeOriginalSettlement.Credit)
         {
             var debt = await db.DebtEntries.AsNoTracking().Where(d => d.OrderId == o.Id && d.OutstandingAmount > 0
-                && d.Status != AgriSage.Domain.Features.Debt.Enums.DebtEntryStatus.Cancelled).SumAsync(d => (decimal?)d.OutstandingAmount, token) ?? 0m;
+                && d.Status != AgriSage.Domain.Features.Debt.Enums.DebtEntryStatus.Cancelled).SumAsync(d =>
+                // A return takes off principal only, never interest that already arose.
+                (decimal?)(d.OutstandingAmount - d.InterestOutstanding - d.OverdueInterestOutstanding), token) ?? 0m;
             if (owed <= debt) return;
         }
         throw new BusinessRuleException("The store refunds this difference by bank transfer: choose BANK_TRANSFER and give the bank details.",

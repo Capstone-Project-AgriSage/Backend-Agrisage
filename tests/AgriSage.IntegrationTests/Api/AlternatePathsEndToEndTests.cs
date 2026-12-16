@@ -238,7 +238,7 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
     // the credit check reports it but does not refuse credit by itself (approved policy CS-10: only the owner blocks), and
     // the reminder run sends the +14 day overdue reminder once.
     [CreditDbFact]
-    public async Task An_unpaid_debt_becomes_overdue_is_reported_and_reminded_once_without_blocking_credit()
+    public async Task An_unpaid_debt_becomes_overdue_blocks_new_credit_is_reported_and_reminded_once()
     {
         var token = TestContext.Current.CancellationToken;
         await using var e = await CreditTestDatabase.StartAsync(token);
@@ -264,7 +264,8 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
         var check = await OkAsync(await owner.PostAsJsonAsync($"/api/customers/{e.FarmerId}/credit-eligibility", new { orderAmount = 1_000_000m }, token), token);
         Assert.True(check.GetProperty("hasOverdueDebt").GetBoolean());
         Assert.Equal(2_000_000m, check.GetProperty("overdueAmount").GetDecimal());
-        Assert.True(check.GetProperty("eligible").GetBoolean());
+        Assert.False(check.GetProperty("eligible").GetBoolean());
+        Assert.Equal("OVERDUE_DEBT", check.GetProperty("reasonCode").GetString());
 
         // The reminder run sends the overdue reminder to the Farmer, once.
         async Task<int> OverdueRemindersAsync()

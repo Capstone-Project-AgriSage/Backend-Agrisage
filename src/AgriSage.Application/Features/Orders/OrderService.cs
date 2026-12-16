@@ -31,7 +31,7 @@ public sealed class OrderService(
             new OrderDraft(
                 OrderSource.Counter, customerType, settlementType, fulfillmentType, request.Items, request.FarmerProfileId,
                 request.CustomerName, request.CustomerPhone, request.AddressId, request.DeliveryAddress, request.Note,
-                AllowPriceOverride: true),
+                AllowPriceOverride: true, CreditPlan: request.CreditPlan),
             cancellationToken);
 
         context.Orders.Add(order);

@@ -1,6 +1,8 @@
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Common.Exceptions;
 using AgriSage.Domain.Features.Customers.Entities;
+using AgriSage.Domain.Features.Debt;
+using AgriSage.Domain.Features.Debt.Enums;
 using AgriSage.Domain.Features.Orders.Enums;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Returns.Entities;
@@ -87,6 +89,26 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
 
     // Captured at confirmation of a CREDIT order; later Credit Tier changes do not alter it.
     public int? CreditTermDaysSnapshot { get; private set; }
+
+    // The credit terms the customer agreed to, when, and who ticked the box (the customer, or the staff member who read the
+    // terms at the counter). Null on orders without a plan; later policy or tier changes do not alter them.
+    public CreditPlanType? CreditPlan { get; private set; }
+
+    public int? CreditInstallments { get; private set; }
+
+    public int? CreditInterestFreeMonths { get; private set; }
+
+    public decimal? CreditMonthlyRate { get; private set; }
+
+    public decimal? CreditOverdueMonthlyRate { get; private set; }
+
+    public DateTimeOffset? CreditTermsAcceptedAt { get; private set; }
+
+    public Guid? CreditTermsAcceptedBy { get; private set; }
+
+    public CreditTerms? AcceptedCreditTerms => CreditPlan is { } plan
+        ? CreditTerms.Restore(plan, CreditInstallments!.Value, CreditInterestFreeMonths!.Value, CreditMonthlyRate!.Value, CreditOverdueMonthlyRate!.Value)
+        : null;
 
     // Origin season of a CREDIT order's debt (D9), fixed at confirmation; partial or late deliveries keep it.
     public Guid? CropSeasonId { get; private set; }
@@ -213,6 +235,19 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         Note = note;
     }
 
+    public void AcceptCreditTerms(CreditTerms terms, Guid acceptedBy, DateTimeOffset acceptedAt)
+    {
+        EnsurePending();
+        if (SettlementType != SettlementType.Credit) throw new DomainException("Only a CREDIT order has credit terms.");
+        CreditPlan = terms.Plan;
+        CreditInstallments = terms.Installments;
+        CreditInterestFreeMonths = terms.InterestFreeMonths;
+        CreditMonthlyRate = terms.MonthlyRate;
+        CreditOverdueMonthlyRate = terms.OverdueMonthlyRate;
+        CreditTermsAcceptedAt = acceptedAt;
+        CreditTermsAcceptedBy = Guard.NotEmpty(acceptedBy);
+    }
+
     // cropSeasonId: the debt-collection season the CREDIT order belongs to, fixed at confirmation (CS-04, D15); null when
     // no season covers the confirmation day and the credit-tier term applies.
     public void Confirm(Guid confirmedBy, DateTimeOffset confirmedAt, int? creditTermDays = null, Guid? cropSeasonId = null)
@@ -310,6 +345,19 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         {
             CancelReason = reason;
         }
+    }
+
+    // A credit order with a plan is received once (policy of 2026-12-15): its schedule starts that day, so what the customer did
+    // not take is cancelled instead of following later. Returns whether anything was cancelled.
+    public bool CancelUnreceivedCreditGoods(Guid cancelledBy, DateTimeOffset cancelledAt, string reason)
+    {
+        if (CreditPlan is null || ActiveItems.All(i => i.FulfilledBaseQuantity == 0)) return false;
+        var open = ActiveItems.Where(i => i.RemainingBaseQuantity > 0).ToList();
+        if (open.Count == 0) return false;
+        foreach (var item in open) item.CancelRemaining();
+        RefreshFulfillmentStatus(cancelledBy, cancelledAt);
+        CancelReason = reason;
+        return true;
     }
 
     // Full cancellation is only possible before anything has been fulfilled.

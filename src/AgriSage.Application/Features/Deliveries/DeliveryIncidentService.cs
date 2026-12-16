@@ -206,10 +206,15 @@ public sealed class DeliveryIncidentService(
         if (delivery.StockReturnedAt is not null)
         {
             // The old delivery is closed. Adjust its physically returned goods and the order reservation;
-            // a later delivery note will allocate sound goods from that reservation.
-            var reservation = await OpenReservationAsync(orderId, cancellationToken);
-            var line = ReservationLine(reservation, allocation, item.OrderItemId);
-            if (replacementLotId is { } returnedReplacement)
+            // a later delivery note will allocate sound goods from that reservation. An order that needs nothing more (its
+            // remainder was cancelled) holds no reservation: the goods only leave stock.
+            var needed = (await context.Orders.AsNoTracking().Include(o => o.Items).SingleAsync(o => o.Id == orderId, cancellationToken))
+                .Items.Any(i => i.Id == item.OrderItemId && i.RemainingBaseQuantity > 0);
+            var reservation = needed ? await OpenReservationAsync(orderId, cancellationToken) : null;
+            var line = reservation is null ? null : ReservationLine(reservation, allocation, item.OrderItemId);
+            if (reservation is null || line is null)
+                resolution = DeliveryIncidentResolutionType.WriteOff;
+            else if (replacementLotId is { } returnedReplacement)
             {
                 if (!lots.TryGetValue(returnedReplacement, out var replacementLot)
                     || replacementLot.StoreProductId != damagedLot.StoreProductId || !replacementLot.IsEligibleForSale(today))

@@ -811,6 +811,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(500)")
                         .HasColumnName("description");
 
+                    b.Property<int>("InterestFreeMonths")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("interest_free_months");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean")
                         .HasDefaultValue(true)
@@ -842,6 +847,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_credit_tiers_default_credit_limit", "default_credit_limit >= 0");
 
                             t.HasCheckConstraint("ck_credit_tiers_default_payment_term_days", "default_payment_term_days >= 0");
+
+                            t.HasCheckConstraint("ck_credit_tiers_interest_free_months", "interest_free_months BETWEEN 1 AND 3");
                         });
                 });
 
@@ -1359,6 +1366,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("debt_account_id");
 
+                    b.Property<decimal>("DeferredInterest")
+                        .HasPrecision(20, 6)
+                        .HasColumnType("numeric(20,6)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("deferred_interest");
+
                     b.Property<DateTimeOffset?>("DeletedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deleted_at");
@@ -1394,6 +1407,41 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("fulfillment_value");
 
+                    b.Property<int>("InstallmentCount")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("installment_count");
+
+                    b.Property<int>("InstallmentNumber")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("installment_number");
+
+                    b.Property<DateOnly?>("InterestAccruedThrough")
+                        .HasColumnType("date")
+                        .HasColumnName("interest_accrued_through");
+
+                    b.Property<decimal>("InterestAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("interest_amount");
+
+                    b.Property<int?>("InterestFreeMonths")
+                        .HasColumnType("integer")
+                        .HasColumnName("interest_free_months");
+
+                    b.Property<decimal>("InterestOutstanding")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("interest_outstanding");
+
+                    b.Property<decimal?>("MonthlyInterestRate")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("monthly_interest_rate");
+
                     b.Property<Guid?>("OrderId")
                         .HasColumnType("uuid")
                         .HasColumnName("order_id");
@@ -1416,11 +1464,43 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("outstanding_amount");
 
+                    b.Property<decimal>("OverdueInterestAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("overdue_interest_amount");
+
+                    b.Property<decimal>("OverdueInterestExact")
+                        .HasPrecision(20, 6)
+                        .HasColumnType("numeric(20,6)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("overdue_interest_exact");
+
+                    b.Property<decimal>("OverdueInterestOutstanding")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("overdue_interest_outstanding");
+
+                    b.Property<decimal?>("OverdueMonthlyRate")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("overdue_monthly_rate");
+
+                    b.Property<string>("PlanType")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("plan_type");
+
                     b.Property<decimal>("PrepaymentAppliedAmount")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasDefaultValue(0m)
                         .HasColumnName("prepayment_applied_amount");
+
+                    b.Property<DateOnly?>("ReceivedOn")
+                        .HasColumnType("date")
+                        .HasColumnName("received_on");
 
                     b.Property<int>("RolloverCount")
                         .HasColumnType("integer")
@@ -1478,12 +1558,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasIndex("DebtAccountId", "Status", "DueDate")
                         .HasDatabaseName("ix_debt_entries_debt_account_id_status_due_date");
 
-                    b.HasIndex(new[] { "DeliveryAttemptId" }, "ux_debt_entries_delivery_attempt")
+                    b.HasIndex(new[] { "DeliveryAttemptId", "InstallmentNumber" }, "ux_debt_entries_delivery_attempt")
                         .IsUnique()
-                        .HasDatabaseName("ux_debt_entries_delivery_attempt_id")
+                        .HasDatabaseName("ux_debt_entries_delivery_attempt_id_installment_number")
                         .HasFilter("delivery_attempt_id IS NOT NULL");
 
-                    b.HasIndex(new[] { "SourceStockMovementId" }, "ux_debt_entries_fulfillment_source")
+                    b.HasIndex(new[] { "SourceStockMovementId", "InstallmentNumber" }, "ux_debt_entries_fulfillment_source")
                         .IsUnique()
                         .HasDatabaseName("ux_debt_entries_fulfillment_source")
                         .HasFilter("source_stock_movement_id IS NOT NULL AND delivery_attempt_id IS NULL");
@@ -1492,13 +1572,23 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_debt_entries_fulfillment_value", "fulfillment_value >= 0");
 
+                            t.HasCheckConstraint("ck_debt_entries_installment", "installment_number BETWEEN 1 AND installment_count");
+
+                            t.HasCheckConstraint("ck_debt_entries_interest_outstanding", "interest_outstanding BETWEEN 0 AND interest_amount");
+
                             t.HasCheckConstraint("ck_debt_entries_original_amount", "original_amount >= 0");
 
                             t.HasCheckConstraint("ck_debt_entries_original_amount_formula", "original_amount = fulfillment_value - prepayment_applied_amount");
 
                             t.HasCheckConstraint("ck_debt_entries_outstanding_amount", "outstanding_amount >= 0");
 
-                            t.HasCheckConstraint("ck_debt_entries_outstanding_within_original", "outstanding_amount <= original_amount");
+                            t.HasCheckConstraint("ck_debt_entries_outstanding_within_original", "outstanding_amount - interest_outstanding - overdue_interest_outstanding BETWEEN 0 AND original_amount");
+
+                            t.HasCheckConstraint("ck_debt_entries_overdue_interest_outstanding", "overdue_interest_outstanding BETWEEN 0 AND overdue_interest_amount");
+
+                            t.HasCheckConstraint("ck_debt_entries_plan", "plan_type IS NULL OR (interest_free_months IS NOT NULL AND monthly_interest_rate IS NOT NULL AND overdue_monthly_rate IS NOT NULL AND received_on IS NOT NULL AND interest_accrued_through IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_debt_entries_plan_type", "plan_type IN ('END_OF_MONTH', 'INSTALLMENTS', 'SEASON_END')");
 
                             t.HasCheckConstraint("ck_debt_entries_prepayment_applied_amount", "prepayment_applied_amount >= 0");
 
@@ -1829,6 +1919,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("deleted_by");
 
+                    b.Property<decimal>("InterestDelta")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("interest_delta");
+
                     b.Property<string>("Note")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -1837,6 +1933,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("OccurredAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("occurred_at");
+
+                    b.Property<decimal>("OverdueInterestDelta")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("overdue_interest_delta");
 
                     b.Property<Guid?>("PaymentAllocationId")
                         .HasColumnType("uuid")
@@ -1904,7 +2006,7 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_debt_transactions_status", "status IN ('POSTED', 'REVERSED')");
 
-                            t.HasCheckConstraint("ck_debt_transactions_transaction_type", "transaction_type IN ('CREDIT_SALE', 'PAYMENT', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT', 'RETURN', 'REVERSAL')");
+                            t.HasCheckConstraint("ck_debt_transactions_transaction_type", "transaction_type IN ('CREDIT_SALE', 'PAYMENT', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT', 'RETURN', 'REVERSAL', 'INTEREST', 'OVERDUE_INTEREST')");
                         });
                 });
 
@@ -1949,10 +2051,22 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(365)
                         .HasColumnName("max_total_extension_days");
 
+                    b.Property<decimal>("MonthlyInterestRate")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasDefaultValue(1m)
+                        .HasColumnName("monthly_interest_rate");
+
                     b.Property<int>("OnTimeSeasonsForLimitRaise")
                         .HasColumnType("integer")
                         .HasDefaultValue(2)
                         .HasColumnName("on_time_seasons_for_limit_raise");
+
+                    b.Property<decimal>("OverdueMonthlyRate")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasDefaultValue(1.5m)
+                        .HasColumnName("overdue_monthly_rate");
 
                     b.Property<int>("OwnerReviewAfterRollovers")
                         .HasColumnType("integer")
@@ -2003,6 +2117,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_store_debt_policies_credit_suspension_warning_days", "credit_suspension_warning_days IS NULL OR credit_suspension_warning_days BETWEEN 1 AND 365");
 
                             t.HasCheckConstraint("ck_store_debt_policies_default_grace_days", "default_grace_days BETWEEN 0 AND 365");
+
+                            t.HasCheckConstraint("ck_store_debt_policies_interest_rates", "monthly_interest_rate BETWEEN 0 AND 1.64 AND overdue_monthly_rate BETWEEN 0 AND 1.64");
 
                             t.HasCheckConstraint("ck_store_debt_policies_max_credit_term_days", "max_credit_term_days IS NULL OR max_credit_term_days >= 1");
 
@@ -9181,9 +9297,40 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("created_by");
 
+                    b.Property<int?>("CreditInstallments")
+                        .HasColumnType("integer")
+                        .HasColumnName("credit_installments");
+
+                    b.Property<int?>("CreditInterestFreeMonths")
+                        .HasColumnType("integer")
+                        .HasColumnName("credit_interest_free_months");
+
+                    b.Property<decimal?>("CreditMonthlyRate")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("credit_monthly_rate");
+
+                    b.Property<decimal?>("CreditOverdueMonthlyRate")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("credit_overdue_monthly_rate");
+
+                    b.Property<string>("CreditPlan")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("credit_plan");
+
                     b.Property<int?>("CreditTermDaysSnapshot")
                         .HasColumnType("integer")
                         .HasColumnName("credit_term_days_snapshot");
+
+                    b.Property<DateTimeOffset?>("CreditTermsAcceptedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("credit_terms_accepted_at");
+
+                    b.Property<Guid?>("CreditTermsAcceptedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("credit_terms_accepted_by");
 
                     b.Property<Guid?>("CropSeasonId")
                         .HasColumnType("uuid")
@@ -9380,7 +9527,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_orders_cod_delivery_only", "settlement_type <> 'COD' OR fulfillment_type = 'DELIVERY'");
 
+                            t.HasCheckConstraint("ck_orders_credit_plan", "credit_plan IN ('END_OF_MONTH', 'INSTALLMENTS', 'SEASON_END')");
+
                             t.HasCheckConstraint("ck_orders_credit_term_days_snapshot", "credit_term_days_snapshot IS NULL OR credit_term_days_snapshot >= 0");
+
+                            t.HasCheckConstraint("ck_orders_credit_terms", "credit_plan IS NULL OR (settlement_type = 'CREDIT' AND credit_installments IS NOT NULL AND credit_interest_free_months IS NOT NULL AND credit_monthly_rate IS NOT NULL AND credit_overdue_monthly_rate IS NOT NULL AND credit_terms_accepted_at IS NOT NULL AND credit_terms_accepted_by IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_orders_crop_season_credit_only", "crop_season_id IS NULL OR settlement_type = 'CREDIT'");
 
@@ -13950,6 +14101,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_orders_created_by");
+
+                    b.HasOne("AgriSage.Domain.Features.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreditTermsAcceptedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_orders_credit_terms_accepted_by");
 
                     b.HasOne("AgriSage.Domain.Features.Debt.Entities.CropSeason", null)
                         .WithMany()

@@ -25,7 +25,7 @@ public sealed record CropSeasonClosingCheckResponse(
 
 public sealed record CloseCropSeasonRequest(long Version, string? Note = null);
 
-// Debt that arose in the season (origin, D9). originated − collected − returned − reduced − cancelled = outstanding;
+// Debt that arose in the season (origin, D9). originated + interest − collected − returned − reduced − cancelled = outstanding;
 // carriedOver is the part of outstanding now collected in a later season.
 public sealed record SeasonOriginFigures(
     decimal OriginatedAmount,
@@ -36,7 +36,8 @@ public sealed record SeasonOriginFigures(
     decimal CarriedOverAmount,
     decimal OutstandingAmount,
     int EntryCount,
-    int CustomerCount);
+    int CustomerCount,
+    decimal InterestAmount = 0);
 
 // Debt collected in the season now: carriedIn arose in another season (or had none) and was moved here.
 public sealed record SeasonCollectionFigures(decimal CarriedInAmount, decimal ToCollectAmount, int OpenEntryCount);

@@ -191,6 +191,14 @@ public sealed class DeliveryService(
             throw new BusinessRuleException($"{errors.Count} line(s) cannot be planned; nothing was saved.", errors);
         }
 
+        // A credit order with a plan is received once, so its one note carries everything that is left.
+        if (order.CreditPlan is not null && order.Items.Any(i => !i.IsDeleted
+            && i.RemainingBaseQuantity != plans.Where(p => p.Item.Id == i.Id).Sum(p => p.Lots.Sum(l => l.Take))))
+        {
+            throw new BusinessRuleException(
+                $"Đơn mua chịu {order.OrderNumber} chỉ giao một lần: phiếu giao phải có đủ toàn bộ hàng của đơn.");
+        }
+
         var number = await DocumentNumbers.NextAsync(
             context.Deliveries.IgnoreQueryFilters().AsNoTracking().Where(d => d.StoreId == actor.StoreId).Select(d => d.DeliveryNumber),
             DocumentNumbers.Delivery, BusinessCalendar.Today(now), cancellationToken);
@@ -449,6 +457,8 @@ public sealed class DeliveryService(
             && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Rejected, cancellationToken))
             throw new BusinessRuleException("The exchange was refused; receive the driver's goods before closing the delivery.");
         if (delivery.Status == DeliveryStatus.OutForDelivery) return await queries.GetAsync(id, cancellationToken);
+        if (await context.Orders.AnyAsync(o => o.Id == orderId && o.CreditPlan != null && o.Status == OrderStatus.PartiallyCancelled, cancellationToken))
+            throw new BusinessRuleException("Đơn mua chịu chỉ nhận hàng một lần và đã nhận xong. Hãy nhận lại phần hàng còn trên xe.");
         // An open incident is a decision the store still owes (FLOW_2 §8): no trip leaves until it is resolved.
         var open = await context.DeliveryIncidents.AsNoTracking()
             .CountAsync(i => i.DeliveryId == id && i.Status == DeliveryIncidentStatus.Open, cancellationToken);

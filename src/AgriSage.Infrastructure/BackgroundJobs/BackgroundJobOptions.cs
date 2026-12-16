@@ -28,4 +28,6 @@ public sealed class BackgroundJobOptions
     public bool ExpireUnpaidOrders { get; init; } = true;
     // One-trip exchange at home (EXCHANGES.md, 2026-12-07): reminds after 1 day, cancels after 3 days unpaid (hourly).
     public bool ExpireUnpaidExchanges { get; init; } = true;
+    // Adds the interest of each new day to credit debts (hourly check, AlertSeconds; once a day per customer).
+    public bool DebtInterest { get; init; } = true;
 }

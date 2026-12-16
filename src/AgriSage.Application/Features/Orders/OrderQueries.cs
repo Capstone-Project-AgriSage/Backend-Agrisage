@@ -1,6 +1,7 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Features.Debt;
 using AgriSage.Domain.Features.Debt.Entities;
 using AgriSage.Domain.Features.Orders.Entities;
@@ -20,9 +21,14 @@ public sealed class OrderQueries(IAgriSageDbContext context, IDateTimeProvider? 
             ?? throw new NotFoundException("Order", id);
 
         var response = ToResponse(order);
-        return order.SettlementType == SettlementType.Credit && order.CreditTermDaysSnapshot is not null
-            ? await WithCreditDueAsync(order, response, cancellationToken)
-            : response;
+        if (order.SettlementType == SettlementType.Credit && order.CreditTermDaysSnapshot is not null)
+            response = await WithCreditDueAsync(order, response, cancellationToken);
+        if (order.CreditPlan is null) return response;
+
+        // With a plan the dates are the plan's own, not the season's or the tier's.
+        var plan = await CreditPlans.DescribeAsync(context, order,
+            BusinessCalendar.Today(clock?.UtcNow ?? DateTimeOffset.UtcNow), cancellationToken);
+        return response with { CreditPlan = plan, ExpectedDueDate = plan!.Payments.FirstOrDefault()?.DueDate };
     }
 
     // F3.13: a confirmed credit order shows the season it joined and, while it can still be delivered, the due date its debt

@@ -52,6 +52,8 @@ public sealed class DebtPolicyService(
             request.StaffRolloverLimit, request.OwnerReviewAfterRollovers, request.OnTimeSeasonsForLimitRaise,
             request.MaxCreditTermDays, request.MaxTotalExtensionDays, request.MaxExtensionDaysPerRollover,
             request.CreditSuspensionWarningDays);
+        policy.UpdateInterestRates(request.MonthlyInterestRate ?? policy.MonthlyInterestRate,
+            request.OverdueMonthlyRate ?? policy.OverdueMonthlyRate);
         var after = Snapshot.Of(policy);
         if (created || before != after)
         {
@@ -67,7 +69,8 @@ public sealed class DebtPolicyService(
     private static DebtPolicyResponse Respond(StoreDebtPolicy p, bool isDefault) => new(p.DefaultGraceDays,
         new(p.ReminderOffsets.N2, p.ReminderOffsets.N4, p.ReminderOffsets.N5), p.StaffRolloverLimit,
         p.OwnerReviewAfterRollovers, p.OnTimeSeasonsForLimitRaise, p.MaxCreditTermDays, p.MaxTotalExtensionDays, p.Version,
-        isDefault, p.RemindersStartDate, p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays);
+        isDefault, p.RemindersStartDate, p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays,
+        p.MonthlyInterestRate, p.OverdueMonthlyRate);
 
     // Record equality tells whether the save changed anything; the audit stores it as old and new values.
     private sealed record Snapshot(
@@ -79,10 +82,12 @@ public sealed class DebtPolicyService(
         int? MaxCreditTermDays,
         int MaxTotalExtensionDays,
         int? MaxExtensionDaysPerRollover,
-        int? CreditSuspensionWarningDays)
+        int? CreditSuspensionWarningDays,
+        decimal MonthlyInterestRate,
+        decimal OverdueMonthlyRate)
     {
         public static Snapshot Of(StoreDebtPolicy p) => new(p.DefaultGraceDays, p.ReminderOffsets, p.StaffRolloverLimit,
             p.OwnerReviewAfterRollovers, p.OnTimeSeasonsForLimitRaise, p.MaxCreditTermDays, p.MaxTotalExtensionDays,
-            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays);
+            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays, p.MonthlyInterestRate, p.OverdueMonthlyRate);
     }
 }

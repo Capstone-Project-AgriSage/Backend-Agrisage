@@ -99,7 +99,7 @@ public sealed class DeliveryPreparationService(IAgriSageDbContext db, DeliveryAc
         if (reservation is null)
         {
             reservation = new InventoryReservation(actor.StoreId, orderId, actor.UserId, clock.UtcNow);
-            if (refusedExchange is null) db.InventoryReservations.Add(reservation);
+            if (refusedExchange is null && order.Items.Any(i => !i.IsDeleted && i.RemainingBaseQuantity > 0)) db.InventoryReservations.Add(reservation);
         }
         var movement = new StockMovement(actor.StoreId, await DocumentNumbers.NextMovementNumberAsync(db,
             BusinessCalendar.Today(clock.UtcNow), token), StockMovementType.ReturnIn, clock.UtcNow, actor.UserId,
@@ -119,8 +119,9 @@ public sealed class DeliveryPreparationService(IAgriSageDbContext db, DeliveryAc
                 : kind == InventoryPackagingKind.Loose ? lot.ReceiveLooseStock(a.UndeliveredQuantity, unitCost)
                 : lot.ReceiveStock(a.UndeliveredQuantity, unitCost);
             movement.AddItem(lot.Id, change);
-            // Returned expired/blocked goods remain in stock, unavailable for sale. They are never reserved again.
-            if (refusedExchange is null && lot.IsEligibleForSale(BusinessCalendar.Today(clock.UtcNow)))
+            // Returned expired/blocked goods remain in stock, unavailable for sale. They are never reserved again. Nor are goods
+            // the order no longer needs: a credit order received once has its remainder cancelled.
+            if (refusedExchange is null && line.RemainingBaseQuantity > 0 && lot.IsEligibleForSale(BusinessCalendar.Today(clock.UtcNow)))
             {
                 lot.Reserve(a.UndeliveredQuantity, BusinessCalendar.Today(clock.UtcNow), kind);
                 reservation.ReserveMore(line.Id, lot.Id, a.UndeliveredQuantity, kind);

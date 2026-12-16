@@ -53,7 +53,7 @@ public sealed class OrderPickupService(
             order.Id,
             order.StoreId,
             null,
-            new { order.OrderNumber, movement = result.Movement.MovementNumber, status = EnumText.Format(order.Status) },
+            new { order.OrderNumber, movement = result.Movement.MovementNumber, status = EnumText.Format(order.Status), result.RemainderCancelled },
             Texts.Clean(request.Note));
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

@@ -33,7 +33,9 @@ public sealed record OrderDraft(
     bool RequireStock = false,
     // A CREDIT order part of which is already paid (an exchange's replacement paid partly by exchange credit): the
     // caller checks the credit it needs; confirmation re-checks it under the customer lock (OrderSettlementGuard).
-    bool CreditCheckedByCaller = false);
+    bool CreditCheckedByCaller = false,
+    // The customer's choice of how to pay a CREDIT order; the actor is who accepted the terms (or read them to the customer).
+    CreditPlanChoice? CreditPlan = null);
 
 // A line checked against the catalog and the order's price list, ready for Order.AddItem.
 public sealed record ResolvedOrderLine(
@@ -101,6 +103,11 @@ public sealed class OrderBuilder(
         if (draft.RequireStock)
         {
             await OrderStockCheck.RequireAsync(context, StockDemands(order), BusinessCalendar.Today(now), OrderStockCheck.CheckoutAdvice, cancellationToken);
+        }
+
+        if (draft.CreditPlan is { } choice)
+        {
+            await CreditPlans.AcceptAsync(context, order, choice, actor, now, cancellationToken);
         }
 
         if (draft.SettlementType == SettlementType.Credit)

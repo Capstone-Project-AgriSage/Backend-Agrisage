@@ -205,6 +205,7 @@ public sealed class CropSeasonService(
             }
         }
 
+        await db.AccrueInterestAsync(season.StoreId, locked, clock.UtcNow, token);
         var entries = await Candidates().Include(e => e.Actions).ToListAsync(token);
         foreach (var entry in entries)
         {

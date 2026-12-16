@@ -63,7 +63,7 @@ public sealed class MeOrderService(
             new OrderDraft(
                 source, CustomerType.Registered, settlementType, fulfillmentType, lines, farmer.FarmerProfileId,
                 AddressId: request.AddressId, DeliveryAddress: request.DeliveryAddress, Note: request.Note,
-                AllowPriceOverride: false, RequireStock: true),
+                AllowPriceOverride: false, RequireStock: true, CreditPlan: request.CreditPlan),
             cancellationToken);
 
         context.Orders.Add(order);

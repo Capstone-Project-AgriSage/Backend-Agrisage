@@ -34,6 +34,7 @@ public sealed class DebtReturnPosting(IAgriSageDbContext db, IRowLockService loc
         if (previous > 0) return previous;
         var account = await db.DebtAccounts.SingleOrDefaultAsync(a => a.StoreId == store && a.FarmerProfileId == farmer, token);
         if (account == null) return 0;
+        await db.AccrueInterestAsync(account, clock.UtcNow, token);
         var entries = await db.DebtEntries.Where(e => e.DebtAccountId == account.Id && e.OrderId == orderId
             && e.OutstandingAmount > 0 && e.Status != DebtEntryStatus.Cancelled && e.Status != DebtEntryStatus.Paid)
             .OrderByDescending(e => sourceStockMovementId != null && e.SourceStockMovementId == sourceStockMovementId)
@@ -42,7 +43,9 @@ public sealed class DebtReturnPosting(IAgriSageDbContext db, IRowLockService loc
         foreach (var entry in entries)
         {
             if (left == 0) break;
-            var amount = Math.Min(left, entry.OutstandingAmount);
+            // Interest that already arose stays owed; what the principal cannot take is refunded by the caller.
+            var amount = Math.Min(left, entry.PrincipalOutstanding);
+            if (amount == 0) continue;
             db.DebtTransactions.Add(account.ApplyReturn(entry, amount, salesReturnId, clock.UtcNow, actorId));
             left -= amount;
         }

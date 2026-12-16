@@ -1,3 +1,4 @@
+using System.Globalization;
 using AgriSage.Domain.Features.Debt;
 using AgriSage.Domain.Features.Debt.Entities;
 using FluentValidation;
@@ -21,9 +22,12 @@ public sealed record DebtPolicyResponse(
     bool IsDefault,
     DateOnly? RemindersStartDate = null,
     int? MaxExtensionDaysPerRollover = null,
-    int? CreditSuspensionWarningDays = null);
+    int? CreditSuspensionWarningDays = null,
+    decimal MonthlyInterestRate = 0,
+    decimal OverdueMonthlyRate = 0);
 
 // Replaces the whole policy (owner only). Version is the one last read (0 while the store has no policy).
+// Interest rates are percent per month; a client that omits one keeps the saved rate.
 public sealed record UpdateDebtPolicyRequest(
     int DefaultGraceDays,
     DebtReminderOffsetsDto ReminderOffsets,
@@ -35,7 +39,9 @@ public sealed record UpdateDebtPolicyRequest(
     long Version,
     string? Reason = null,
     int? MaxExtensionDaysPerRollover = null,
-    int? CreditSuspensionWarningDays = null);
+    int? CreditSuspensionWarningDays = null,
+    decimal? MonthlyInterestRate = null,
+    decimal? OverdueMonthlyRate = null);
 
 public interface IDebtPolicyService
 {
@@ -46,6 +52,9 @@ public interface IDebtPolicyService
 // The same rules as StoreDebtPolicy.Update, checked early for a 400 with the field name.
 public sealed class UpdateDebtPolicyRequestValidator : AbstractValidator<UpdateDebtPolicyRequest>
 {
+    private static readonly string RateMessage = string.Create(CultureInfo.InvariantCulture,
+        $"The interest rate must be between 0 and {CreditTerms.MaxMonthlyRate} percent a month, with at most two decimals.");
+
     public UpdateDebtPolicyRequestValidator()
     {
         RuleFor(r => r.DefaultGraceDays).InclusiveBetween(0, CropSeason.MaxGraceDays);
@@ -66,5 +75,7 @@ public sealed class UpdateDebtPolicyRequestValidator : AbstractValidator<UpdateD
         RuleFor(r => r.Reason).MaximumLength(1000);
         RuleFor(r => r.MaxExtensionDaysPerRollover).InclusiveBetween(1, DebtLimits.MaxHorizonDays).When(r => r.MaxExtensionDaysPerRollover.HasValue);
         RuleFor(r => r.CreditSuspensionWarningDays).InclusiveBetween(1, DebtLimits.MaxTermDays).When(r => r.CreditSuspensionWarningDays.HasValue);
+        RuleFor(r => r.MonthlyInterestRate).Must(rate => rate is null || CreditTerms.IsRate(rate.Value)).WithMessage(RateMessage);
+        RuleFor(r => r.OverdueMonthlyRate).Must(rate => rate is null || CreditTerms.IsRate(rate.Value)).WithMessage(RateMessage);
     }
 }
