@@ -1,7 +1,9 @@
 using System.Text.Json;
+using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Orders;
+using AgriSage.Application.Features.Payments;
 using AgriSage.Domain.Features.Debt.Entities;
 using AgriSage.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -139,6 +141,8 @@ public sealed class OrderSeasonConfirmationDatabaseTests
         await PickupAsync(e, later, 1);
         Assert.Null((await DebtsAsync(e)).Single(x => x.OrderId == later.Id).OriginCropSeasonId);
 
+        // Both debts are late by then, and late debt refuses new credit.
+        await Run(e, sp => sp.GetRequiredService<IPaymentService>().ReceiveCashAsync(new("DEBT_REPAYMENT", 3_000_000m, FarmerProfileId: e.FarmerId), Token));
         At(e, 2027, 9, 1);                                                             // after the last season's order window
         var past = await ConfirmAsync(e, 1);
         Assert.Null(past.OriginSeason);
@@ -160,18 +164,22 @@ public sealed class OrderSeasonConfirmationDatabaseTests
         Assert.Equal(ht.Id, (await ConfirmAsync(e, 1)).OriginSeason!.Id);               // a new order of the same day joins Hè Thu
     }
 
-    // CS-10: overdue debt never refuses credit by itself; the new order still joins the season.
+    // Policy of 2026-12-15 (replaces CS-10): debt that turns overdue after the order was placed stops its confirmation.
     [CreditDbFact]
-    public async Task Overdue_debt_does_not_stop_a_credit_order_within_the_limit()
+    public async Task Overdue_debt_stops_a_credit_order_until_it_is_paid()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);
         var (dx, _) = await SeasonsAsync(e);
         At(e, 2026, 12, 6);
+        var placed = await e.OrderAsync(2, Token);
         await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(1_000_000m, new DateOnly(2026, 12, 1), "Nợ cũ quá hạn"), Token));
         var check = await Run(e, sp => sp.GetRequiredService<ICreditEligibilityService>().CheckAsync(e.FarmerId, 2_000_000m, Token));
-        Assert.Equal((true, true, 1_000_000m), (check.Eligible, check.HasOverdueDebt, check.OverdueAmount));
+        Assert.Equal((false, "OVERDUE_DEBT", true, 1_000_000m), (check.Eligible, check.ReasonCode, check.HasOverdueDebt, check.OverdueAmount));
+        Task<OrderResponse> Confirm() => Run(e, sp => sp.GetRequiredService<IOrderConfirmationService>().ConfirmAsync(placed.Id, Token));
+        await Assert.ThrowsAsync<BusinessRuleException>(Confirm);
 
-        var order = await ConfirmAsync(e, 2);
+        await Run(e, sp => sp.GetRequiredService<IPaymentService>().ReceiveCashAsync(new("DEBT_REPAYMENT", 1_000_000m, FarmerProfileId: e.FarmerId), Token));
+        var order = await Confirm();
 
         Assert.Equal((dx.Id, "CONFIRMED"), (order.OriginSeason!.Id, order.Status));
     }

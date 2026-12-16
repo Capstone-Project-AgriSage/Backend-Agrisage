@@ -1,6 +1,7 @@
 using AgriSage.Application.Features.Exchanges;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Auth.Services;
+using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Inventory;
 using AgriSage.Application.Features.Notifications;
 using AgriSage.Application.Features.Orders;
@@ -92,6 +93,18 @@ public sealed class OperationsWorker(IServiceScopeFactory scopes, IOptions<Backg
                     catch (Exception e) { logger.LogWarning("Unpaid exchange {ExchangeId} could not be cancelled ({ErrorType}); it will retry.", id, e.GetType().Name); }
                 }
                 break;
+            case BackgroundTask.DebtInterest:
+                foreach (var id in await services.GetRequiredService<DebtInterestJob>().DueAccountsAsync(token))
+                {
+                    try
+                    {
+                        await using var account = scopes.CreateAsyncScope();
+                        await account.ServiceProvider.GetRequiredService<DebtInterestJob>().AccrueAsync(id, token);
+                    }
+                    catch (Exception) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception e) { logger.LogWarning("Interest of debt account {AccountId} could not be updated ({ErrorType}); it will retry.", id, e.GetType().Name); }
+                }
+                break;
             case BackgroundTask.ReconcilePayments:
                 var payments = await services.GetRequiredService<PaymentReconciliationService>().PendingAsync(o.BatchSize, token);
                 foreach (var id in payments)
@@ -122,7 +135,7 @@ public sealed class OperationsWorker(IServiceScopeFactory scopes, IOptions<Backg
         BackgroundTask.ExpireAuthentication => o.ExpireAuthentication, BackgroundTask.DebtSms => o.DebtSms,
         BackgroundTask.SeasonalSuggestions => o.SeasonalSuggestions,
         BackgroundTask.ExpireUnpaidOrders => o.ExpireUnpaidOrders,
-        BackgroundTask.ExpireUnpaidExchanges => o.ExpireUnpaidExchanges, _ => true
+        BackgroundTask.ExpireUnpaidExchanges => o.ExpireUnpaidExchanges, BackgroundTask.DebtInterest => o.DebtInterest, _ => true
     };
     private static int Interval(BackgroundTask task, BackgroundJobOptions o) => task switch
     {

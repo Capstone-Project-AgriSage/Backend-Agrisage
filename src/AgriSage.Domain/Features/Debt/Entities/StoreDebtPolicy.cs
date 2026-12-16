@@ -56,7 +56,21 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
     // Set once and never changed, so reminder milestones before it are never sent late. Not part of Update.
     public DateOnly? RemindersStartDate { get; private set; }
 
+    // Percent per month on unpaid principal, offered to new credit purchases only; an accepted purchase keeps its own copy.
+    public decimal MonthlyInterestRate { get; private set; } = 1m;
+
+    // Replaces MonthlyInterestRate on the part that is past its due date.
+    public decimal OverdueMonthlyRate { get; private set; } = 1.5m;
+
     public long Version { get; private set; }
+
+    public void UpdateInterestRates(decimal monthlyInterestRate, decimal overdueMonthlyRate)
+    {
+        if (!CreditTerms.IsRate(monthlyInterestRate) || !CreditTerms.IsRate(overdueMonthlyRate))
+            throw new DomainException($"Interest rates must be between 0 and {CreditTerms.MaxMonthlyRate} percent a month.");
+        MonthlyInterestRate = monthlyInterestRate;
+        OverdueMonthlyRate = overdueMonthlyRate;
+    }
 
     // Returns false (and changes nothing) when reminders already started; the first date stays.
     public bool StartReminders(DateOnly startDate)

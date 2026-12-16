@@ -81,7 +81,10 @@ public class InitialCreateMigrationTests
                 "20261210161600_StaffDiscountLimit",
                 "20261210200401_StaffStockDisposalPermission",
                 "20261212053120_CloseSettledExtensionRequests",
-                "20261214153000_WholeDongWriteSafety"
+                "20261214153000_WholeDongWriteSafety",
+                "20261215155112_CreditInterestPolicy",
+                "20261215162539_CreditPlanLedger",
+                "20261215180314_EvenMonthlyInterest"
             ],
             context.Database.GetMigrations());
     }

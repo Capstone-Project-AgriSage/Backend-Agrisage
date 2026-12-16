@@ -37,12 +37,14 @@ public sealed class DebtExtensionService(
         var entry = await (from e in db.DebtEntries.AsNoTracking()
                            join a in db.DebtAccounts.AsNoTracking() on e.DebtAccountId equals a.Id
                            where e.Id == debtEntryId && a.StoreId == store && a.FarmerProfileId == farmer
-                           select new { e.Id, e.EntryNumber, e.OutstandingAmount, e.DueDate, e.Status }).SingleOrDefaultAsync(token)
+                           select new { e.Id, e.EntryNumber, e.OutstandingAmount, e.DueDate, e.Status, e.PlanType }).SingleOrDefaultAsync(token)
             ?? throw new NotFoundException("Debt entry", debtEntryId);
         if (entry.OutstandingAmount <= 0 || entry.Status is DebtEntryStatus.Paid or DebtEntryStatus.Cancelled)
             throw new BusinessRuleException("Only a debt that still has money owed can be extended.");
         if (entry.Status == DebtEntryStatus.Disputed)
             throw new BusinessRuleException("A debt under dispute cannot be extended until the dispute is settled.");
+        if (entry.PlanType is not (null or CreditPlanType.SeasonEnd))
+            throw new BusinessRuleException("Only a debt paid at the season end can be extended; ask the store about this due date.");
         if (await db.DebtExtensionRequests.AnyAsync(r => r.DebtEntryId == debtEntryId && r.Status == DebtExtensionRequest.Pending, token))
             throw new BusinessRuleException("There is already an open extension request for this debt entry.");
 

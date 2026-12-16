@@ -23,7 +23,9 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
         Guid? paymentAllocationId = null,
         Guid? debtEntryActionId = null,
         string? note = null,
-        Guid? salesReturnId = null)
+        Guid? salesReturnId = null,
+        decimal interestDelta = 0,
+        decimal overdueInterestDelta = 0)
     {
         DebtAccountId = debtAccountId;
         DebtEntryId = debtEntryId;
@@ -36,6 +38,8 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
         DebtEntryActionId = debtEntryActionId;
         Note = note;
         SalesReturnId = salesReturnId;
+        InterestDelta = interestDelta;
+        OverdueInterestDelta = overdueInterestDelta;
         Status = DebtTransactionStatus.Posted;
     }
 
@@ -53,6 +57,13 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
     public DebtTransactionType TransactionType { get; private set; }
 
     public decimal AmountDelta { get; private set; }
+
+    // The interest parts of amount_delta; the rest is principal. Their sums over an entry are its unpaid interest.
+    public decimal InterestDelta { get; private set; }
+
+    public decimal OverdueInterestDelta { get; private set; }
+
+    public decimal PrincipalDelta => AmountDelta - InterestDelta - OverdueInterestDelta;
 
     public decimal BalanceAfter { get; private set; }
 

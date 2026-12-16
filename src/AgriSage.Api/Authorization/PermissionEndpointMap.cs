@@ -387,6 +387,8 @@ public static class PermissionEndpointMap
         ["DebtPolicy.Update"] = "DEBT_POLICY.MANAGE",
         ["DebtReminders.Initialize"] = "DEBT_POLICY.MANAGE",
         ["CreditEligibility.Check"] = "CREDIT.CHECK",
+        ["CreditPlans.Quote"] = "CREDIT.CHECK",
+        ["MeCreditPlans.Quote"] = "MY_CREDIT.READ",
         ["CreditTiers.List"] = "CREDIT_TIERS.READ",
         ["CreditTiers.Get"] = "CREDIT_TIERS.READ",
         ["CreditTiers.Create"] = "CREDIT_TIERS.CREATE",

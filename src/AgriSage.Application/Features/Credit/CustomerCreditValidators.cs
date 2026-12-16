@@ -46,6 +46,7 @@ public sealed class CreditTierRequestValidator : AbstractValidator<CreditTierReq
         RuleFor(r => r.Description).MaximumLength(500);
         RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.DefaultPaymentTermDays).InclusiveBetween(0, DebtLimits.MaxTermDays);
+        RuleFor(r => r.InterestFreeMonths).InclusiveBetween(CreditTerms.MinInterestFreeMonths, CreditTerms.MaxInterestFreeMonths);
     }
 }
 public sealed class UpdateCreditTierRequestValidator : AbstractValidator<UpdateCreditTierRequest>
@@ -56,5 +57,6 @@ public sealed class UpdateCreditTierRequestValidator : AbstractValidator<UpdateC
         RuleFor(r => r.Description).MaximumLength(500);
         RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.DefaultPaymentTermDays).InclusiveBetween(0, DebtLimits.MaxTermDays);
+        RuleFor(r => r.InterestFreeMonths).InclusiveBetween(CreditTerms.MinInterestFreeMonths, CreditTerms.MaxInterestFreeMonths);
     }
 }

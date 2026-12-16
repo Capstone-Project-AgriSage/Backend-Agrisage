@@ -122,6 +122,7 @@ public static class DependencyInjection
         services.AddScoped<AuditTrail>();
         services.AddScoped<IPriceListService, PriceListService>();
 
+        services.AddScoped<AgriSage.Application.Features.Credit.ICreditPlanService, AgriSage.Application.Features.Credit.CreditPlanService>();
         services.AddScoped<OrderBuilder>();
         services.AddScoped<AgriSage.Application.Features.Invoices.IInvoiceService, AgriSage.Application.Features.Invoices.InvoiceService>();
         services.AddScoped<AgriSage.Application.Features.Stores.IStoreService, AgriSage.Application.Features.Stores.StoreService>();
@@ -176,6 +177,7 @@ public static class DependencyInjection
         services.AddScoped<IFulfillmentFinancialPosting, FulfillmentFinancialPosting>();
         services.AddScoped<IDebtRepaymentPosting, DebtRepaymentPosting>();
         services.AddScoped<IDebtReturnPosting, DebtReturnPosting>();
+        services.AddScoped<DebtInterestJob>();
         services.AddScoped<IOrderPrepaymentLedger, OrderPrepaymentLedger>();                      // F1.3 (real)
         services.AddScoped<IOrderPaymentCancellation, OrderPaymentCancellation>();                // F1.6 (real)
 

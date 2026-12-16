@@ -7,5 +7,9 @@ public enum DebtTransactionType
     AdjustmentIn,
     AdjustmentOut,
     Return,
-    Reversal
+    Reversal,
+
+    // In-term interest of a month that began, and interest of overdue days. Both add to what the customer owes.
+    Interest,
+    OverdueInterest
 }

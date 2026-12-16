@@ -1,5 +1,6 @@
 using AgriSage.Application.Features.Customers;
 using AgriSage.Application.Common.Models;
+using AgriSage.Domain.Features.Debt;
 
 namespace AgriSage.Application.Features.Credit;
 
@@ -14,10 +15,13 @@ public sealed record CreditLimitHistoryResponse(Guid Id, CustomerReference? OldC
     decimal OldCreditLimit, decimal NewCreditLimit, string Reason, Guid ChangedBy, DateTimeOffset ChangedAt);
 public sealed record CreditReservationResponse(Guid Id, Guid OrderId, string OrderNumber, decimal ReservedAmount,
     decimal ConsumedAmount, decimal ReleasedAmount, decimal RemainingAmount, string Status, DateTimeOffset CreatedAt);
-public sealed record CreditTierRequest(string Code, string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null);
-public sealed record UpdateCreditTierRequest(string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null);
+public sealed record CreditTierRequest(string Code, string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null,
+    int InterestFreeMonths = CreditTerms.MinInterestFreeMonths);
+// A client that omits InterestFreeMonths keeps the saved value.
+public sealed record UpdateCreditTierRequest(string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null,
+    int? InterestFreeMonths = null);
 public sealed record CreditTierResponse(Guid Id, string Code, string Name, string? Description, decimal DefaultCreditLimit,
-    int DefaultPaymentTermDays, bool IsActive, long ProfileCount, IReadOnlyList<CustomerReference> Groups);
+    int DefaultPaymentTermDays, bool IsActive, long ProfileCount, IReadOnlyList<CustomerReference> Groups, int InterestFreeMonths);
 
 public interface ICustomerCreditService
 {

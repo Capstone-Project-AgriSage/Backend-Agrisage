@@ -157,6 +157,7 @@ public sealed class DeliveryAttemptService(
             Texts.Clean(request.FailureReasonCode)?.ToUpperInvariant(), Texts.Clean(request.Note));
 
         string? movementNumber = null;
+        var remainderCancelled = false;
         if (total > 0)
         {
             var allocations = delivery.Items.Where(i => !i.IsDeleted)
@@ -180,6 +181,10 @@ public sealed class DeliveryAttemptService(
                 : await posting.PostAsync(order, lines, FulfillmentSource.Delivery, delivery.Id, attempt.Id, actor.UserId, now, cancellationToken);
             delivery.LinkSaleStockMovement(attempt.Id, result.Movement.Id);
             movementNumber = result.Movement.MovementNumber;
+            remainderCancelled = result.RemainderCancelled;
+            // Goods never issued to a driver (old notes) have nothing to bring back: the note ends with the order.
+            if (remainderCancelled && delivery.IssueStockMovementId is null && delivery.RemainingBaseQuantity > 0)
+                delivery.Cancel(actor.UserId, now, FulfillmentPostingService.ReceivedOnceReason);
             if (order.SettlementType == AgriSage.Domain.Features.Orders.Enums.SettlementType.Cod)
             {
                 var ledger = new AgriSage.Application.Features.Payments.OrderPrepaymentLedger(context);
@@ -206,7 +211,7 @@ public sealed class DeliveryAttemptService(
             new
             {
                 attempt.AttemptNumber, status = EnumText.Format(attempt.Status), delivered = total, movement = movementNumber,
-                delivery = EnumText.Format(delivery.Status)
+                delivery = EnumText.Format(delivery.Status), remainderCancelled
             });
         if (exchange is not null && refused)
         {

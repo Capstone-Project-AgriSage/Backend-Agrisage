@@ -13,7 +13,8 @@ public sealed record CheckoutRequest(
     Guid? AddressId = null,
     DeliveryAddressRequest? DeliveryAddress = null,
     string? Note = null,
-    IReadOnlyList<Guid>? CartItemIds = null);
+    IReadOnlyList<Guid>? CartItemIds = null,
+    AgriSage.Application.Features.Credit.CreditPlanChoice? CreditPlan = null);
 
 // CartItemIds: null keeps legacy checkout of the entire cart; otherwise only these active line ids are purchased.
 

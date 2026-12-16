@@ -22,6 +22,10 @@ internal sealed class OrderConfiguration : EntityConfiguration<Order>
         builder.Property(order => order.CustomerNameSnapshot).HasMaxLength(150);
         builder.Property(order => order.CustomerPhoneSnapshot).HasMaxLength(20);
         builder.Property(order => order.SettlementType).HasMaxLength(20);
+        builder.Property(order => order.CreditPlan).HasMaxLength(20);
+        builder.Property(order => order.CreditMonthlyRate).HasPrecision(5, 2);
+        builder.Property(order => order.CreditOverdueMonthlyRate).HasPrecision(5, 2);
+        builder.Ignore(order => order.AcceptedCreditTerms);
         builder.Property(order => order.FulfillmentType).HasMaxLength(20);
         builder.Property(order => order.RecipientNameSnapshot).HasMaxLength(150);
         builder.Property(order => order.RecipientPhoneSnapshot).HasMaxLength(20);
@@ -45,6 +49,10 @@ internal sealed class OrderConfiguration : EntityConfiguration<Order>
         builder.HasReference<Order, AgriSage.Domain.Features.Debt.Entities.CropSeason>(order => order.CropSeasonId);
         builder.HasReference<Order, UserAddress>(order => order.SourceAddressId);
         builder.HasUserReference(order => order.CreatedBy);
+        builder.HasUserReference(order => order.CreditTermsAcceptedBy);
+        builder.HasCheck("credit_terms", "credit_plan IS NULL OR (settlement_type = 'CREDIT' AND credit_installments IS NOT NULL "
+            + "AND credit_interest_free_months IS NOT NULL AND credit_monthly_rate IS NOT NULL AND credit_overdue_monthly_rate IS NOT NULL "
+            + "AND credit_terms_accepted_at IS NOT NULL AND credit_terms_accepted_by IS NOT NULL)");
         builder.HasUserReference(order => order.ConfirmedBy);
         builder.HasUserReference(order => order.PickupCompletedBy);
         builder.HasUserReference(order => order.CancelledBy);

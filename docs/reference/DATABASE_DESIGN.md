@@ -3069,6 +3069,7 @@ description                 varchar(500) NULL
 
 default_credit_limit        numeric(18,2) NOT NULL DEFAULT 0
 default_payment_term_days   integer NOT NULL DEFAULT 0
+interest_free_months        integer NOT NULL DEFAULT 1   -- 2026-12-15 (migration CreditInterestPolicy)
 
 is_active                   boolean NOT NULL DEFAULT true
 
@@ -3094,6 +3095,7 @@ UNIQUE(store_id, code)
 
 default_credit_limit >= 0
 default_payment_term_days >= 0
+interest_free_months BETWEEN 1 AND 3
 ```
 
 Credit Tier provides defaults.
@@ -6954,6 +6956,9 @@ store_debt_policies (new, one row per Store, created on the first save; the defa
   -- legacy rows retain NULL; both settings are versioned and audited. The warning never auto-suspends credit.
   CHECK max_extension_days_per_rollover IS NULL OR max_extension_days_per_rollover BETWEEN 1 AND 1095;
         credit_suspension_warning_days IS NULL OR credit_suspension_warning_days BETWEEN 1 AND 365.
+  monthly_interest_rate numeric(5,2) NOT NULL DEFAULT 1, overdue_monthly_rate numeric(5,2) NOT NULL DEFAULT 1.5,
+  -- 2026-12-15 user-approved credit policy, migration CreditInterestPolicy: percent per month, CHECK both BETWEEN 0 AND 1.64
+  -- (below 20 % a year, Article 468 of the 2015 Civil Code). Settings only: no existing debt gains interest.
   reminders_start_date date NULL  (migration DebtReminderStartDate: NULL = reminders not started, the job sends nothing;
   set once to today in Vietnam time by POST /api/debt-reminders/initialize and never changed),
   version, soft delete columns.
@@ -6986,8 +6991,21 @@ MY_CROP_SEASONS.READ; and nine existing codes (DEBT.ADJUST, DEBT.CANCEL, DEBT.MA
 BANK_PAYMENTS.REJECT, CREDIT.SUSPEND, CREDIT.BLOCK, CREDIT.ACTIVATE) become is_delegable = false: only ADMIN and STORE_OWNER
 may use them, the service checks the role again, and the migration revokes the grants of everyone else (data only).
 
-Never automatic: the system does not lock or limit a customer's credit because of overdue debt; overdue debt still counts
-against the credit limit. No fee, interest or penalty (BUSINESS_RULES 24).
+Credit plans and interest (2026-12-15 user-approved policy, migration CreditPlanLedger):
+orders: credit_plan varchar(20) NULL CHECK IN ('END_OF_MONTH','INSTALLMENTS','SEASON_END'), credit_installments, credit_interest_free_months
+  integer NULL, credit_monthly_rate, credit_overdue_monthly_rate numeric(5,2) NULL, credit_terms_accepted_at timestamptz NULL,
+  credit_terms_accepted_by uuid NULL FK users.  CHECK credit_plan IS NULL OR (settlement_type = 'CREDIT' and all the others set).
+debt_entries: one row per payment of the plan. plan_type varchar(20) NULL (NULL = debt without interest), installment_number,
+  installment_count integer NOT NULL DEFAULT 1, interest_free_months, monthly_interest_rate, overdue_monthly_rate, received_on,
+  interest_accrued_through NULL (all set when plan_type is), interest_amount, interest_outstanding, overdue_interest_amount,
+  overdue_interest_outstanding numeric(18,2) NOT NULL DEFAULT 0, overdue_interest_exact numeric(20,6) (before rounding),
+  deferred_interest numeric(20,6) NOT NULL DEFAULT 0 (monthly interest earned but charged in a later month; not owed).
+  outstanding_amount = principal + interest + overdue interest still owed; the principal part is BETWEEN 0 AND original_amount.
+  The unique indexes on delivery_attempt_id and source_stock_movement_id now include installment_number.
+debt_transactions: interest_delta, overdue_interest_delta numeric(18,2) NOT NULL DEFAULT 0 (parts of amount_delta; the rest is
+  principal); transaction_type also allows 'INTEREST', 'OVERDUE_INTEREST'.
+
+The credit status is never changed automatically. Overdue, undisputed debt refuses new credit (BUSINESS_RULES 24 and 71).
 ```
 
 ## 35.22 Sales report revenue from SALE movements (tables 26, 27, 34, 35, 57, 58) — no schema change

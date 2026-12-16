@@ -156,14 +156,16 @@ public sealed class FarmerBayScenarioDatabaseTests
         Assert.Contains($"debt-reminder-staff:{e.StoreId:N}:20270414:N3", await ReminderKeysAsync(e, sales.UserId));
         Assert.Equal("DUE_SOON", (await EntryAsync(e, a)).DueState);
 
-        // 15/04/2027: one day overdue, and the Farmer can still buy on credit within the remaining limit (CS-10).
+        // Order D is still bought on credit on the due date itself.
+        var orderD = await e.OrderAsync(1, Token);
+        Assert.Equal("HT-2027", (await Run(e, sp => sp.GetRequiredService<IOrderConfirmationService>().ConfirmAsync(orderD.Id, Token))).OriginSeason!.Code);
+
+        // 15/04/2027: one day overdue, so the Farmer cannot buy more on credit (policy of 2026-12-15, replacing CS-10).
         At(e, 2027, 4, 15);
         var overdueEntry = await EntryAsync(e, a);
         Assert.Equal(("OVERDUE", 1, true), (overdueEntry.DueState, overdueEntry.OverdueDays, overdueEntry.IsOverdue));
         var check = await Run(e, sp => sp.GetRequiredService<ICreditEligibilityService>().CheckAsync(e.FarmerId, 1_000_000m, Token));
-        Assert.Equal((true, true, "HT-2027"), (check.Eligible, check.HasOverdueDebt, check.ExpectedCropSeason!.Code));
-        var orderD = await e.OrderAsync(1, Token);
-        Assert.Equal("HT-2027", (await Run(e, sp => sp.GetRequiredService<IOrderConfirmationService>().ConfirmAsync(orderD.Id, Token))).OriginSeason!.Code);
+        Assert.Equal((false, "OVERDUE_DEBT", true, "HT-2027"), (check.Eligible, check.ReasonCode, check.HasOverdueDebt, check.ExpectedCropSeason!.Code));
 
         // 28/04/2027: N4 goes out for the old due date, then Sale staff roll A and B over to Hè Thu.
         At(e, 2027, 4, 28);

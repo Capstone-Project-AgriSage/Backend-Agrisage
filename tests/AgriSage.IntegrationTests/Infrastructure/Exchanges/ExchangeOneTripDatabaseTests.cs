@@ -116,7 +116,8 @@ public class ExchangeOneTripDatabaseTests(ITestOutputHelper output)
         // An original order of 2 bags at 100 (return value 200), paid by `paidBy` (null = CREDIT with 200 unpaid), and a
         // replacement product priced `newPrice`.
         var scenario = 0;
-        async Task<(Order Order, CreateExchangeRequest Request, InventoryLot OldLot, InventoryLot NewLot)> Original(PaymentMethod? paidBy, decimal newPrice)
+        async Task<(Order Order, CreateExchangeRequest Request, InventoryLot OldLot, InventoryLot NewLot)> Original(PaymentMethod? paidBy, decimal newPrice,
+            AgriSage.Domain.Features.Debt.CreditTerms? terms = null)
         {
             scenario++;
             var oldProduct = new Product(category.Id, "OT-OLD-" + scenario, "Old " + scenario);
@@ -129,6 +130,7 @@ public class ExchangeOneTripDatabaseTests(ITestOutputHelper output)
             var order = new Order(store.Id, "OD-OT-" + scenario, OrderSource.Counter, CustomerType.Registered, admin.Id, "Customer",
                 credit ? SettlementType.Credit : SettlementType.FullPayment, FulfillmentType.Pickup, farmer.Id);
             var item = order.AddItem(oldSp, oldPack, oldProduct.Sku, oldProduct.Name, "Bag", 2, 100m);
+            if (terms is not null) order.AcceptCreditTerms(terms, admin.Id, DateTimeOffset.UtcNow);
             order.Confirm(admin.Id, DateTimeOffset.UtcNow, credit ? 30 : null);
             var stockIn = new StockMovement(store.Id, "SM-OT-IN-" + scenario, StockMovementType.StockIn, DateTimeOffset.UtcNow, admin.Id);
             stockIn.AddItem(oldLot.Id, oldLot.ReceiveStock(100, 10m)); stockIn.AddItem(newLot.Id, newLot.ReceiveStock(10, 20m)); stockIn.Post(admin.Id, DateTimeOffset.UtcNow);
@@ -226,7 +228,8 @@ public class ExchangeOneTripDatabaseTests(ITestOutputHelper output)
         }
 
         // C. Credit original (200 owed), new goods dearer (250): a CREDIT replacement; 50 more debt, the old debt unchanged.
-        var c = await Original(null, 250m);
+        // The original was bought with a plan, so the difference is paid under the same terms (50 is too little to split).
+        var c = await Original(null, 250m, AgriSage.Domain.Features.Debt.CreditTerms.InInstallments(6, 2, 0.8m, 1.2m));
         var tooMuch = await Original(null, 2_000_000m);
         await Assert.ThrowsAsync<BusinessRuleException>(() => Admin(e => e.Exchanges.CreateAsync(tooMuch.Request, false, Token)));
         var onCredit = await Admin(e => e.Exchanges.CreateAsync(c.Request, false, Token));
@@ -239,6 +242,9 @@ public class ExchangeOneTripDatabaseTests(ITestOutputHelper output)
         {
             Assert.Equal(SettlementType.Credit, (await check.Orders.SingleAsync(o => o.Id == creditApproved.ReplacementOrderId, Token)).SettlementType);
             Assert.Equal(50m, await check.DebtEntries.Where(d => d.OrderId == creditApproved.ReplacementOrderId).SumAsync(d => d.OutstandingAmount, Token));
+            var added = await check.DebtEntries.SingleAsync(d => d.OrderId == creditApproved.ReplacementOrderId, Token);
+            Assert.Equal((CreditPlanType.Installments, 1, 2, 0.8m, 1.2m, added.ReceivedOn!.Value.AddMonths(1)),
+                (added.PlanType!.Value, added.InstallmentCount, added.InterestFreeMonths!.Value, added.MonthlyInterestRate!.Value, added.OverdueMonthlyRate!.Value, added.DueDate));
             Assert.Equal(200m, await check.DebtEntries.Where(d => d.OrderId == c.Order.Id).SumAsync(d => d.OutstandingAmount, Token));
             Assert.Equal(0m, (await check.SalesReturns.SingleAsync(r => r.Id == onCredit.Return.Id, Token)).TotalDebtAdjustment);
         }

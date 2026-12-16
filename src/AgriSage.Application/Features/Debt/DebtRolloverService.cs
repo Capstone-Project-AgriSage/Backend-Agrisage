@@ -44,7 +44,10 @@ public sealed class DebtRolloverService(
         // with closing a season; the target is read after it, so debt never moves into a season that has just been closed.
         await locks.LockStoreAsync(store, token);
         await locks.LockFarmerProfileAsync(farmer, token);
+        await db.AccrueInterestAsync(store, [farmer], clock.UtcNow, token);
         var entry = await db.DebtEntries.Include(e => e.Actions).SingleAsync(e => e.Id == entryId, token);
+        if (entry.PlanType is not (null or CreditPlanType.SeasonEnd))
+            throw new BusinessRuleException("Only a debt paid at the season end moves to another season; the store owner can change this due date.");
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
             ?? new StoreDebtPolicy(store);
 
@@ -132,6 +135,8 @@ public sealed class DebtRolloverService(
             {
                 throw new BusinessRuleException($"Season '{target.Code}' is closed; debt cannot move into it.");
             }
+
+            await db.AccrueInterestAsync(store, found.Select(e => e.FarmerProfileId).Distinct().ToList(), clock.UtcNow, token);
         }
 
         var ids = found.Select(e => e.Id).ToList();

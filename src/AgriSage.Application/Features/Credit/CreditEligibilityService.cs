@@ -28,8 +28,8 @@ public sealed class CreditEligibilityRequestValidator : AbstractValidator<Credit
 }
 
 // Advisory reads do not reserve credit. Confirmation repeats this check under the customer row lock.
-// Overdue debt is reported (HasOverdueDebt, OverdueAmount) but never refuses credit by itself: the approved debt policy (CS-10)
-// forbids the system from blocking or limiting credit on its own; only the store owner suspends or blocks, with a reason.
+// Overdue debt refuses new credit until it is paid (policy of 2026-12-15, replacing CS-10's "warn only"). It covers debts made
+// before that policy too; a disputed debt is reported in OverdueAmount but does not refuse credit. Paid-now orders are unaffected.
 public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimeProvider clock) : ICreditEligibilityService
 {
     public async Task<CreditEligibilityResponse> CheckAsync(Guid customerId, decimal orderAmount, CancellationToken token)
@@ -48,6 +48,8 @@ public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimePro
         var overdue = account == null ? 0m : await db.DebtEntries.AsNoTracking()
             .Where(e => e.DebtAccountId == account.Id && e.OutstandingAmount > 0 && e.DueDate < today)
             .SumAsync(e => (decimal?)e.OutstandingAmount, token) ?? 0m;
+        var blocked = overdue > 0 && await db.DebtEntries.AsNoTracking().AnyAsync(e => e.DebtAccountId == account!.Id
+            && e.OutstandingAmount > 0 && e.DueDate < today && e.Status != DebtEntryStatus.Disputed, token);
         var debt = account?.CurrentBalance ?? 0m;
         var limit = profile?.CreditLimit ?? 0m;
         var available = profile?.CalculateAvailableCredit(debt, reserved) ?? 0m;
@@ -56,6 +58,7 @@ public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimePro
             : profile?.Status != FarmerCreditProfileStatus.Active || account?.Status != DebtAccountStatus.Active ? "CREDIT_DISABLED"
             : limit <= 0 ? "NO_CREDIT_LIMIT"
             : profile.CreditTierId == null ? "NO_CREDIT_TERM"
+            : blocked ? "OVERDUE_DEBT"
             : orderAmount > available ? "INSUFFICIENT_CREDIT" : "ELIGIBLE";
         // F3.13 (CS-04): the season an order confirmed today would join and the due date it would get if delivered today.
         // An estimate: the debt and its real due date are created on delivery (D15).

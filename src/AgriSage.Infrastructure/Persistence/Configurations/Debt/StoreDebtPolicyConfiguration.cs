@@ -25,12 +25,15 @@ internal sealed class StoreDebtPolicyConfiguration : EntityConfiguration<StoreDe
         builder.Property(policy => policy.OwnerReviewAfterRollovers).HasDbDefault(2);
         builder.Property(policy => policy.OnTimeSeasonsForLimitRaise).HasDbDefault(2);
         builder.Property(policy => policy.MaxTotalExtensionDays).HasDbDefault(365);
+        builder.Property(policy => policy.MonthlyInterestRate).HasPrecision(5, 2).HasDbDefault(1m);
+        builder.Property(policy => policy.OverdueMonthlyRate).HasPrecision(5, 2).HasDbDefault(1.5m);
         builder.Property(policy => policy.Version).HasDbDefault(0L);
 
         builder.HasReference<StoreDebtPolicy, Store>(policy => policy.StoreId);
         builder.HasIndex(policy => policy.StoreId, "ux_store_debt_policies_store_id")
             .HasDatabaseName("ux_store_debt_policies_store_id").IsUnique().HasFilter("deleted_at IS NULL");
 
+        builder.HasCheck("interest_rates", "monthly_interest_rate BETWEEN 0 AND 1.64 AND overdue_monthly_rate BETWEEN 0 AND 1.64");
         builder.HasCheck("default_grace_days", "default_grace_days BETWEEN 0 AND 365");
         builder.HasCheck("staff_rollover_limit", "staff_rollover_limit >= 0");
         builder.HasCheck("owner_review_after_rollovers", "owner_review_after_rollovers >= staff_rollover_limit");

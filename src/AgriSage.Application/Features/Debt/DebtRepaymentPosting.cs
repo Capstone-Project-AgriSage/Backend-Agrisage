@@ -22,6 +22,7 @@ public sealed class DebtRepaymentPosting(IAgriSageDbContext db, IRowLockService 
             .Select(a => new DebtAllocationResult(a.DebtEntryId!.Value, a.Id, a.AllocatedAmount)).ToList();
         var account = await db.DebtAccounts.SingleOrDefaultAsync(a => a.StoreId == payment.StoreId && a.FarmerProfileId == farmer, token)
             ?? throw new BusinessRuleException("The customer has no debt account in this store.");
+        await db.AccrueInterestAsync(account, clock.UtcNow, token);
         var entries = await db.DebtEntries.Where(e => e.DebtAccountId == account.Id && e.OutstandingAmount > 0
             && e.Status != DebtEntryStatus.Paid && e.Status != DebtEntryStatus.Cancelled)
             .OrderBy(e => e.DueDate).ThenBy(e => e.CreatedAt).ThenBy(e => e.Id).ToListAsync(token);
