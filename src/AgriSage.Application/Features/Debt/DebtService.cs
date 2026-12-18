@@ -320,6 +320,81 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         return await ActionCoreAsync(id, "ADJUST", request.Reason, request.Amount, null, actor, token, code, request.OperationKey);
     }
 
+    public async Task<DebtEntryResponse> WaiveInterestAsync(Guid id, DebtAdjustmentRequest request, CancellationToken token)
+    {
+        var actor = await access.OwnerActorAsync("DEBT.ADJUST", token);
+        var code = DebtReasonCodeText.Require(request.ReasonCode);
+        return await ActionCoreAsync(id, "WAIVE_INTEREST", request.Reason, request.Amount, null, actor, token, code, request.OperationKey);
+    }
+
+    public async Task<DebtEntryResponse> RescheduleAsync(Guid id, DebtRescheduleRequest request, CancellationToken token)
+    {
+        var actor = await access.OwnerActorAsync("DEBT.DUE_DATE", token);
+        var code = DebtReasonCodeText.Require(request.ReasonCode);
+        if (!DebtReasonCodes.AllowsRollover(code))
+            throw new BusinessRuleException("Chỉ giãn lịch khi khách gặp khó khăn: mất mùa, thiên tai, gia đình khó khăn hoặc lý do khác.");
+        var store = await ActiveStore.GetIdAsync(db, token);
+        var row = await Rows(store).SingleOrDefaultAsync(e => e.Id == id, token) ?? throw new NotFoundException("Debt entry", id);
+        await using var tx = await db.BeginTransactionAsync(token);
+        await locks.LockFarmerProfileAsync(row.FarmerId, token);
+        var account = await db.DebtAccounts.SingleAsync(a => a.Id == row.AccountId, token);
+        await db.AccrueInterestAsync(account, clock.UtcNow, token);
+        var entry = await db.DebtEntries.SingleAsync(e => e.Id == id, token);
+        if (entry.PlanType != CreditPlanType.Installments || entry.SourceStockMovementId is null)
+            throw new BusinessRuleException("Chỉ giãn lịch được cho khoản mua trả góp.");
+        var purchase = await db.DebtEntries.Include(e => e.Actions).Where(e => e.DebtAccountId == entry.DebtAccountId
+            && e.SourceStockMovementId == entry.SourceStockMovementId && e.DeliveryAttemptId == entry.DeliveryAttemptId).ToListAsync(token);
+        var unpaid = purchase.Where(e => e.OutstandingAmount > 0 && e.Status != DebtEntryStatus.Cancelled).ToList();
+        if (unpaid.Count == 0) throw new BusinessRuleException("Khoản mua này đã trả hết.");
+        if (unpaid.Any(e => e.Status == DebtEntryStatus.Disputed))
+            throw new BusinessRuleException("Khoản mua đang có kỳ bị khiếu nại; xử lý khiếu nại trước khi giãn lịch.");
+        var lastDue = purchase.Max(e => e.DueDate);
+        if (!DebtLimits.WithinDueDateRange(lastDue.AddMonths(request.Months), Today))
+            throw new BusinessRuleException("The due date must be within three years of today.");
+        // Without interest for the added months, each payment stops earning on its due date before the move.
+        if (!request.ChargeInterest) foreach (var e in unpaid) e.StopInterestAfter(e.DueDate);
+        foreach (var e in unpaid) e.Reschedule(request.Months, code, request.Reason.Trim(), actor);
+        foreach (var e in purchase) foreach (var a in e.Actions.Where(a => db.DebtEntryActions.Entry(a).State == EntityState.Detached)) db.DebtEntryActions.Add(a);
+        foreach (var e in unpaid) await db.ApproveOpenAsync(e.Id, actor, clock.UtcNow, token);
+        audit.Record("DEBT_RESCHEDULE", "DEBT_ENTRY", id, store, newValues: new
+        {
+            request.Months, request.ChargeInterest, ReasonCode = EnumText.Format(code),
+            FirstDueDate = unpaid.Min(e => e.DueDate),
+            Payments = unpaid.Select(e => new { e.EntryNumber, e.DueDate }).ToList(),
+        }, reason: request.Reason);
+        await db.SaveChangesAsync(token);
+        await tx.CommitAsync(token);
+        return await EntryAsync(id, token);
+    }
+
+    public async Task<DebtPrepayPreviewResponse> PrepayPreviewAsync(Guid id, decimal amount, CancellationToken token)
+    {
+        var entry = await db.DebtEntries.AsNoTracking().SingleOrDefaultAsync(e => e.Id == id, token) ?? throw new NotFoundException("Debt entry", id);
+        if (amount <= 0 || !Credit.CreditMoney.Valid(amount) || amount > entry.OutstandingAmount)
+            throw new BusinessRuleException($"Số tiền trả phải từ 1 đ đến {entry.OutstandingAmount:N0} đ.",
+                new Dictionary<string, string[]> { ["amount"] = ["OUT_OF_RANGE"] });
+        var toInterest = Math.Min(amount, entry.InterestOutstanding + entry.OverdueInterestOutstanding);
+        var toPrincipal = amount - toInterest;
+        decimal before = 0, after = 0;
+        if (entry.PlanType is not null and not CreditPlanType.EndOfMonth && entry.SourceStockMovementId is not null)
+        {
+            var purchase = await db.DebtEntries.AsNoTracking().Where(e => e.DebtAccountId == entry.DebtAccountId
+                && e.SourceStockMovementId == entry.SourceStockMovementId && e.DeliveryAttemptId == entry.DeliveryAttemptId
+                && e.Status != DebtEntryStatus.Cancelled && e.Status != DebtEntryStatus.Disputed).ToListAsync(token);
+            if (purchase.Where(e => e.OutstandingAmount > 0).Max(e => e.InterestAccruedThrough) is { } through)
+            {
+                var first = purchase.First();
+                IReadOnlyDictionary<int, decimal> Upcoming(decimal cut) => CreditInterest.Upcoming(first.Terms!, first.ReceivedOn!.Value,
+                    purchase.Select(e => new InstallmentBalance(e.InstallmentNumber, e.DueDate,
+                        e.PrincipalOutstanding - (e.Id == entry.Id ? cut : 0), e.DeferredInterest, e.InterestEndsOn)).ToList(), through);
+                before = Upcoming(0).Values.Sum();
+                after = Upcoming(toPrincipal).Values.Sum();
+            }
+        }
+
+        return new(id, amount, toInterest, toPrincipal, before, after, Math.Max(0, before - after));
+    }
+
     // Debt changes that need a reason code (D7); a dispute and its resolution do not change the debt.
     internal static bool ChangesDebt(DebtEntryActionType type) => type is DebtEntryActionType.Adjust or DebtEntryActionType.Cancel
         or DebtEntryActionType.ChangeDueDate or DebtEntryActionType.Rollover;
@@ -359,6 +434,13 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
                 entry.ChangeDueDate(dueDate.Value, reason.Trim(), actor, code);
                 await db.ApproveOpenAsync(id, actor, clock.UtcNow, token); break;
             case "ADJUST": db.DebtTransactions.Add(account.AdjustEntry(entry, amount ?? 0, reason.Trim(), actor, clock.UtcNow, code)); break;
+            case "WAIVE_INTEREST":
+                // An adjustment settles interest first, so one no larger than the interest owed takes off interest only.
+                var interestOwed = entry.InterestOutstanding + entry.OverdueInterestOutstanding;
+                if ((amount ?? 0) > interestOwed)
+                    throw new BusinessRuleException($"Chỉ miễn được tối đa {interestOwed:N0} đ tiền lãi còn nợ.",
+                        new Dictionary<string, string[]> { ["amount"] = ["MORE_THAN_INTEREST"] });
+                db.DebtTransactions.Add(account.AdjustEntry(entry, amount ?? 0, reason.Trim(), actor, clock.UtcNow, code)); break;
             case "CANCEL": db.DebtTransactions.Add(account.CancelEntry(entry, reason.Trim(), actor, clock.UtcNow, code)); break;
             default: throw new BusinessRuleException("Unknown debt action.");
         }
@@ -368,6 +450,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         {
             entry.OutstandingAmount, entry.DueDate, Status = EnumText.Format(entry.Status),
             ReasonCode = code is { } c ? EnumText.Format(c) : null, ExceedsTotalExtension = exceedsTotalExtension,
+            // The interest waived, named in the Farmer's notice.
+            Amount = action == "WAIVE_INTEREST" ? amount : null,
         }, reason: reason);
         replay?.Record(id, clock.UtcNow);
         await db.SaveChangesAsync(token);
@@ -541,7 +625,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
             if (purchase.Where(e => e.OutstandingAmount > 0).Max(e => e.InterestAccruedThrough) is not { } through) continue;
             var first = purchase.First();
             var interest = CreditInterest.Upcoming(first.Terms!, first.ReceivedOn!.Value, purchase.Select(e =>
-                new InstallmentBalance(e.InstallmentNumber, e.DueDate, e.PrincipalOutstanding, e.DeferredInterest)).ToList(), through);
+                new InstallmentBalance(e.InstallmentNumber, e.DueDate, e.PrincipalOutstanding, e.DeferredInterest, e.InterestEndsOn)).ToList(),
+                through);
             foreach (var entry in purchase) result[entry.Id] = interest[entry.InstallmentNumber];
         }
 

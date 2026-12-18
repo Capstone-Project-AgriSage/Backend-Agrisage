@@ -145,6 +145,10 @@ public sealed class DebtEntry : SoftDeletableEntity
 
     public DateOnly? ReceivedOn { get; private set; }
 
+    // This payment earns no monthly interest after this day, its due date before the owner moved it later without interest for
+    // the added months (2026-12-18). Null: it earns until its due date.
+    public DateOnly? InterestEndsOn { get; private set; }
+
     // The last day whose interest is posted; accruing again for it adds nothing.
     public DateOnly? InterestAccruedThrough { get; private set; }
 
@@ -264,6 +268,32 @@ public sealed class DebtEntry : SoftDeletableEntity
         DueDate = newDueDate;
         RolloverCount++;
         return action;
+    }
+
+    // A hardship reschedule of an instalment purchase (2026-12-18): this unpaid payment moves later by whole months. The
+    // caller moves every unpaid payment of the purchase together and decides about interest (StopInterestAfter).
+    public DebtEntryAction Reschedule(int months, DebtReasonCode reasonCode, string reason, Guid createdBy)
+    {
+        EnsureNotClosed();
+        if (PlanType != CreditPlanType.Installments)
+            throw new DomainException($"Debt entry '{EntryNumber}' is not an instalment; only instalment purchases are rescheduled.");
+        if (Status == DebtEntryStatus.Disputed)
+            throw new DomainException($"Debt entry '{EntryNumber}' is disputed; resolve the dispute before rescheduling it.");
+        if (OutstandingAmount == 0) throw new DomainException($"Debt entry '{EntryNumber}' has nothing left to reschedule.");
+        if (months is < 1 or > 3) throw new DomainException("A reschedule moves the payments by 1 to 3 months.");
+        if (!DebtReasonCodes.AllowsRollover(reasonCode))
+            throw new DomainException($"Reason code {reasonCode} cannot justify a reschedule.");
+        var oldDueDate = DueDate;
+        DueDate = DueDate.AddMonths(months);
+        return AddAction(DebtEntryActionType.ChangeDueDate, reason, createdBy, oldDueDate: oldDueDate, newDueDate: DueDate,
+            reasonCode: reasonCode);
+    }
+
+    // This payment earns no monthly interest after this day (its due date before a reschedule without interest); an earlier
+    // end already set stays.
+    public void StopInterestAfter(DateOnly day)
+    {
+        if (InterestEndsOn is null || day < InterestEndsOn) InterestEndsOn = day;
     }
 
     // Moves the accrual day; a disputed debt is moved without interest, so the disputed days never cost anything.

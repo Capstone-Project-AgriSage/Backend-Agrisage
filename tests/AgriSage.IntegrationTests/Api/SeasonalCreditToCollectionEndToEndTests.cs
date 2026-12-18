@@ -35,11 +35,16 @@ public sealed class SeasonalCreditToCollectionEndToEndTests(StaffHttpTests.Staff
         }, token), token);
         var seasonDue = season.GetProperty("paymentDueDate").GetString();
 
-        // The Farmer buys 4 bottles on credit for pickup; the store confirms and hands them over from the lot.
+        // The Farmer buys 4 bottles on credit for pickup, to pay by the season end; the store confirms and hands them over.
+        var quote = await OkAsync(await farmer.PostAsJsonAsync("/api/me/credit-plans/quote", new { amount = 4_000_000m }, token), token);
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
             new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 4L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
-            new { source = "FARMER_WEB", settlementType = "CREDIT", fulfillmentType = "PICKUP" }, token), token);
+            new
+            {
+                source = "FARMER_WEB", settlementType = "CREDIT", fulfillmentType = "PICKUP",
+                creditPlan = new { plan = "SEASON_END", termsAccepted = true, termsKey = quote.GetProperty("termsKey").GetString() },
+            }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
         Assert.Equal(4_000_000m, order.GetProperty("totalAmount").GetDecimal());
         var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);

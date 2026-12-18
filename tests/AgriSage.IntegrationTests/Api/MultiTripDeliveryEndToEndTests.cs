@@ -11,11 +11,12 @@ using static AgriSage.IntegrationTests.Api.EndToEndHost;
 
 namespace AgriSage.IntegrationTests.Api;
 
-// WF-05 end to end (BM04 6.5, FLOW_2 demo script): a credit DELIVERY order of 10 bottles goes in two notes (8 + 2). Trip 1:
+// WF-05 end to end (BM04 6.5, FLOW_2 demo script): a prepaid DELIVERY order of 10 bottles goes in two notes (8 + 2). Trip 1:
 // the customer is absent (nothing posted, RETRY_PENDING), the store redispatches, "delivered" without a photo is refused, 6 are
-// handed over with proof (PARTIALLY_DELIVERED, debt for the delivered value only), a damaged bottle is reported and resolved
-// with a posted stock adjustment, and the last 2 arrive on the next attempt. Trip 2 brings the other 2; the order is
-// COMPLETED, the debt equals what was delivered, and another driver never reaches the delivery. Everything through HTTP.
+// handed over with proof (PARTIALLY_DELIVERED), a damaged bottle is reported and resolved with a posted stock adjustment, and
+// the last 2 arrive on the next attempt. Trip 2 brings the other 2; the order is COMPLETED, no debt arises, and another
+// driver never reaches the delivery. Everything through HTTP. Since 2026-12-18 every credit order has a plan and a credit
+// order with a plan is received once (AlternatePaths covers that), so several trips are shown with a prepaid order.
 public sealed class MultiTripDeliveryEndToEndTests(StaffHttpTests.StaffApiFactory factory)
     : IClassFixture<StaffHttpTests.StaffApiFactory>
 {
@@ -35,15 +36,17 @@ public sealed class MultiTripDeliveryEndToEndTests(StaffHttpTests.StaffApiFactor
         using var driver = await host.ClientAsync(driverId, "DELIVERY_STAFF", token);
         using var otherDriver = await host.ClientAsync(otherDriverId, "DELIVERY_STAFF", token);
 
-        // A confirmed credit DELIVERY order of 10 bottles.
+        // A confirmed DELIVERY order of 10 bottles, paid in cash at the store beforehand.
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
             new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 10L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders", new
         {
-            source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "DELIVERY",
+            source = "FARMER_MOBILE", settlementType = "FULL_PAYMENT", fulfillmentType = "DELIVERY",
             deliveryAddress = new { recipientName = "Farmer Test", recipientPhone = "0912345678", addressLine = "Ap 3", province = "Can Tho" },
         }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
+        await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash",
+            new { paymentContext = "ORDER_PAYMENT", amount = order.GetProperty("totalAmount").GetDecimal(), orderId }, token), token);
         var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);
         var orderItemId = confirmed.GetProperty("items")[0].GetProperty("id").GetGuid();
 
@@ -92,7 +95,7 @@ public sealed class MultiTripDeliveryEndToEndTests(StaffHttpTests.StaffApiFactor
         var partial = await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{tripOneId}/attempts/{Id(second)}/complete",
             new { items = six, receiverName = "Farmer Test", proofImageUrl = proof }, token), token);
         Assert.Equal("PARTIALLY_DELIVERED", partial.GetProperty("status").GetString());
-        Assert.Equal(1, await DebtEntriesAsync(e, orderId, token));
+        Assert.Equal(0, await DebtEntriesAsync(e, orderId, token));
 
         // A damaged bottle is reported and resolved with a posted stock adjustment (written off from the lot).
         var incident = await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{tripOneId}/incidents", new
@@ -135,14 +138,14 @@ public sealed class MultiTripDeliveryEndToEndTests(StaffHttpTests.StaffApiFactor
             receiverName = "Farmer Test", proofImageUrl = proof,
         }, token), token);
 
-        // The Farmer follows both deliveries; the order is COMPLETED; debt = delivered value; stock = 1000 − 10 − 1.
+        // The Farmer follows both deliveries; the order is COMPLETED; no debt; stock = 1000 − 10 − 1.
         var deliveries = await OkAsync(await farmer.GetAsync($"/api/me/orders/{orderId}/deliveries", token), token);
         Assert.Equal(2, deliveries.GetArrayLength());
         Assert.All(deliveries.EnumerateArray(), d => Assert.Equal("DELIVERED", d.GetProperty("status").GetString()));
         Assert.Equal("COMPLETED", (await OkAsync(await farmer.GetAsync($"/api/me/orders/{orderId}", token), token)).GetProperty("status").GetString());
         using var s = e.Scope();
         var db = s.ServiceProvider.GetRequiredService<AgriSageDbContext>();
-        Assert.Equal(10_000_000m, await db.DebtEntries.AsNoTracking().Where(x => x.OrderId == orderId).SumAsync(x => x.OriginalAmount, token));
+        Assert.False(await db.DebtEntries.AsNoTracking().AnyAsync(x => x.OrderId == orderId, token));
         var balance = await db.InventoryLotBalances.AsNoTracking().SingleAsync(b => b.InventoryLotId == e.LotId, token);
         Assert.Equal(1000 - 10 - 1, balance.QuantityOnHand);
         Assert.Equal(0, balance.QuantityReserved);

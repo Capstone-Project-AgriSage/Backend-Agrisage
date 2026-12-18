@@ -19,6 +19,31 @@ public sealed class DebtNotificationTextTests
     }
 
     [Fact]
+    public void A_new_debt_in_instalments_names_the_count_and_the_first_due_date()
+    {
+        var text = BusinessNotificationPolicy.Describe("DEBT_CREATED",
+            facts: new NotificationFacts(OrderNumber: "DH-0012", Amount: 10_000_000m, DueDate: Due, Installments: 6));
+
+        Assert.Equal("Bạn có khoản nợ mới 10.000.000 đ của đơn DH-0012, trả 6 kỳ, kỳ đầu hạn 15/12/2026. Vui lòng xem chi tiết công nợ.",
+            text.Message);
+    }
+
+    [Fact]
+    public void Waived_interest_and_a_reschedule_name_the_amount_months_and_next_due_date()
+    {
+        var waived = BusinessNotificationPolicy.Describe("DEBT_WAIVE_INTEREST",
+            facts: new NotificationFacts(OrderNumber: "DH-0012", Amount: 35_000m, Outstanding: 2_000_000m));
+        Assert.Equal(("DEBT_REDUCED", "Tiền lãi đã được miễn",
+            "Cửa hàng đã miễn 35.000 đ tiền lãi của khoản nợ của đơn DH-0012, số còn nợ 2.000.000 đ. Vui lòng xem chi tiết công nợ."), waived);
+
+        var moved = BusinessNotificationPolicy.Describe("DEBT_RESCHEDULE",
+            facts: new NotificationFacts(OrderNumber: "DH-0012", DueDate: Due, Months: 2, ChargeInterest: true));
+        Assert.Equal(("DEBT_DUE_DATE_CHANGED", "Lịch trả góp đã được lùi",
+            "Cửa hàng đã lùi lịch trả góp của đơn DH-0012 thêm 2 tháng, kỳ gần nhất hạn 15/12/2026. Vui lòng xem lịch trả mới."), moved);
+        Assert.True(BusinessNotificationPolicy.Supports("DEBT_WAIVE_INTEREST") && BusinessNotificationPolicy.Supports("DEBT_RESCHEDULE"));
+    }
+
+    [Fact]
     public void A_manual_debt_without_an_order_names_amount_due_date_and_entry_number()
     {
         var text = BusinessNotificationPolicy.Describe("DEBT_MANUAL_ENTRY",

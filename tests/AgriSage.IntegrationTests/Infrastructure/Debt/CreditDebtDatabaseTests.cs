@@ -176,8 +176,11 @@ public sealed class CreditDebtDatabaseTests
         e.Clock.UtcNow = e.Clock.UtcNow.AddDays(1);
         Assert.Equal(1, (await service.EntryAsync(entry.Id, Token)).OverdueDays);
         // Policy of 2026-12-15 (replaces CS-10): overdue debt refuses new credit, also for a debt made before the credit plans,
-        // and it is named as the reason even when the limit would be exceeded too.
+        // and it is named as the reason even when the limit would be exceeded too. Since 2026-12-18 only past the store's
+        // overdue_credit_block_days (default 7): one day late still buys on credit, eight days late does not.
         var eligibility = s.ServiceProvider.GetRequiredService<ICreditEligibilityService>();
+        Assert.True((await eligibility.CheckAsync(e.FarmerId, 1, Token)).Eligible);
+        e.Clock.UtcNow = e.Clock.UtcNow.AddDays(7);
         var within = await eligibility.CheckAsync(e.FarmerId, 1, Token);
         Assert.False(within.Eligible);
         Assert.Equal("OVERDUE_DEBT", within.ReasonCode);

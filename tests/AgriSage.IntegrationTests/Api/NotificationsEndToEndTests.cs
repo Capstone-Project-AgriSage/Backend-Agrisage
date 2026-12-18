@@ -34,7 +34,7 @@ public sealed class NotificationsEndToEndTests(StaffHttpTests.StaffApiFactory fa
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
             new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 2L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
-            new { source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP" }, token), token);
+            new { source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP", creditPlan = await EndOfMonthPlanAsync(farmer, null, token) }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
         Assert.True(await DispatchAsync(host, token) > 0);
         Assert.Contains("ORDER_PLACED", await TypesAsync(owner, token));
@@ -91,7 +91,7 @@ public sealed class NotificationsEndToEndTests(StaffHttpTests.StaffApiFactory fa
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
             new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 2L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
-            new { source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP" }, token), token);
+            new { source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP", creditPlan = await EndOfMonthPlanAsync(farmer, null, token) }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
         var orderNumber = order.GetProperty("orderNumber").GetString();
         var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);
@@ -147,6 +147,74 @@ public sealed class NotificationsEndToEndTests(StaffHttpTests.StaffApiFactory fa
         Assert.Equal(limit, Assert.Single(await MessagesAsync(farmer, "CREDIT_LIMIT_CHANGED", token)));
         Assert.Equal(limit, Assert.Single(await MessagesAsync(owner, "CREDIT_LIMIT_CHANGED", token)));
     }
+
+    // Credit plan review (2026-12-18): a purchase in 3 payments is announced with its count and first due date; when the owner
+    // waives interest and moves the unpaid payments later, the Farmer is told how much, and the new first due date.
+    [CreditDbFact]
+    public async Task Instalment_debt_waived_interest_and_a_reschedule_are_told_to_the_farmer()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var e = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, e);
+        await host.GrantDefaultsAsync(RoleCode.Farmer, "FARMER", token);
+        using var owner = await host.ClientAsync(e.User.UserId!.Value, "STORE_OWNER", token);
+        using var farmer = await host.ClientAsync(e.FarmerUserId, "FARMER", token);
+
+        await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
+            new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 6L }, token), token);
+        var quote = await OkAsync(await farmer.PostAsJsonAsync("/api/me/credit-plans/quote", new { amount = 6_000_000m }, token), token);
+        var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders", new
+        {
+            source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP",
+            creditPlan = new { plan = "INSTALLMENTS", installments = 3, termsAccepted = true, termsKey = quote.GetProperty("termsKey").GetString() },
+        }, token), token);
+        var orderId = order.GetProperty("id").GetGuid();
+        var orderNumber = order.GetProperty("orderNumber").GetString();
+        var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);
+        await OkAsync(await owner.PostAsJsonAsync($"/api/orders/{orderId}/pickup", new
+        {
+            items = new[] { new { orderItemId = confirmed.GetProperty("items")[0].GetProperty("id").GetGuid(), lots = new[] { new { inventoryLotId = e.LotId, baseQuantity = 6L } } } },
+        }, token), token);
+        await DispatchAsync(host, token);
+        List<AgriSage.Domain.Features.Debt.Entities.DebtEntry> Debts()
+        {
+            using var scope = e.Scope();
+            return scope.ServiceProvider.GetRequiredService<AgriSage.Infrastructure.Persistence.AgriSageDbContext>()
+                .DebtEntries.AsNoTracking().Where(x => x.OrderId == orderId).OrderBy(x => x.InstallmentNumber).ToList();
+        }
+        var debts = Debts();
+        Assert.Equal($"Bạn có khoản nợ mới 6.000.000 đ của đơn {orderNumber}, trả 3 kỳ, kỳ đầu hạn {debts[0].DueDate:dd/MM/yyyy}. Vui lòng xem chi tiết công nợ.",
+            Assert.Single(await MessagesAsync(farmer, "DEBT_CREATED", token)));
+
+        // Ten days after the first due date: the first payment owes in-term and late interest; the owner waives all of it.
+        var today = DateOnly.FromDateTime(host.Clock.UtcNow.UtcDateTime.AddHours(7));
+        host.Clock.Advance(TimeSpan.FromDays(debts[0].DueDate.DayNumber - today.DayNumber + 10));
+        using (var scope = host.App.Services.CreateScope())
+            foreach (var account in await scope.ServiceProvider.GetRequiredService<AgriSage.Application.Features.Debt.DebtInterestJob>().DueAccountsAsync(token))
+            {
+                using var run = host.App.Services.CreateScope();
+                await run.ServiceProvider.GetRequiredService<AgriSage.Application.Features.Debt.DebtInterestJob>().AccrueAsync(account, token);
+            }
+        var first = Debts()[0];
+        var interest = first.InterestOutstanding + first.OverdueInterestOutstanding;
+        Assert.True(interest > 0, $"interest {interest}");
+        var waived = await OkAsync(await owner.PostAsJsonAsync($"/api/debt-entries/{first.Id}/waive-interest",
+            new { amount = interest, reason = "Khách gặp khó khăn", reasonCode = "KHO_KHAN", operationKey = Guid.NewGuid() }, token), token);
+        await DispatchAsync(host, token);
+        Assert.Equal($"Cửa hàng đã miễn {Vnd(interest)} tiền lãi của khoản nợ của đơn {orderNumber}, "
+            + $"số còn nợ {Vnd(waived.GetProperty("outstandingAmount").GetDecimal())}. Vui lòng xem chi tiết công nợ.",
+            Assert.Single(await MessagesAsync(farmer, "DEBT_REDUCED", token)));
+
+        // The owner moves the unpaid payments 2 months later without interest for the added months.
+        await OkAsync(await owner.PostAsJsonAsync($"/api/debt-entries/{first.Id}/reschedule",
+            new { months = 2, chargeInterest = false, reason = "Mất mùa do mưa trái vụ", reasonCode = "MAT_MUA" }, token), token);
+        await DispatchAsync(host, token);
+        Assert.Equal($"Cửa hàng đã lùi lịch trả góp của đơn {orderNumber} thêm 2 tháng, kỳ gần nhất hạn {debts[0].DueDate.AddMonths(2):dd/MM/yyyy}. "
+            + "Các tháng lùi thêm không tính lãi. Vui lòng xem lịch trả mới.",
+            Assert.Single(await MessagesAsync(farmer, "DEBT_DUE_DATE_CHANGED", token)));
+    }
+
+    private static string Vnd(decimal amount) => amount.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("vi-VN")) + " đ";
 
     private static async Task<List<string>> MessagesAsync(HttpClient client, string type, CancellationToken token) =>
         (await OkAsync(await client.GetAsync("/api/me/notifications?pageSize=100", token), token)).GetProperty("items")

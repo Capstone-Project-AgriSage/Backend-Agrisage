@@ -15,11 +15,14 @@ public sealed record CreditEligibilityRequest(decimal OrderAmount);
 public sealed record CreditEligibilityResponse(Guid CustomerId, decimal CreditLimit, decimal CurrentOutstandingDebt,
     decimal ReservedCredit, decimal AvailableCredit, decimal OrderAmount, decimal AvailableCreditAfterOrder,
     bool HasOverdueDebt, decimal OverdueAmount, bool Eligible, string ReasonCode, string Message,
-    DebtSeasonReference? ExpectedCropSeason = null, DateOnly? ExpectedDueDate = null, string? DueRule = null);
+    DebtSeasonReference? ExpectedCropSeason = null, DateOnly? ExpectedDueDate = null, string? DueRule = null,
+    int OverdueCreditBlockDays = 0, bool OverdueAllowedByOwner = false);
 
 public interface ICreditEligibilityService
 {
-    Task<CreditEligibilityResponse> CheckAsync(Guid customerId, decimal orderAmount, CancellationToken token);
+    // overdueAllowedByOwner: the store owner let this order through despite overdue debt (the order records it).
+    Task<CreditEligibilityResponse> CheckAsync(Guid customerId, decimal orderAmount, CancellationToken token,
+        bool overdueAllowedByOwner = false);
 }
 
 public sealed class CreditEligibilityRequestValidator : AbstractValidator<CreditEligibilityRequest>
@@ -28,11 +31,13 @@ public sealed class CreditEligibilityRequestValidator : AbstractValidator<Credit
 }
 
 // Advisory reads do not reserve credit. Confirmation repeats this check under the customer row lock.
-// Overdue debt refuses new credit until it is paid (policy of 2026-12-15, replacing CS-10's "warn only"). It covers debts made
-// before that policy too; a disputed debt is reported in OverdueAmount but does not refuse credit. Paid-now orders are unaffected.
+// Overdue debt refuses new credit until it is paid (policy of 2026-12-15, replacing CS-10's "warn only"), once it is more than
+// the store's OverdueCreditBlockDays past due (2026-12-18, default 7). It covers debts made before that policy too; a disputed
+// debt is reported in OverdueAmount but does not refuse credit. The owner may allow one order anyway. Paid-now orders are unaffected.
 public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimeProvider clock) : ICreditEligibilityService
 {
-    public async Task<CreditEligibilityResponse> CheckAsync(Guid customerId, decimal orderAmount, CancellationToken token)
+    public async Task<CreditEligibilityResponse> CheckAsync(Guid customerId, decimal orderAmount, CancellationToken token,
+        bool overdueAllowedByOwner = false)
     {
         if (!CreditMoney.Valid(orderAmount)) throw new BusinessRuleException("Order amount must be non-negative whole VND.");
         var store = await ActiveStore.GetIdAsync(db, token);
@@ -48,8 +53,11 @@ public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimePro
         var overdue = account == null ? 0m : await db.DebtEntries.AsNoTracking()
             .Where(e => e.DebtAccountId == account.Id && e.OutstandingAmount > 0 && e.DueDate < today)
             .SumAsync(e => (decimal?)e.OutstandingAmount, token) ?? 0m;
-        var blocked = overdue > 0 && await db.DebtEntries.AsNoTracking().AnyAsync(e => e.DebtAccountId == account!.Id
-            && e.OutstandingAmount > 0 && e.DueDate < today && e.Status != DebtEntryStatus.Disputed, token);
+        var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
+            ?? new Domain.Features.Debt.Entities.StoreDebtPolicy(store);
+        var blockingBefore = policy.OverdueBlockingBefore(today);
+        var blocked = !overdueAllowedByOwner && overdue > 0 && await db.DebtEntries.AsNoTracking().AnyAsync(e => e.DebtAccountId == account!.Id
+            && e.OutstandingAmount > 0 && e.DueDate < blockingBefore && e.Status != DebtEntryStatus.Disputed, token);
         var debt = account?.CurrentBalance ?? 0m;
         var limit = profile?.CreditLimit ?? 0m;
         var available = profile?.CalculateAvailableCredit(debt, reserved) ?? 0m;
@@ -79,7 +87,7 @@ public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimePro
         return new(customerId, limit, debt, reserved, Math.Max(0, available), orderAmount,
             Math.Max(0, available - orderAmount), overdue > 0, overdue, reason == "ELIGIBLE", reason,
             reason == "ELIGIBLE" ? "Customer is eligible for this credit amount." : $"Credit refused: {reason}.",
-            expectedSeason, expectedDue, dueRule);
+            expectedSeason, expectedDue, dueRule, policy.OverdueCreditBlockDays, overdueAllowedByOwner && overdue > 0);
     }
 
     public static void RequireEligible(CreditEligibilityResponse result)

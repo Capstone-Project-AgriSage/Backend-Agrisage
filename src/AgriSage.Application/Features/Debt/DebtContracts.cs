@@ -56,6 +56,13 @@ public sealed record DebtReasonRequest(string Reason);
 // ReasonCode (D7, CS-11, A1): required, one of the 7 codes.
 public sealed record DebtAdjustmentRequest(decimal Amount, string Reason, string? ReasonCode = null, Guid? OperationKey = null);
 public sealed record DebtCancelRequest(string Reason, string? ReasonCode = null);
+// What paying Amount on this debt today does (2026-12-18): interest first, then principal; InterestSaved is the monthly
+// interest the purchase would no longer get when everything left is paid on time. Nothing is written.
+public sealed record DebtPrepayPreviewResponse(Guid EntryId, decimal Amount, decimal ToInterest, decimal ToPrincipal,
+    decimal UpcomingInterestBefore, decimal UpcomingInterestAfter, decimal InterestSaved);
+// 2026-12-18: moves every unpaid payment of an instalment purchase later by Months (1-3). ChargeInterest false: no monthly
+// interest for the added months (each payment stops earning on its due date before the move). Hardship codes only.
+public sealed record DebtRescheduleRequest(int Months, bool ChargeInterest, string Reason, string? ReasonCode = null);
 public sealed record DebtDueDateRequest(DateOnly NewDueDate, string Reason, string? ReasonCode = null);
 // F3.13: with CropSeasonId the debt belongs to that season (origin = collection) and DueDate may be left out: it then takes
 // the season's due date. DueDate stays required without a season.
@@ -139,6 +146,11 @@ public interface IDebtService
     Task<DebtEntryResponse> ActionAsync(Guid id, string action, string reason, decimal? amount, DateOnly? dueDate, string? reasonCode, CancellationToken token);
     Task<DebtEntryResponse> AdjustOnceAsync(Guid id, DebtAdjustmentRequest request, CancellationToken token) =>
         ActionAsync(id, "ADJUST", request.Reason, request.Amount, null, request.ReasonCode, token);
+    // Owner only (2026-12-18): takes off interest, never principal; at most the interest and late interest still owed.
+    Task<DebtEntryResponse> WaiveInterestAsync(Guid id, DebtAdjustmentRequest request, CancellationToken token);
+    // Owner only: returns the entry asked for, after its whole purchase moved.
+    Task<DebtEntryResponse> RescheduleAsync(Guid id, DebtRescheduleRequest request, CancellationToken token);
+    Task<DebtPrepayPreviewResponse> PrepayPreviewAsync(Guid id, decimal amount, CancellationToken token);
     Task<DebtEntryResponse> ManualAsync(Guid farmerId, ManualDebtEntryRequest request, CancellationToken token);
     Task<DebtDashboardResponse> DashboardAsync(CancellationToken token);
     Task<Guid> OwnCustomerAsync(CancellationToken token);
@@ -184,6 +196,15 @@ public sealed class DebtAdjustmentRequestValidator : AbstractValidator<DebtAdjus
     public DebtAdjustmentRequestValidator()
     {
         RuleFor(r => r.Amount).Must(a => a > 0 && Credit.CreditMoney.Valid(a));
+        RuleFor(r => r.Reason).NotEmpty().MaximumLength(1000);
+        RuleFor(r => r.ReasonCode).NotEmpty().Must(DebtReasonCodeText.IsKnown).WithMessage(DebtReasonCodeText.Unknown);
+    }
+}
+public sealed class DebtRescheduleRequestValidator : AbstractValidator<DebtRescheduleRequest>
+{
+    public DebtRescheduleRequestValidator()
+    {
+        RuleFor(r => r.Months).InclusiveBetween(1, 3);
         RuleFor(r => r.Reason).NotEmpty().MaximumLength(1000);
         RuleFor(r => r.ReasonCode).NotEmpty().Must(DebtReasonCodeText.IsKnown).WithMessage(DebtReasonCodeText.Unknown);
     }

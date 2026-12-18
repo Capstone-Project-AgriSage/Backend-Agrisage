@@ -120,8 +120,17 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
                                    where e.Id == id
                                    select new { e.EntryNumber, f.User.FullName }).SingleOrDefaultAsync(token);
                 return new NotificationFacts(entry?.EntryNumber, orderNumber,
-                    Amount: Decimal(values, "originalAmount") ?? Decimal(values, "amount"), DueDate: Date(values, "dueDate"),
-                    Outstanding: Decimal(values, "outstandingAmount"), FarmerName: entry?.FullName, Reason: log.Reason);
+                    Amount: Decimal(values, "originalAmount") ?? Decimal(values, "amount"), DueDate: Date(values, "dueDate") ?? Date(values, "firstDueDate"),
+                    Outstanding: Decimal(values, "outstandingAmount"), FarmerName: entry?.FullName, Reason: log.Reason,
+                    Months: Decimal(values, "months") is { } m ? (int)m : null,
+                    ChargeInterest: values is { } r && r.TryGetProperty("chargeInterest", out var charge)
+                        && charge.ValueKind is JsonValueKind.True or JsonValueKind.False ? charge.GetBoolean() : null);
+            // A credit plan's debt (2026-12-15) is recorded once for the order: all its payments, the first due date.
+            case "ORDER" when log.Action == "DEBT_CREATED":
+                var entries = values is { } v && v.TryGetProperty("entryNumbers", out var list) && list.ValueKind == JsonValueKind.Array
+                    ? list.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToList() : [];
+                return new NotificationFacts(entries.Count == 1 ? entries[0] : null, await OrderNumberAsync(),
+                    Amount: Decimal(values, "originalAmount"), DueDate: Date(values, "firstDueDate"), Installments: entries.Count);
             case "PAYMENT" when log.Action is "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED":
                 var payment = await context.Payments.AsNoTracking().Where(p => p.Id == id)
                     .Select(p => new

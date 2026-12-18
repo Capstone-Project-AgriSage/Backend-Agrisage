@@ -13,6 +13,7 @@ public static class BusinessNotificationPolicy
         or "DELIVERY_CREATED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED"
         or "DEBT_CREATED" or "DEBT_MANUAL_ENTRY" or "CUSTOMER_CREDIT_LIMIT_CHANGED"
         or "DEBT_DISPUTE" or "DEBT_EXTENSION_REQUESTED" or "DEBT_EXTENSION_REJECTED" or "DEBT_ROLLOVER" or "DEBT_CHANGE_DUE_DATE" or "DEBT_ADJUST" or "DEBT_CANCEL" or "DEBT_KEEP"
+        or "DEBT_WAIVE_INTEREST" or "DEBT_RESCHEDULE"
         or "RETURN_REQUESTED" or "RETURN_APPROVED" or "RETURN_REJECTED" or "RETURN_CANCELLED"
         or "RETURN_INSPECTION_COMPLETED" or "REFUND_PENDING" or "REFUND_COMPLETED"
         or "REFUND_FAILED" or "REFUND_CANCELLED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED"
@@ -40,6 +41,8 @@ public static class BusinessNotificationPolicy
         var of = f.FarmerName is null ? "" : $" của {f.FarmerName}";
         return action switch
         {
+            "DEBT_CREATED" when f.Amount is { } total && f.DueDate is { } firstDue && f.Installments > 1 =>
+                $"Bạn có khoản nợ mới {Money(total)}{forOrder}, trả {f.Installments} kỳ, kỳ đầu hạn {firstDue:dd/MM/yyyy}. Vui lòng xem chi tiết công nợ.",
             "DEBT_CREATED" or "DEBT_MANUAL_ENTRY" when f.Amount is { } amount && f.DueDate is { } due =>
                 $"Bạn có khoản nợ mới {Money(amount)}{forOrder}, hạn trả {due:dd/MM/yyyy}{code}. Vui lòng xem chi tiết công nợ.",
             "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" when debtPayment && f.Amount is { } paid =>
@@ -56,6 +59,11 @@ public static class BusinessNotificationPolicy
                 $"Hạn trả {debt} đã đổi sang ngày {newDue:dd/MM/yyyy}. Vui lòng xem chi tiết công nợ.",
             "DEBT_ADJUST" when f.Outstanding is { } left =>
                 $"Cửa hàng đã giảm {debt}, số còn nợ {Money(left)}. Vui lòng xem chi tiết công nợ.",
+            "DEBT_WAIVE_INTEREST" when f.Amount is { } waived && f.Outstanding is { } stillOwed =>
+                $"Cửa hàng đã miễn {Money(waived)} tiền lãi của {debt}, số còn nợ {Money(stillOwed)}. Vui lòng xem chi tiết công nợ.",
+            "DEBT_RESCHEDULE" when f.Months is { } months && f.DueDate is { } nextDue =>
+                $"Cửa hàng đã lùi lịch trả góp {(f.OrderNumber is null ? "" : $"của đơn {f.OrderNumber} ")}thêm {months} tháng, "
+                + $"kỳ gần nhất hạn {nextDue:dd/MM/yyyy}.{(f.ChargeInterest == false ? " Các tháng lùi thêm không tính lãi." : "")} Vui lòng xem lịch trả mới.",
             "DEBT_CANCEL" when f.OrderNumber is not null || f.EntryNumber is not null =>
                 $"Cửa hàng đã xóa {debt}. Bạn không còn phải trả khoản này.",
             "DEBT_KEEP" when f.Outstanding is { } kept =>
@@ -103,6 +111,9 @@ public static class BusinessNotificationPolicy
         "DEBT_ROLLOVER" or "DEBT_CHANGE_DUE_DATE" => ("DEBT_DUE_DATE_CHANGED", "Hạn trả nợ đã thay đổi", "Cửa hàng đã cập nhật hạn trả của một khoản công nợ. Vui lòng xem hạn trả mới."),
         "DEBT_ADJUST" => ("DEBT_REDUCED", "Khoản công nợ đã được giảm", "Cửa hàng đã giảm số tiền của một khoản công nợ. Vui lòng xem số tiền còn nợ."),
         "DEBT_CANCEL" => ("DEBT_CANCELLED", "Khoản công nợ đã được xóa", "Cửa hàng đã xóa một khoản công nợ của bạn. Vui lòng xem chi tiết."),
+        // 2026-12-18: the owner waives interest or moves the unpaid instalments later.
+        "DEBT_WAIVE_INTEREST" => ("DEBT_REDUCED", "Tiền lãi đã được miễn", "Cửa hàng đã miễn một phần tiền lãi của khoản công nợ. Vui lòng xem số tiền còn nợ."),
+        "DEBT_RESCHEDULE" => ("DEBT_DUE_DATE_CHANGED", "Lịch trả góp đã được lùi", "Cửa hàng đã lùi lịch trả góp của bạn. Vui lòng xem lịch trả mới."),
         "DEBT_KEEP" => ("DEBT_DISPUTE_RESOLVED", "Khiếu nại công nợ đã được xử lý", "Cửa hàng đã xem xét khiếu nại và giữ nguyên số nợ. Vui lòng liên hệ cửa hàng nếu cần."),
         "ORDER_CONFIRMATION_RETRY_REQUIRED" => ("PAYMENT_NEEDS_REVIEW", "Đã nhận tiền, cần kiểm tra giữ hàng", "Đơn đã nhận thanh toán. Kiểm tra tồn kho và tiếp tục xác nhận hoặc hoàn tiền; không thu lại tiền khách."),
         "DELIVERY_CREATED" => ("DELIVERY_REQUIRED", "Đơn hàng cần giao", "Phiếu giao hàng mới đã được tạo. Vui lòng kiểm tra và phân công giao hàng."),

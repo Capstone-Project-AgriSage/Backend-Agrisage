@@ -39,6 +39,8 @@ public sealed class CustomerCreditStatusRequestValidator : AbstractValidator<Cus
 }
 public sealed class CreditTierRequestValidator : AbstractValidator<CreditTierRequest>
 {
+    internal const string RateMessage = "The interest rate must be between 0 and 1.64 percent a month, with at most two decimals.";
+
     public CreditTierRequestValidator()
     {
         RuleFor(r => r.Code).NotEmpty().MaximumLength(30);
@@ -47,6 +49,10 @@ public sealed class CreditTierRequestValidator : AbstractValidator<CreditTierReq
         RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.DefaultPaymentTermDays).InclusiveBetween(0, DebtLimits.MaxTermDays);
         RuleFor(r => r.InterestFreeMonths).InclusiveBetween(CreditTerms.MinInterestFreeMonths, CreditTerms.MaxInterestFreeMonths);
+        RuleFor(r => r.InterestRates!.MonthlyInterestRate).Must(v => v is null || CreditTerms.IsRate(v.Value))
+            .When(r => r.InterestRates is not null).OverridePropertyName("interestRates.monthlyInterestRate").WithMessage(CreditTierRequestValidator.RateMessage);
+        RuleFor(r => r.InterestRates!.OverdueMonthlyRate).Must(v => v is null || CreditTerms.IsRate(v.Value))
+            .When(r => r.InterestRates is not null).OverridePropertyName("interestRates.overdueMonthlyRate").WithMessage(CreditTierRequestValidator.RateMessage);
     }
 }
 public sealed class UpdateCreditTierRequestValidator : AbstractValidator<UpdateCreditTierRequest>
@@ -58,5 +64,9 @@ public sealed class UpdateCreditTierRequestValidator : AbstractValidator<UpdateC
         RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.DefaultPaymentTermDays).InclusiveBetween(0, DebtLimits.MaxTermDays);
         RuleFor(r => r.InterestFreeMonths).InclusiveBetween(CreditTerms.MinInterestFreeMonths, CreditTerms.MaxInterestFreeMonths);
+        RuleFor(r => r.InterestRates!.MonthlyInterestRate).Must(v => v is null || CreditTerms.IsRate(v.Value))
+            .When(r => r.InterestRates is not null).OverridePropertyName("interestRates.monthlyInterestRate").WithMessage(CreditTierRequestValidator.RateMessage);
+        RuleFor(r => r.InterestRates!.OverdueMonthlyRate).Must(v => v is null || CreditTerms.IsRate(v.Value))
+            .When(r => r.InterestRates is not null).OverridePropertyName("interestRates.overdueMonthlyRate").WithMessage(CreditTierRequestValidator.RateMessage);
     }
 }

@@ -5,8 +5,9 @@ Conventions, shared shapes, interfaces and ownership rules: [README.md](README.m
 
 ### Debt policy (2026-11-03, changed 2026-12-15)
 
-- **Overdue debt refuses new credit** (`OVERDUE_DEBT`) until the overdue part is paid; a disputed debt does not count.
-  Buying with payment now stays possible. The credit *status* is still changed only by the store owner, with a reason.
+- **Overdue debt refuses new credit** (`OVERDUE_DEBT`) once an undisputed debt is overdue for more than the policy's
+  `overdueCreditBlockDays` (default 7, 0 = from the first day), until that part is paid. The store owner may let one order
+  through with a reason (2026-12-18, section "Credit plan review" below). Buying with payment now stays possible. The credit *status* is still changed only by the store owner, with a reason.
 - **Debts of an order with a credit plan bear interest** (rule 24, section "Credit plans and interest" below). Debts without a
   plan bear none.
 - Debt is repaid by crop season; extensions are allowed; forgiving debt ("xóa nợ") is a real forgiveness, recorded with
@@ -27,8 +28,8 @@ Migrations `CreditPlanLedger`, `EvenMonthlyInterest`. An order stores the plan a
 - **Order:** `creditPlan: { plan, installments?, termsAccepted, termsKey }` on `POST /api/me/orders`, `POST /api/orders` and
   `POST /api/counter-sales/checkout` (inside `order`). Only for `CREDIT`. `termsAccepted` must be true (`400`). The server applies
   its own rates; `422` with `errors.creditPlan` = `TERMS_CHANGED` (show a new quote), `AMOUNT_TOO_SMALL` or `NO_OPEN_SEASON`.
-  **Transitional:** without `creditPlan` the order keeps the former single, interest-free debt; it becomes required when the
-  web, the app and the counter screen all send it.
+  Since 2026-12-18 `creditPlan` is required on every `CREDIT` order (`400` "Chọn cách trả cho đơn mua chịu."); the web, the app
+  and the counter screen all send it.
 - `OrderResponse.creditPlan`: the accepted terms, `acceptedAt`, `acceptedBy` and the expected `payments` (empty once goods were
   received: the debts are the schedule). `expectedDueDate` is then the first payment's date.
 - **Received once:** an order with a plan needs one delivery note for all its goods (`422` otherwise). A failed attempt may be
@@ -52,6 +53,41 @@ Migrations `CreditPlanLedger`, `EvenMonthlyInterest`. An order stores the plan a
 - A repayment takes the earliest due entry first, and within it interest before principal. A return reduces principal only;
   interest already charged stays. A disputed entry bears no interest while disputed. Rollover only for `SEASON_END` and debts
   without a plan (`422` otherwise).
+
+### Credit plan review (2026-12-18)
+
+Migration `CreditPlanReview` (additive only). Follows the review of the credit plans after the first defense.
+
+- **Season end = pay any time, final date at season end.** No new behaviour: partial payments were always allowed. Interest stays
+  monthly: a month that has begun is charged whole. The terms say so, and that a return lowers the principal only (interest
+  already charged is not refunded).
+- **Prepay preview:** `GET /api/debt-entries/{id}/prepay-preview?amount=` (Operate, `DEBT.READ`) and
+  `GET /api/me/debt-entries/{id}/prepay-preview?amount=` (FARMER, own entry, `MY_DEBT.READ`). `amount` whole VND, 1..outstanding
+  (`422` otherwise). Returns `entryId, amount, toInterest, toPrincipal, upcomingInterestBefore, upcomingInterestAfter,
+  interestSaved`: the amount pays interest first, and `interestSaved` is the monthly interest the purchase no longer gets by its
+  due dates (0 for `END_OF_MONTH`). Read only.
+- **Rates per credit tier:** `interestRates: { monthlyInterestRate, overdueMonthlyRate }` on create/update of a credit tier and
+  on the response (`credit_tiers.monthly_interest_rate`, `overdue_monthly_rate`, % a month, 0..1.64, null = the store's rate,
+  0 = no interest). Left out on update keeps the saved rates. The quote and new orders use the tier's rates first.
+- **Waive interest:** `POST /api/debt-entries/{id}/waive-interest` (Manage, owner only, `DEBT.ADJUST`), body as an adjustment
+  `{ amount, reason, reasonCode?, operationKey? }`. At most the unpaid interest of the entry (in-term + late; `422` with
+  `errors.amount = ["MORE_THAN_INTEREST"]`). Recorded as an action `WAIVE_INTEREST` with a ledger transaction.
+- **Block after X days and owner exception:** `store_debt_policies.overdue_credit_block_days` (0..365, default 7) on
+  `GET/PUT /api/debt-policy` as `overdueCreditBlockDays`. The quote returns `overdueCreditBlockDays`. A counter order
+  (`POST /api/orders`, `POST /api/counter-sales/checkout`) may send `overdueCreditReason` (max 1000, `CREDIT` only): only
+  STORE_OWNER or ADMIN (`403` for staff); the order then records `overdue_credit_allowed_by/_at/_reason`, and the check at
+  creation and at confirmation skips `OVERDUE_DEBT` for that order only. Credit limit and status are still checked.
+- **Reschedule instalments:** `POST /api/debt-entries/{id}/reschedule` (Manage, owner only, `DEBT.DUE_DATE`), body
+  `{ months (1-3), chargeInterest, reason, reasonCode }`; `reasonCode` must be a hardship code (as for a rollover). Only for an
+  `INSTALLMENTS` purchase with no unpaid disputed payment: every unpaid payment of the purchase moves `months` later. With
+  `chargeInterest = false` each payment earns no monthly interest after its own due date before the move
+  (`debt_entries.interest_ends_on`), so the purchase costs the interest of the original schedule; late interest after the
+  new due dates still applies. Audit `DEBT_RESCHEDULE`.
+- **New-debt notice of a plan:** the `DEBT_CREATED` notice of an order with a plan names the amount and order, and either the
+  due date and entry number (one payment) or "trả N kỳ, kỳ đầu hạn …" (several); before, it fell back to the generic text.
+- **Notices of the owner's actions:** waiving interest (audit `DEBT_WAIVE_INTEREST`, notice type `DEBT_REDUCED`) names the interest
+  waived and what is still owed; a reschedule (`DEBT_RESCHEDULE`, type `DEBT_DUE_DATE_CHANGED`) names the order, the months, the
+  nearest new due date and whether the added months bear interest. Both go to the Farmer.
 
 ### Input limits (2026-12-01)
 

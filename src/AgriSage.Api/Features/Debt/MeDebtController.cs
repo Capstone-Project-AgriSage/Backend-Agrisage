@@ -30,6 +30,12 @@ public sealed class MeDebtController(IDebtService service, IDebtExtensionService
     [HttpGet("api/me/debt/extension-requests")]
     public Task<IReadOnlyList<DebtExtensionRequestResponse>> MyExtensionRequests([FromQuery] DebtExtensionListRequest request, CancellationToken token) =>
         extensions.ListOwnAsync(request, token);
+    [HttpGet("api/me/debt-entries/{id:guid}/prepay-preview")]
+    public async Task<DebtPrepayPreviewResponse> PrepayPreview(Guid id, [FromQuery] decimal amount, CancellationToken token)
+    {
+        await service.RequireOwnedEntryAsync(id, await service.OwnCustomerAsync(token), token);
+        return await service.PrepayPreviewAsync(id, amount, token);
+    }
     [HttpGet("api/me/debt/allocation-preview")]
     public async Task<AllocationPreviewResponse> Preview([FromQuery] decimal amount, CancellationToken token) =>
         await service.PreviewAsync(await service.OwnCustomerAsync(token), amount, token);

@@ -172,7 +172,7 @@ public sealed class OrderSeasonConfirmationDatabaseTests
         var (dx, _) = await SeasonsAsync(e);
         At(e, 2026, 12, 6);
         var placed = await e.OrderAsync(2, Token);
-        await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(1_000_000m, new DateOnly(2026, 12, 1), "Nợ cũ quá hạn"), Token));
+        await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(1_000_000m, new DateOnly(2026, 11, 25), "Nợ cũ quá hạn"), Token)); // 11 days late: past the 7 days of the policy
         var check = await Run(e, sp => sp.GetRequiredService<ICreditEligibilityService>().CheckAsync(e.FarmerId, 2_000_000m, Token));
         Assert.Equal((false, "OVERDUE_DEBT", true, 1_000_000m), (check.Eligible, check.ReasonCode, check.HasOverdueDebt, check.OverdueAmount));
         Task<OrderResponse> Confirm() => Run(e, sp => sp.GetRequiredService<IOrderConfirmationService>().ConfirmAsync(placed.Id, Token));

@@ -19,6 +19,8 @@ internal sealed class CreditTierConfiguration : EntityConfiguration<CreditTier>
         builder.Property(tier => tier.DefaultCreditLimit).IsMoney().HasDbDefault(0m);
         builder.Property(tier => tier.DefaultPaymentTermDays).HasDbDefault(0);
         builder.Property(tier => tier.InterestFreeMonths).HasDbDefault(1);
+        builder.Property(tier => tier.MonthlyInterestRate).HasPrecision(5, 2);
+        builder.Property(tier => tier.OverdueMonthlyRate).HasPrecision(5, 2);
         builder.Property(tier => tier.IsActive).HasDbDefault(true);
 
         builder.HasReference<CreditTier, Store>(tier => tier.StoreId);
@@ -28,5 +30,7 @@ internal sealed class CreditTierConfiguration : EntityConfiguration<CreditTier>
         builder.HasCheck("default_credit_limit", "default_credit_limit >= 0");
         builder.HasCheck("default_payment_term_days", "default_payment_term_days >= 0");
         builder.HasCheck("interest_free_months", "interest_free_months BETWEEN 1 AND 3");
+        builder.HasCheck("interest_rates", "(monthly_interest_rate IS NULL OR monthly_interest_rate BETWEEN 0 AND 1.64) "
+            + "AND (overdue_monthly_rate IS NULL OR overdue_monthly_rate BETWEEN 0 AND 1.64)");
     }
 }

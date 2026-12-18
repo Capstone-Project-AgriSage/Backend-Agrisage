@@ -62,6 +62,12 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
     // Replaces MonthlyInterestRate on the part that is past its due date.
     public decimal OverdueMonthlyRate { get; private set; } = 1.5m;
 
+    // New credit is refused while an undisputed debt is more than this many days past its due date (2026-12-18, default 7).
+    // 0 refuses it from the first overdue day. The owner may still allow one order, with a reason.
+    public int OverdueCreditBlockDays { get; private set; } = DefaultOverdueCreditBlockDays;
+
+    public const int DefaultOverdueCreditBlockDays = 7;
+
     public long Version { get; private set; }
 
     public void UpdateInterestRates(decimal monthlyInterestRate, decimal overdueMonthlyRate)
@@ -73,6 +79,16 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
     }
 
     // Returns false (and changes nothing) when reminders already started; the first date stays.
+    public void UpdateOverdueCreditBlockDays(int days)
+    {
+        if (days is < 0 or > DebtLimits.MaxTermDays)
+            throw new DomainException($"The overdue days before credit is refused must be between 0 and {DebtLimits.MaxTermDays}.");
+        OverdueCreditBlockDays = days;
+    }
+
+    // The last due date that still allows new credit today: a debt due before it blocks.
+    public DateOnly OverdueBlockingBefore(DateOnly today) => today.AddDays(-OverdueCreditBlockDays);
+
     public bool StartReminders(DateOnly startDate)
     {
         if (RemindersStartDate is not null) return false;
