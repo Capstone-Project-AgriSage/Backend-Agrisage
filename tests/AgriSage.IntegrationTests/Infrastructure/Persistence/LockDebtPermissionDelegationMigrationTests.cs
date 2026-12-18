@@ -99,7 +99,13 @@ public class LockDebtPermissionDelegationMigrationTests
             var saleMember = new StoreMember(store.Id, sale.Id); var ownerMember = new StoreMember(store.Id, owner.Id);
             await using (var db = Context())
             {
-                db.AddRange(saleRole, ownerRole, store, sale, owner, saleMember, ownerMember);
+                // Seed the historical store shape explicitly: the current EF model includes columns added later.
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO stores (id, code, name, address_line, province, status, created_at, updated_at)
+                    VALUES ({store.Id}, {store.Code}, {store.Name}, {store.AddressLine}, {store.Province},
+                            {"ACTIVE"}, {clock.UtcNow}, {clock.UtcNow})
+                    """, Token);
+                db.AddRange(saleRole, ownerRole, sale, owner, saleMember, ownerMember);
                 db.RolePermissions.AddRange(new RolePermission(saleRole.Id, Id("DEBT.DUE_DATE"), true), new RolePermission(saleRole.Id, other, true));
                 foreach (var code in OwnerOnly) db.RolePermissions.Add(new RolePermission(ownerRole.Id, Id(code), true));
                 db.StoreMemberPermissions.AddRange(

@@ -7,6 +7,7 @@ using AgriSage.Application.Features.Pricing;
 using AgriSage.Application.Features.Products.Dtos.Requests;
 using AgriSage.Application.Features.Products.Services;
 using AgriSage.Domain.Common.Exceptions;
+using AgriSage.Domain.Features.Customers.Entities;
 using AgriSage.Domain.Features.Identity.Entities;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Inventory.Entities;
@@ -423,13 +424,20 @@ public class OrderPickupDatabaseTests
         var one = await env.Pickup.PickupAsync(order.Id, Take(itemId, (lot.Id, 6)), Token);
         Assert.Equal(("PARTIALLY_FULFILLED", 6L), (one.Status, one.Items.Single().RemainingBaseQuantity));
 
-        // A PENDING order and a DELIVERY order are not handed over at the counter.
+        // A PENDING order and a DELIVERY order are not handed over at the counter; a walk-in buyer cannot order delivery.
         var pending = await env.Orders.CreateAsync(
             new CreateCounterOrderRequest("WALK_IN", "FULL_PAYMENT", "PICKUP", [new OrderItemRequest(sku.StoreProductId, sku.BottleId, 1)]), Token);
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Pickup.PickupAsync(pending.Id, Take(pending.Items.Single().Id, (lot.Id, 1)), Token));
+        var walkInDelivery = new CreateCounterOrderRequest(
+            "WALK_IN", "FULL_PAYMENT", "DELIVERY", [new OrderItemRequest(sku.StoreProductId, sku.BottleId, 1)], DeliveryAddress: new DeliveryAddressRequest("Chú Tư", "0912345678", "Ấp 3", "Cần Thơ"));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.Orders.CreateAsync(walkInDelivery, Token));
+        var buyer = new User(await RoleIdAsync(env.Context, RoleCode.Farmer), $"Nông dân {Tag()}", "hash", $"{Tag()}@example.test", "09" + Random.Shared.Next(10_000_000, 99_999_999));
+        var farmer = new FarmerProfile(buyer.Id);
+        env.Context.AddRange(buyer, farmer);
+        await env.Context.SaveChangesAsync(Token);
         var delivery = await env.Orders.CreateAsync(
             new CreateCounterOrderRequest(
-                "WALK_IN", "FULL_PAYMENT", "DELIVERY", [new OrderItemRequest(sku.StoreProductId, sku.BottleId, 1)], DeliveryAddress: new DeliveryAddressRequest("Chú Tư", "0912345678", "Ấp 3", "Cần Thơ")),
+                "REGISTERED", "FULL_PAYMENT", "DELIVERY", [new OrderItemRequest(sku.StoreProductId, sku.BottleId, 1)], farmer.Id, DeliveryAddress: new DeliveryAddressRequest("Chú Tư", "0912345678", "Ấp 3", "Cần Thơ")),
             Token);
         await env.Confirmation.ConfirmAsync(delivery.Id, Token);
         await Assert.ThrowsAsync<BusinessRuleException>(() => env.Pickup.PickupAsync(delivery.Id, Take(delivery.Items.Single().Id, (lot.Id, 1)), Token));

@@ -42,10 +42,10 @@ public static class ReceiptImportValues
         return true;
     }
 
-    // Money: ≥ 0 with at most 2 decimals, never rounded (coding rule #61).
+    // Money: ≥ 0 in whole dong, never rounded (coding rule #61).
     public static bool TryParseMoney(string text, out decimal amount) =>
         decimal.TryParse(text, Plain, CultureInfo.InvariantCulture, out amount)
-        && amount == decimal.Round(amount, 2);
+        && amount >= 0 && AgriSage.Domain.Common.CostRounding.IsMoney(amount);
 
     public static bool TryParseDate(string text, out DateOnly date) =>
         DateOnly.TryParseExact(text.Trim(), DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);

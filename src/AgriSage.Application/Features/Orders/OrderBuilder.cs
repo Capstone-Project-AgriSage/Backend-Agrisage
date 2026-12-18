@@ -1,10 +1,12 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Auth;
 using AgriSage.Application.Features.Pricing;
 using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Features.Customers.Entities;
+using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Orders;
 using AgriSage.Domain.Features.Orders.Entities;
 using AgriSage.Domain.Features.Orders.Enums;
@@ -30,7 +32,14 @@ public sealed record OrderDraft(
     bool AllowPriceOverride = false,
     // Online checkout: the Farmer pays before the store confirms, so a line the sellable stock cannot cover is refused
     // (OrderStockCheck, 2026-12-06). Counter and staff orders find out at confirmation, as before.
-    bool RequireStock = false);
+    bool RequireStock = false,
+    // A CREDIT order part of which is already paid (an exchange's replacement paid partly by exchange credit): the
+    // caller checks the credit it needs; confirmation re-checks it under the customer lock (OrderSettlementGuard).
+    bool CreditCheckedByCaller = false,
+    // The customer's choice of how to pay a CREDIT order; the actor is who accepted the terms (or read them to the customer).
+    CreditPlanChoice? CreditPlan = null,
+    // Store owner only: why this CREDIT order may go through although the customer has debt overdue past the store's limit.
+    string? OverdueCreditReason = null);
 
 // A line checked against the catalog and the order's price list, ready for Order.AddItem.
 public sealed record ResolvedOrderLine(
@@ -100,10 +109,23 @@ public sealed class OrderBuilder(
             await OrderStockCheck.RequireAsync(context, StockDemands(order), BusinessCalendar.Today(now), OrderStockCheck.CheckoutAdvice, cancellationToken);
         }
 
+        if (draft.CreditPlan is { } choice)
+        {
+            await CreditPlans.AcceptAsync(context, order, choice, actor, now, cancellationToken);
+        }
+
+        if (!string.IsNullOrWhiteSpace(draft.OverdueCreditReason))
+        {
+            if (!RoleCodeFormat.TryParse(currentUser.Role, out var role) || role is not (RoleCode.StoreOwner or RoleCode.Admin))
+                throw new ForbiddenException("Only the store owner can allow credit despite overdue debt.");
+            order.AllowOverdueCredit(actor, now, draft.OverdueCreditReason);
+        }
+
         if (draft.SettlementType == SettlementType.Credit)
         {
-            CreditEligibilityService.RequireEligible(await creditEligibility.CheckAsync(
-                farmer!.Id, order.TotalAmount, cancellationToken));
+            if (!draft.CreditCheckedByCaller)
+                CreditEligibilityService.RequireEligible(await creditEligibility.CheckAsync(
+                    farmer!.Id, order.TotalAmount, cancellationToken, order.OverdueCreditAllowed));
             var today = BusinessCalendar.Today(now);
             foreach (var demand in order.Items.GroupBy(i => i.StoreProductId))
             {
@@ -120,7 +142,8 @@ public sealed class OrderBuilder(
     // What each line of the order still needs from stock, in base units.
     public static IReadOnlyList<OrderStockCheck.Demand> StockDemands(Order order) =>
         order.Items.Select(i => new OrderStockCheck.Demand(
-            i.StoreProductId, i.RemainingBaseQuantity, i.ConversionToBaseSnapshot, i.ProductNameSnapshot, i.PackagingNameSnapshot)).ToList();
+            i.StoreProductId, i.RemainingBaseQuantity, i.ConversionToBaseSnapshot, i.ProductNameSnapshot, i.PackagingNameSnapshot,
+            i.ProductPackagingId)).ToList();
 
     // Adds the resolved line to the order and returns the new item.
     public static OrderItem AddLine(Order order, ResolvedOrderLine line) =>
@@ -154,6 +177,9 @@ public sealed class OrderBuilder(
             cancellationToken);
 
         var errors = new Dictionary<string, string[]>();
+        var maximumDiscount = currentUser.Role == "SALES_STAFF"
+            ? await context.Stores.AsNoTracking().Where(s => s.Id == storeId).Select(s => s.StaffMaxDiscountPercent).SingleAsync(cancellationToken)
+            : 100m;
         var resolved = new List<ResolvedOrderLine>(lines.Count);
         for (var index = 0; index < lines.Count; index++)
         {
@@ -161,10 +187,24 @@ public sealed class OrderBuilder(
             var problem = Check(line, storeProducts, packagings, suggested, out var storeProduct, out var packaging, out var price);
 
             PriceOverride? priceOverride = null;
+            if (problem is null && line.Discount is { } discount)
+            {
+                if (!allowPriceOverride) problem = "Khách hàng không được tự áp dụng giảm giá.";
+                else if (line.UnitPrice.HasValue || !string.IsNullOrWhiteSpace(line.OverrideReason)) problem = "Không được gửi đồng thời giảm giá và giá bán trực tiếp.";
+                else
+                {
+                    try { priceOverride = new PriceOverride(OrderDiscounts.Apply(price, discount, maximumDiscount), actor, discount.Reason.Trim()); }
+                    catch (BusinessRuleException e) { problem = e.Message; }
+                }
+            }
             if (problem is null && allowPriceOverride && line.UnitPrice is { } unitPrice && unitPrice != price)
             {
                 var reason = Texts.Clean(line.OverrideReason);
-                if (reason is null)
+                if (currentUser.Role == "SALES_STAFF")
+                {
+                    problem = "Nhân viên không được sửa trực tiếp giá bán. Hãy sử dụng giảm giá trong giới hạn cho phép.";
+                }
+                else if (reason is null)
                 {
                     problem = "A price different from the suggested price needs a reason.";
                 }
@@ -236,9 +276,15 @@ public sealed class OrderBuilder(
             throw new BusinessRuleException("A WALK_IN order cannot reference a farmer.");
         }
 
-        if (draft.SettlementType != SettlementType.FullPayment)
+        if (draft.SettlementType == SettlementType.Credit)
         {
             throw new BusinessRuleException("A walk-in customer cannot buy on credit.");
+        }
+
+        // A walk-in buyer takes the goods at the counter; home delivery is for registered customers (2026-12-10).
+        if (draft.FulfillmentType == FulfillmentType.Delivery)
+        {
+            throw new BusinessRuleException("A walk-in customer cannot order home delivery; the goods are picked up at the store.");
         }
 
         string? phone = null;

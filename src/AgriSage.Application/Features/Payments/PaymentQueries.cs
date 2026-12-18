@@ -80,11 +80,28 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
                 a.AllocatedAmount,
                 a.PrepaymentConsumedAmount,
                 EnumText.Format(a.Status),
-                a.AllocatedAt)).ToList(), payment.ProviderTransactionId);
+                a.AllocatedAt)).ToList(), payment.ProviderTransactionId, payment.BankTransactionCode);
     }
 
     public async Task<PagedResult<PaymentListItem>> ListAsync(
         PaymentListRequest request, Guid? farmerProfileId, CancellationToken cancellationToken)
+    {
+        var query = await FilteredAsync(request, farmerProfileId, cancellationToken);
+        var total = await query.LongCountAsync(cancellationToken);
+        var rows = await Rows(query)
+            .Skip(request.Skip).Take(request.PageSize)
+            .ToListAsync(cancellationToken);
+
+        return new PagedResult<PaymentListItem>(rows.Select(ToListItem).ToList(), request.Page, request.PageSize, total);
+    }
+
+    public async Task<PaymentListSummary> SummaryAsync(PaymentListRequest request, Guid? farmerProfileId, CancellationToken cancellationToken)
+    {
+        var query = await FilteredAsync(request, farmerProfileId, cancellationToken);
+        return new(await query.LongCountAsync(cancellationToken), await query.SumAsync(p => (decimal?)p.Amount, cancellationToken) ?? 0m);
+    }
+
+    private async Task<IQueryable<Payment>> FilteredAsync(PaymentListRequest request, Guid? farmerProfileId, CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var query = context.Payments.AsNoTracking().Where(p => p.StoreId == storeId);
@@ -136,12 +153,19 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
             query = query.Where(p => p.PaymentNumber.ToLower().Contains(term));
         }
 
-        var total = await query.LongCountAsync(cancellationToken);
-        var rows = await Rows(query)
-            .Skip(request.Skip).Take(request.PageSize)
-            .ToListAsync(cancellationToken);
+        if (request.ConfirmedFrom is { } confirmedFrom)
+        {
+            var start = BusinessCalendar.StartOfDay(confirmedFrom);
+            query = query.Where(p => p.ConfirmedAt >= start);
+        }
 
-        return new PagedResult<PaymentListItem>(rows.Select(ToListItem).ToList(), request.Page, request.PageSize, total);
+        if (request.ConfirmedTo is { } confirmedTo)
+        {
+            var end = BusinessCalendar.StartOfDay(confirmedTo.AddDays(1));
+            query = query.Where(p => p.ConfirmedAt < end);
+        }
+
+        return query;
     }
 
     public async Task<OrderPaymentSummary> GetOrderSummaryAsync(Guid orderId, Guid? farmerProfileId, CancellationToken cancellationToken)
@@ -149,7 +173,8 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var order = await context.Orders.AsNoTracking()
             .Where(o => o.Id == orderId && o.StoreId == storeId)
-            .Select(o => new { o.TotalAmount, o.FarmerProfileId })
+            .Select(o => new { o.TotalAmount, o.FarmerProfileId, o.Status, o.Source, o.FulfillmentType, o.SettlementType,
+                CancelledValue = o.Items.Sum(i => i.CancelledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot) })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (order is null || (farmerProfileId is { } own && order.FarmerProfileId != own))
@@ -174,8 +199,15 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
             .OrderBy(r => r.RequestedAt).ThenBy(r => r.Id).ToListAsync(cancellationToken);
 
         return new OrderPaymentSummary(
-            orderId, order.TotalAmount, paid, paid - consumed, consumed, Math.Max(0m, order.TotalAmount - paid), payments,
-            refunds.Select(RefundResponse.From).ToList());
+            orderId, order.TotalAmount - order.CancelledValue, paid, paid - consumed, consumed,
+            Math.Max(0m, order.TotalAmount - order.CancelledValue - paid), payments,
+            refunds.Select(RefundResponse.From).ToList(), order.Status == AgriSage.Domain.Features.Orders.Enums.OrderStatus.Completed
+                && order.Source == AgriSage.Domain.Features.Orders.Enums.OrderSource.Counter
+                && order.FulfillmentType == AgriSage.Domain.Features.Orders.Enums.FulfillmentType.Pickup
+                && order.SettlementType == AgriSage.Domain.Features.Orders.Enums.SettlementType.FullPayment
+                && await context.SalesExchanges.AsNoTracking().AnyAsync(e =>
+                e.ReplacementOrderId == orderId && e.Method == AgriSage.Domain.Features.Exchanges.Entities.ExchangeMethod.InStore
+                && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Completed && e.Difference > 0, cancellationToken));
     }
 
     // Payer = the paying Farmer, else the order's customer (a walk-in). Ordered before the projection, which EF cannot

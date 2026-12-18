@@ -15,7 +15,8 @@ namespace AgriSage.Application.Features.Orders;
 // One physical lot handed over for an order item (base units): what the staff actually took from the shelf.
 public sealed record FulfillmentLine(Guid OrderItemId, Guid InventoryLotId, long BaseQuantity);
 
-public sealed record FulfillmentPostingResult(StockMovement Movement, IReadOnlyList<FulfilledLine> Lines);
+// RemainderCancelled: a credit order with a plan was received in part and the rest was cancelled.
+public sealed record FulfillmentPostingResult(StockMovement Movement, IReadOnlyList<FulfilledLine> Lines, bool RemainderCancelled = false);
 
 // Shared step (api-flows README §3.2 / §4.9; task F1.5, FLOW_1 §7), reused by delivery (F2.6) and the quick sale (F1.7).
 // Inside the caller's transaction, on a tracked order with its items loaded; it never saves:
@@ -32,6 +33,8 @@ public sealed class FulfillmentPostingService(
     IFulfillmentFinancialPosting financialPosting,
     IOrderPaymentCancellation paymentCancellation)
 {
+    public const string ReceivedOnceReason = "Đơn mua chịu chỉ nhận hàng một lần; phần chưa nhận đã được hủy.";
+
     public async Task<FulfillmentPostingResult> PostAsync(
         Order order,
         IReadOnlyList<FulfillmentLine> lines,
@@ -40,13 +43,14 @@ public sealed class FulfillmentPostingService(
         Guid? deliveryAttemptId,
         Guid actorId,
         DateTimeOffset at,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool issueOnly = false)
     {
         var today = BusinessCalendar.Today(at);
         // Global lock order: order -> customer -> inventory lots. Confirmation uses the same order.
         if (order.FarmerProfileId is { } farmer) await locks.LockFarmerProfileAsync(farmer, cancellationToken);
 
-        if (order.Status is not (OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.ReadyForFulfillment or OrderStatus.PartiallyFulfilled))
+        if (order.Status is not (OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.OutForDelivery or OrderStatus.ReadyForFulfillment or OrderStatus.PartiallyFulfilled))
         {
             throw new BusinessRuleException(
                 $"Order '{order.OrderNumber}' is {EnumText.Format(order.Status)}; it can be fulfilled only when CONFIRMED, PREPARING, READY_FOR_FULFILLMENT or PARTIALLY_FULFILLED.");
@@ -166,6 +170,13 @@ public sealed class FulfillmentPostingService(
             movement.AddItem(lot.Id, lot.IssueReserved(rest, today, kind));
         }
 
+        if (issueOnly)
+        {
+            context.StockMovements.Add(movement);
+            movement.Post(actorId, at);
+            return new FulfillmentPostingResult(movement, []);
+        }
+
         var fulfilled = new List<FulfilledLine>();
         foreach (var group in picks.GroupBy(p => p.OrderItemId))
         {
@@ -177,6 +188,7 @@ public sealed class FulfillmentPostingService(
             fulfilled.Add(new FulfilledLine(item.Id, quantity, CostRounding.RoundMoney(quantity * item.UnitPrice / item.ConversionToBaseSnapshot)));
         }
 
+        var remainderCancelled = order.CancelUnreceivedCreditGoods(actorId, at, ReceivedOnceReason);
         context.StockMovements.Add(movement);
         await financialPosting.PostAsync(
             new FulfillmentPostingContext(order, fulfilled, source, deliveryId, deliveryAttemptId, movement.Id, actorId, at),
@@ -198,7 +210,40 @@ public sealed class FulfillmentPostingService(
                 order, actorId, "Part of the order was cancelled before the last items were handed over.", cancellationToken);
         }
 
-        return new FulfillmentPostingResult(movement, fulfilled);
+        return new FulfillmentPostingResult(movement, fulfilled, remainderCancelled);
+    }
+
+    // Already issued at dispatch. The delivery aggregate validates actual quantities against its allocations.
+    public async Task<FulfillmentPostingResult> RecordIssuedDeliveryAsync(Order order,
+        IReadOnlyList<FulfillmentLine> lines, Guid deliveryId, Guid attemptId, Guid movementId, Guid actorId,
+        DateTimeOffset at, CancellationToken token)
+    {
+        var items = order.Items.Where(i => !i.IsDeleted).ToList();
+        var errors = CheckQuantities(items, lines.ToList());
+        if (errors.Count > 0) throw new BusinessRuleException("Invalid delivered quantities.", errors);
+        var movement = await context.StockMovements.Include(m => m.Items).SingleAsync(m => m.Id == movementId
+            && m.DeliveryId == deliveryId && m.OrderId == order.Id && m.Status == StockMovementStatus.Posted, token);
+        var fulfilled = new List<FulfilledLine>();
+        foreach (var group in lines.GroupBy(l => l.OrderItemId))
+        {
+            var item = items.Single(i => i.Id == group.Key);
+            var quantity = group.Sum(l => l.BaseQuantity);
+            order.RecordFulfillment(item.Id, quantity, actorId, at);
+            fulfilled.Add(new(item.Id, quantity, CostRounding.RoundMoney(quantity * item.UnitPrice / item.ConversionToBaseSnapshot)));
+        }
+        // The goods still with the driver come back through the delivery (receive-remainder).
+        var remainderCancelled = order.CancelUnreceivedCreditGoods(actorId, at, ReceivedOnceReason);
+        await financialPosting.PostAsync(new(order, fulfilled, FulfillmentSource.Delivery, deliveryId, attemptId,
+            movement.Id, actorId, at, StockAlreadyPosted: true), token);
+        if (remainderCancelled)
+        {
+            var reservation = await context.InventoryReservations.Include(r => r.Items).FirstOrDefaultAsync(r => r.OrderId == order.Id
+                && (r.Status == InventoryReservationStatus.Active || r.Status == InventoryReservationStatus.PartiallyConsumed), token);
+            if (reservation is { RemainingQuantity: > 0 }) await ReleaseLeftoversAsync(reservation, [], actorId, at, token);
+            await paymentCancellation.ReverseForCancelledOrderAsync(order, actorId, ReceivedOnceReason, token);
+        }
+
+        return new(movement, fulfilled, remainderCancelled);
     }
 
     // Quantities per order item: the item is on the order, the lots add up to at most what is left and to whole packages.

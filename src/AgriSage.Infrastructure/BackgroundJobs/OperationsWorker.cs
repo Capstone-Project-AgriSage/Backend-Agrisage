@@ -1,5 +1,7 @@
+using AgriSage.Application.Features.Exchanges;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Auth.Services;
+using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Inventory;
 using AgriSage.Application.Features.Notifications;
 using AgriSage.Application.Features.Orders;
@@ -77,6 +79,32 @@ public sealed class OperationsWorker(IServiceScopeFactory scopes, IOptions<Backg
                     catch (Exception e) { logger.LogWarning("Unpaid order {OrderId} could not be cancelled ({ErrorType}); it will retry.", id, e.GetType().Name); }
                 }
                 break;
+            case BackgroundTask.ExpireUnpaidExchanges:
+                await services.GetRequiredService<ExchangePaymentExpiryService>().RemindAsync(o.BatchSize, token);
+                var exchanges = await services.GetRequiredService<ExchangePaymentExpiryService>().DueAsync(o.BatchSize, token);
+                foreach (var id in exchanges)
+                {
+                    try
+                    {
+                        await using var exchange = scopes.CreateAsyncScope();
+                        await exchange.ServiceProvider.GetRequiredService<ExchangePaymentExpiryService>().ExpireAsync(id, token);
+                    }
+                    catch (Exception) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception e) { logger.LogWarning("Unpaid exchange {ExchangeId} could not be cancelled ({ErrorType}); it will retry.", id, e.GetType().Name); }
+                }
+                break;
+            case BackgroundTask.DebtInterest:
+                foreach (var id in await services.GetRequiredService<DebtInterestJob>().DueAccountsAsync(token))
+                {
+                    try
+                    {
+                        await using var account = scopes.CreateAsyncScope();
+                        await account.ServiceProvider.GetRequiredService<DebtInterestJob>().AccrueAsync(id, token);
+                    }
+                    catch (Exception) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception e) { logger.LogWarning("Interest of debt account {AccountId} could not be updated ({ErrorType}); it will retry.", id, e.GetType().Name); }
+                }
+                break;
             case BackgroundTask.ReconcilePayments:
                 var payments = await services.GetRequiredService<PaymentReconciliationService>().PendingAsync(o.BatchSize, token);
                 foreach (var id in payments)
@@ -91,6 +119,12 @@ public sealed class OperationsWorker(IServiceScopeFactory scopes, IOptions<Backg
                     catch (Exception) when (token.IsCancellationRequested) { throw; }
                     catch (Exception e) { logger.LogWarning("Payment {PaymentId} reconciliation failed ({ErrorType}); it will retry.", id, e.GetType().Name); }
                 }
+                var recoverable = await services.GetRequiredService<PaidOrderRecovery>().CandidatesAsync(o.BatchSize, token);
+                foreach (var id in recoverable)
+                {
+                    await using var recovery = scopes.CreateAsyncScope();
+                    await recovery.ServiceProvider.GetRequiredService<PaidOrderRecovery>().TryConfirmAsync(id, token);
+                }
                 break;
         }
     }
@@ -100,7 +134,8 @@ public sealed class OperationsWorker(IServiceScopeFactory scopes, IOptions<Backg
         BackgroundTask.InventoryAlerts => o.InventoryAlerts, BackgroundTask.ReconcilePayments => o.ReconcilePayments,
         BackgroundTask.ExpireAuthentication => o.ExpireAuthentication, BackgroundTask.DebtSms => o.DebtSms,
         BackgroundTask.SeasonalSuggestions => o.SeasonalSuggestions,
-        BackgroundTask.ExpireUnpaidOrders => o.ExpireUnpaidOrders, _ => true
+        BackgroundTask.ExpireUnpaidOrders => o.ExpireUnpaidOrders,
+        BackgroundTask.ExpireUnpaidExchanges => o.ExpireUnpaidExchanges, BackgroundTask.DebtInterest => o.DebtInterest, _ => true
     };
     private static int Interval(BackgroundTask task, BackgroundJobOptions o) => task switch
     {

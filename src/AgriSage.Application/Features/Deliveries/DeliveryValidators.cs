@@ -10,6 +10,8 @@ public sealed class CreateDeliveryRequestValidator : AbstractValidator<CreateDel
 {
     public CreateDeliveryRequestValidator()
     {
+        RuleFor(r => r.AssignedToUserId).NotEqual(Guid.Empty);
+        RuleFor(r => r.OperationKey).NotEqual(Guid.Empty);
         RuleFor(r => r.OrderId).NotEmpty();
         RuleFor(r => r.Items).NotEmpty()
             .Must(items => items is null || items.Count <= CreateCounterOrderRequestValidator.MaxItems)
@@ -20,6 +22,8 @@ public sealed class CreateDeliveryRequestValidator : AbstractValidator<CreateDel
         {
             item.RuleFor(i => i.OrderItemId).NotEmpty();
             item.RuleFor(i => i.PlannedQuantity).InclusiveBetween(1, OrderItemRequestValidator.MaxQuantity);
+            item.RuleFor(i => i.Lots).Must(l => l is null || l.Count > 0 && l.Select(x => x.InventoryLotId).Distinct().Count() == l.Count
+                && l.All(x => x.InventoryLotId != Guid.Empty && x.BaseQuantity > 0)).WithMessage("Invalid or duplicate physical lots.");
         }).When(r => r.Items is not null);
         RuleFor(r => r.DeliveryAddress!).SetValidator(new DeliveryAddressRequestValidator()).When(r => r.DeliveryAddress is not null);
         RuleFor(r => r.Note).MaximumLength(1000);
@@ -84,7 +88,9 @@ public sealed class CompleteAttemptRequestValidator : AbstractValidator<Complete
 {
     // FLOW_2 §8; stored as text (the design does not enumerate failure reasons).
     public static readonly string[] FailureReasons =
-        ["CUSTOMER_ABSENT", "UNREACHABLE", "CUSTOMER_REFUSED", "DAMAGED", "WEATHER", "VEHICLE_ISSUE", "ADDRESS_ISSUE", "OTHER"];
+        ["CUSTOMER_ABSENT", "UNREACHABLE", "CUSTOMER_REFUSED", "DAMAGED", "WEATHER", "VEHICLE_ISSUE", "ADDRESS_ISSUE", "OTHER",
+            // One-trip exchange: the old goods failed the check at the door (EXCHANGES.md, 2026-12-07).
+            "EXCHANGE_REFUSED"];
 
     public CompleteAttemptRequestValidator()
     {
@@ -97,6 +103,7 @@ public sealed class CompleteAttemptRequestValidator : AbstractValidator<Complete
             item.RuleFor(i => i.AllocationId).NotEmpty();
             item.RuleFor(i => i.DeliveredBaseQuantity).GreaterThanOrEqualTo(0);
         }).When(r => r.Items is not null);
+        RuleFor(r => r.CodCashCollected).GreaterThanOrEqualTo(0).Must(v => AgriSage.Domain.Common.CostRounding.IsMoney(v));
         RuleFor(r => r.ReceiverName).MaximumLength(150);
         RuleFor(r => r.ProofImageUrl).MaximumLength(1000);
         RuleFor(r => r.Note).MaximumLength(1000);

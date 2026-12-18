@@ -32,6 +32,20 @@ public sealed class OrderItemRequestValidator : AbstractValidator<OrderItemReque
         RuleFor(i => i.Quantity).InclusiveBetween(1, MaxQuantity);
         RuleFor(i => i.UnitPrice!.Value).MustBeMoney().When(i => i.UnitPrice is not null).OverridePropertyName("UnitPrice");
         RuleFor(i => i.OverrideReason).MaximumLength(500);
+        RuleFor(i => i.Discount!).SetValidator(new OrderDiscountRequestValidator()).When(i => i.Discount is not null);
+        RuleFor(i => i).Must(i => i.Discount is null || (!i.UnitPrice.HasValue && string.IsNullOrWhiteSpace(i.OverrideReason)))
+            .WithMessage("Không được gửi đồng thời giảm giá và giá bán trực tiếp.");
+    }
+}
+
+public sealed class OrderDiscountRequestValidator : AbstractValidator<OrderDiscountRequest>
+{
+    public OrderDiscountRequestValidator()
+    {
+        RuleFor(r => r.Type).Must(t => t is "PERCENT" or "AMOUNT");
+        RuleFor(r => r.Value).GreaterThan(0).LessThan(1_000_000_000_000_000m).PrecisionScale(18, 2, true);
+        RuleFor(r => r.Value).Must(AgriSage.Domain.Common.CostRounding.IsMoney).When(r => r.Type == "AMOUNT");
+        RuleFor(r => r.Reason).NotEmpty().MaximumLength(500);
     }
 }
 
@@ -50,6 +64,15 @@ public sealed class CreateCounterOrderRequestValidator : AbstractValidator<Creat
         RuleFor(r => r.CustomerName).MaximumLength(150);
         RuleFor(r => r.CustomerPhone).MaximumLength(20);
         RuleFor(r => r.Note).MaximumLength(1000);
+        RuleFor(r => r.CreditPlan!).SetValidator(new AgriSage.Application.Features.Credit.CreditPlanChoiceValidator()).When(r => r.CreditPlan is not null);
+        RuleFor(r => r.CreditPlan).Null().When(r => !EnumText.TryParse<SettlementType>(r.SettlementType, out var type) || type != SettlementType.Credit)
+            .WithMessage("Only a CREDIT order has a credit plan.");
+        // Since 2026-12-18 every credit order states how it is paid: no more interest-free debt without a plan.
+        RuleFor(r => r.CreditPlan).NotNull().When(r => EnumText.TryParse<SettlementType>(r.SettlementType, out var type) && type == SettlementType.Credit)
+            .WithMessage("Chọn cách trả cho đơn mua chịu.");
+        RuleFor(r => r.OverdueCreditReason).MaximumLength(1000);
+        RuleFor(r => r.OverdueCreditReason).Empty().When(r => !EnumText.TryParse<SettlementType>(r.SettlementType, out var type) || type != SettlementType.Credit)
+            .WithMessage("Only a CREDIT order can be allowed despite overdue debt.");
 
         RuleFor(r => r.Items).NotEmpty()
             .Must(items => items is null || items.Count <= MaxItems).WithMessage($"At most {MaxItems} lines per order.")

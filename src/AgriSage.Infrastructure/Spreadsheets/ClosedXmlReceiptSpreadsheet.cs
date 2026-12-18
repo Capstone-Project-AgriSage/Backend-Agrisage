@@ -64,15 +64,15 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
                     Text(ReceiptSheetColumns.UnitCost),
                     Text(ReceiptSheetColumns.LotNumber),
                     Text(ReceiptSheetColumns.ExpiryDate),
-                    Text(ReceiptSheetColumns.ManufactureDate));
+                    Text(ReceiptSheetColumns.ManufactureDate), Text(ReceiptSheetColumns.RejectedQuantity), Text(ReceiptSheetColumns.QualityNote));
 
                 if (columns.TryGetValue("PlannedQuantity", out var plannedColumn) && CellText(row.Cell(plannedColumn)) is not null &&
-                    line is { Quantity: null, UnitCost: null, LotNumber: null, ExpiryDate: null, ManufactureDate: null })
+                    line is { Quantity: null, UnitCost: null, LotNumber: null, ExpiryDate: null, ManufactureDate: null, RejectedQuantity: null, QualityNote: null })
                 {
                     continue;
                 }
 
-                if (line is { Sku: null, Packaging: null, Quantity: null, UnitCost: null, LotNumber: null, ExpiryDate: null, ManufactureDate: null })
+                if (line is { Sku: null, Packaging: null, Quantity: null, UnitCost: null, LotNumber: null, ExpiryDate: null, ManufactureDate: null, RejectedQuantity: null, QualityNote: null })
                 {
                     continue;
                 }
@@ -131,6 +131,12 @@ public sealed class ClosedXmlReceiptSpreadsheet : IReceiptSpreadsheet
         known[Normalize("SL kế hoạch")] = "PlannedQuantity";
         known[Normalize("SL đặt")] = "PlannedQuantity";
         known[Normalize("SL thực nhận")] = ReceiptSheetColumns.Quantity;
+        // New quality templates intentionally use a distinct quantity heading. Old servers reject
+        // the file instead of silently posting rejected goods as accepted stock.
+        known[Normalize("Thực nhận (gồm hàng lỗi)")] = ReceiptSheetColumns.Quantity;
+        known[Normalize("SL lỗi / hỏng")] = ReceiptSheetColumns.RejectedQuantity;
+        known[Normalize("Số lượng lỗi")] = ReceiptSheetColumns.RejectedQuantity;
+        known[Normalize("Ghi chú chất lượng")] = ReceiptSheetColumns.QualityNote;
         var columns = new Dictionary<string, int>();
 
         foreach (var cell in sheet.Row(headerRow).CellsUsed())

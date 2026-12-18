@@ -66,14 +66,14 @@ internal static class Guard
         return value;
     }
 
-    // Money (numeric(18,2)) is never rounded: more than 2 decimal places is rejected (coding rule #61).
+    // Reject invalid input instead of silently changing an amount supplied by a caller.
     public static decimal Money(
         decimal value,
         [CallerArgumentExpression(nameof(value))] string? name = null)
     {
-        if (value != Math.Round(value, 2))
+        if (!CostRounding.IsMoney(value))
         {
-            throw new DomainException($"{name} must not have more than 2 decimal places.");
+            throw new DomainException($"{name} must be a whole VND amount within the supported range.");
         }
 
         return value;

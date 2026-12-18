@@ -162,7 +162,9 @@ public class CatalogRulesAndValidatorTests
     public void Category_and_brand_requests_are_validated()
     {
         Assert.True(new CreateCategoryRequestValidator().Validate(new CreateCategoryRequest("PEST", "Pesticides", null, 0, null)).IsValid);
-        Assert.False(new CreateCategoryRequestValidator().Validate(new CreateCategoryRequest("", "Pesticides", null, 0, null)).IsValid);
+        // No code: the server makes one from the name.
+        Assert.True(new CreateCategoryRequestValidator().Validate(new CreateCategoryRequest(null, "Pesticides", null, 0, null)).IsValid);
+        Assert.False(new CreateCategoryRequestValidator().Validate(new CreateCategoryRequest(new string('c', 51), "Pesticides", null, 0, null)).IsValid);
         Assert.False(new CreateCategoryRequestValidator().Validate(new CreateCategoryRequest("PEST", "x", null, -1, null)).IsValid);
         Assert.False(new UpdateCategoryRequestValidator().Validate(new UpdateCategoryRequest("", null, 0, null)).IsValid);
 
@@ -171,6 +173,17 @@ public class CatalogRulesAndValidatorTests
         Assert.False(brand.Validate(new BrandRequest("", null, null, null)).IsValid);
         Assert.False(brand.Validate(new BrandRequest("Brand", null, null, "http://x/l.png")).IsValid);
         Assert.False(new ActiveIngredientRequestValidator().Validate(new ActiveIngredientRequest(new string('a', 201), null, null)).IsValid);
+    }
+
+    [Fact]
+    public void Unit_request_needs_a_name_and_a_short_symbol()
+    {
+        var unit = new CreateUnitRequestValidator();
+        Assert.True(unit.Validate(new CreateUnitRequest("Can", null)).IsValid);
+        Assert.True(unit.Validate(new CreateUnitRequest("Can", "can")).IsValid);
+        Assert.False(unit.Validate(new CreateUnitRequest("", "can")).IsValid);
+        Assert.False(unit.Validate(new CreateUnitRequest(new string('n', 101), null)).IsValid);
+        Assert.False(unit.Validate(new CreateUnitRequest("Can", new string('s', 21))).IsValid);
     }
 
     [Fact]

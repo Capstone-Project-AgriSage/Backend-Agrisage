@@ -69,7 +69,7 @@ public sealed class InvoiceListValidator : AbstractValidator<InvoiceListRequest>
     }
 
     private static bool ValidDate(DateOnly? date) => date is null || date > DateOnly.MinValue && date < DateOnly.MaxValue;
-    private static bool ValidAmount(decimal? amount) => amount is null || amount >= 0 && amount <= 9999999999999999.99m && decimal.Round(amount.Value, 2) == amount;
+    private static bool ValidAmount(decimal? amount) => amount is null || amount >= 0 && amount <= 9999999999999999.99m && AgriSage.Domain.Common.CostRounding.IsMoney(amount.Value);
 }
 public sealed class InvoiceEmailValidator : AbstractValidator<InvoiceEmailRequest>
 {

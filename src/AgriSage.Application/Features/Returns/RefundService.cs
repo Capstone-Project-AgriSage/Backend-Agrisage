@@ -17,18 +17,46 @@ namespace AgriSage.Application.Features.Returns;
 public sealed class RefundService(IAgriSageDbContext context, IRowLockService locks, ICurrentUserService user,
     IDateTimeProvider clock, AuditTrail audit, AgriSage.Application.Features.Permissions.IPermissionEvaluator? permissions = null) : IRefundService
 {
+    public async Task<IReadOnlyList<ReturnRefundPayment>> ListReturnPaymentsAsync(Guid id, CancellationToken token)
+    {
+        await ActorAsync("REFUNDS.CREATE_RETURN", token);
+        var store = await ActiveStore.GetIdAsync(context, token);
+        var orderId = await context.SalesReturns.AsNoTracking().Where(r => r.Id == id && r.StoreId == store)
+            .Select(r => (Guid?)r.OrderId).SingleOrDefaultAsync(token) ?? throw new NotFoundException("Sales return", id);
+        return await ReturnRefundPayments.LoadAsync(context, orderId, token);
+    }
+
     public Task<RefundResponse> CreateReturnAsync(Guid id, RefundRequest request, CancellationToken token) =>
         ReturnAsync(id, null, request.OriginalPaymentId, async (r, _, actor) =>
         {
             EnumText.TryParse<RefundMethod>(request.RefundMethod, out var method);
+            var options = await ReturnRefundPayments.LoadAsync(context, r.OrderId, token);
+            var candidates = options.Where(p => (request.OriginalPaymentId == null || p.PaymentId == request.OriginalPaymentId)
+                && p.AvailableAmount >= request.Amount).ToList();
+            if (candidates.Count != 1)
+                throw new BusinessRuleException("Chọn giao dịch thanh toán gốc còn đủ số tiền được hoàn.");
+            var source = candidates[0];
+            if (EnumText.Format(method) != source.RefundMethod)
+                throw new BusinessRuleException("Hình thức hoàn phải theo giao dịch gốc: tiền mặt hoàn tiền mặt, payOS/chuyển khoản hoàn chuyển khoản.");
+            await locks.LockPaymentAsync(source.PaymentId, token);
+            var remaining = (await ReturnRefundPayments.LoadAsync(context, r.OrderId, token)).SingleOrDefault(p => p.PaymentId == source.PaymentId);
+            if (remaining is null || remaining.AvailableAmount < request.Amount)
+                throw new BusinessRuleException("Giao dịch gốc không còn đủ số tiền được hoàn. Vui lòng tải lại.");
             var refund = r.RequestRefund(await NumberAsync(r.StoreId, token), method, request.Amount, actor, clock.UtcNow,
-                request.OriginalPaymentId, Texts.Clean(request.Note), Texts.Clean(request.ExternalReference));
+                source.PaymentId, Texts.Clean(request.Note), Texts.Clean(request.ExternalReference));
             return refund;
         }, token, request.Amount);
 
     public Task<RefundResponse> CompleteReturnAsync(Guid id, Guid refundId, CompleteRefundRequest request, CancellationToken token) =>
         ReturnAsync(id, refundId, null, async (r, refund, actor) =>
         {
+            if (refund!.OriginalPaymentId is null)
+                throw new BusinessRuleException("Khoản hoàn cũ chưa gắn giao dịch gốc. Hãy hủy và tạo lại khoản hoàn theo giao dịch gốc.");
+            var payment = context.Payments.Local.Single(p => p.Id == refund.OriginalPaymentId);
+            var expected = payment.PaymentMethod == PaymentMethod.Cash ? RefundMethod.Cash : RefundMethod.BankTransfer;
+            if (refund.RefundMethod != expected)
+                throw new BusinessRuleException("Khoản hoàn chưa đúng hình thức thanh toán gốc. Hãy hủy và tạo lại khoản hoàn.");
+            RequireTransferProof(expected, request.ProofFileUrl);
             r.CompleteRefund(refundId, actor, clock.UtcNow, Texts.Clean(request.ExternalReference), Texts.Clean(request.ProofFileUrl), Texts.Clean(request.Note));
             await UpdatePaymentAsync(refund!, token);
             if (r.Refunds.Where(f => !f.IsDeleted && f.Status == RefundStatus.Completed).Sum(f => f.Amount) == r.TotalRefundAmount)
@@ -66,6 +94,7 @@ public sealed class RefundService(IAgriSageDbContext context, IRowLockService lo
     public Task<RefundResponse> CompleteOrderAsync(Guid id, Guid refundId, CompleteRefundRequest request, CancellationToken token) =>
         OrderAsync(id, refundId, null, async (o, refund, actor) =>
         {
+            RequireTransferProof(refund!.RefundMethod, request.ProofFileUrl);
             o.CompleteCancellationRefund(refundId, actor, clock.UtcNow, Texts.Clean(request.ExternalReference), Texts.Clean(request.ProofFileUrl), Texts.Clean(request.Note));
             await UpdatePaymentAsync(refund!, token); return refund!;
         }, token);
@@ -91,14 +120,16 @@ public sealed class RefundService(IAgriSageDbContext context, IRowLockService lo
         await locks.LockOrderAsync(orderId, token); await locks.LockSalesReturnAsync(id, token);
         var r = await context.SalesReturns.Include(r => r.Items).Include(r => r.Refunds)
             .SingleOrDefaultAsync(r => r.Id == id && r.StoreId == storeId, token) ?? throw new NotFoundException("Sales return", id);
-        if (await context.SalesExchanges.AnyAsync(e => e.SalesReturnId == id, token))
+        if (await context.SalesExchanges.AnyAsync(e => e.SalesReturnId == id
+            && !(e.Method == AgriSage.Domain.Features.Exchanges.Entities.ExchangeMethod.InStore
+                && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Completed && e.Difference < 0), token))
             throw new BusinessRuleException("Use the exchange workflow to settle this return.");
         var existing = refundId is { } rid ? r.Refunds.SingleOrDefault(f => !f.IsDeleted && f.Id == rid)
             ?? throw new NotFoundException("Refund", rid) : null;
         var paymentId = existing?.OriginalPaymentId ?? requestedPaymentId;
         if (paymentId is { } pid)
         {
-            var payment = await PaymentAsync(pid, orderId, storeId, token);
+            var payment = await PaymentAsync(pid, orderId, storeId, token, allowDebtRepayment: true);
             if (requestedAmount is { } amount) await CheckPaymentCapacityAsync(payment, amount, token);
         }
         var result = await change(r, existing, actor);
@@ -130,10 +161,13 @@ public sealed class RefundService(IAgriSageDbContext context, IRowLockService lo
         return await SaveAsync(result, transaction, token);
     }
 
-    private async Task<Payment> PaymentAsync(Guid id, Guid orderId, Guid storeId, CancellationToken token)
+    private async Task<Payment> PaymentAsync(Guid id, Guid orderId, Guid storeId, CancellationToken token, bool allowDebtRepayment = false)
     {
         await locks.LockPaymentAsync(id, token);
-        var payment = await context.Payments.SingleOrDefaultAsync(p => p.Id == id && p.StoreId == storeId && p.OrderId == orderId, token)
+        var debtLinked = allowDebtRepayment && await (from a in context.PaymentAllocations
+            join d in context.DebtEntries on a.DebtEntryId equals d.Id
+            where a.PaymentId == id && d.OrderId == orderId && a.Status == PaymentAllocationStatus.Active select a.Id).AnyAsync(token);
+        var payment = await context.Payments.SingleOrDefaultAsync(p => p.Id == id && p.StoreId == storeId && (p.OrderId == orderId || debtLinked), token)
             ?? throw new NotFoundException("Original order payment", id);
         if (payment.Status is not (PaymentStatus.Paid or PaymentStatus.PartiallyRefunded or PaymentStatus.Refunded))
             throw new BusinessRuleException("Only a paid payment can be refunded.");
@@ -199,6 +233,11 @@ public sealed class RefundService(IAgriSageDbContext context, IRowLockService lo
     {
         var actor = user.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
         if (user.Role is not ("ADMIN" or "STORE_OWNER") && (user.Role != "SALES_STAFF" || permissions is null || !await permissions.HasAsync(permission, token))) throw new ForbiddenException(); return actor;
+    }
+    private static void RequireTransferProof(RefundMethod method, string? proofUrl)
+    {
+        if (method == RefundMethod.BankTransfer && (string.IsNullOrWhiteSpace(proofUrl) || !Texts.IsHttpsUrl(proofUrl)))
+            throw new BusinessRuleException("Hoàn chuyển khoản cần ảnh chứng từ chuyển khoản đã tải lên.");
     }
     private static void EnsureCancelled(Order order)
     {

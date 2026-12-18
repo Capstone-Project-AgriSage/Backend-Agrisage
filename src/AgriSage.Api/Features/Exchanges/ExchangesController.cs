@@ -12,6 +12,11 @@ public sealed class ExchangesController(ExchangeService service) : ControllerBas
 {
     [HttpGet("/api/orders/{id:guid}/exchangeable")]
     public async Task<ActionResult<ReturnableResponse>> Exchangeable(Guid id, CancellationToken token) => await service.ExchangeableAsync(id, false, token);
+    [HttpPost("check-replacements")]
+    public async Task<IActionResult> CheckReplacements(CheckExchangeReplacementsRequest request, CancellationToken token)
+    {
+        await service.CheckReplacementsAsync(request, false, token); return NoContent();
+    }
     [HttpPost]
     public async Task<IActionResult> Create(CreateExchangeRequest request, CancellationToken token)
     {
@@ -36,6 +41,10 @@ public sealed class ExchangesController(ExchangeService service) : ControllerBas
     public async Task<ActionResult<ExchangeResponse>> FinishInspection(Guid id, CancellationToken token) => await service.FinishInspectionAsync(id, token);
     [HttpPost("{id:guid}/complete")]
     public async Task<ActionResult<ExchangeResponse>> Complete(Guid id, CompleteExchangeRequest request, CancellationToken token) => await service.CompleteAsync(id, request, token);
+    [HttpPut("{id:guid}/replacements")]
+    public async Task<ActionResult<ExchangeResponse>> SetCounterReplacements(Guid id, CounterExchangeReplacementsRequest request, CancellationToken token) => await service.SetCounterReplacementsAsync(id, request, token);
+    [HttpPost("{id:guid}/complete-refund")]
+    public async Task<ActionResult<ExchangeResponse>> CompleteRefund(Guid id, CompleteExchangeRefundRequest request, CancellationToken token) => await service.CompleteRefundAsync(id, request, token);
     // Exchange at home (EXCHANGES.md): the staff member who collects the old goods, and the method before collection.
     [HttpPost("{id:guid}/assign-pickup"), Authorize(Roles = ApiRoles.Manage)]
     public async Task<ActionResult<ExchangeResponse>> AssignPickup(Guid id, AssignReturnPickupRequest request, CancellationToken token) => await service.AssignPickupAsync(id, request, token);
@@ -50,6 +59,11 @@ public sealed class MeExchangesController(ExchangeService service) : ControllerB
 {
     [HttpGet("/api/me/orders/{id:guid}/exchangeable")]
     public async Task<ActionResult<ReturnableResponse>> Exchangeable(Guid id, CancellationToken token) => await service.ExchangeableAsync(id, true, token);
+    [HttpPost("check-replacements")]
+    public async Task<IActionResult> CheckReplacements(CheckExchangeReplacementsRequest request, CancellationToken token)
+    {
+        await service.CheckReplacementsAsync(request, true, token); return NoContent();
+    }
     [HttpPost]
     public async Task<IActionResult> Create(CreateExchangeRequest request, CancellationToken token)
     {

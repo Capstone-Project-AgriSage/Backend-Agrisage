@@ -22,6 +22,10 @@ internal sealed class OrderConfiguration : EntityConfiguration<Order>
         builder.Property(order => order.CustomerNameSnapshot).HasMaxLength(150);
         builder.Property(order => order.CustomerPhoneSnapshot).HasMaxLength(20);
         builder.Property(order => order.SettlementType).HasMaxLength(20);
+        builder.Property(order => order.CreditPlan).HasMaxLength(20);
+        builder.Property(order => order.CreditMonthlyRate).HasPrecision(5, 2);
+        builder.Property(order => order.CreditOverdueMonthlyRate).HasPrecision(5, 2);
+        builder.Ignore(order => order.AcceptedCreditTerms);
         builder.Property(order => order.FulfillmentType).HasMaxLength(20);
         builder.Property(order => order.RecipientNameSnapshot).HasMaxLength(150);
         builder.Property(order => order.RecipientPhoneSnapshot).HasMaxLength(20);
@@ -45,6 +49,16 @@ internal sealed class OrderConfiguration : EntityConfiguration<Order>
         builder.HasReference<Order, AgriSage.Domain.Features.Debt.Entities.CropSeason>(order => order.CropSeasonId);
         builder.HasReference<Order, UserAddress>(order => order.SourceAddressId);
         builder.HasUserReference(order => order.CreatedBy);
+        builder.HasUserReference(order => order.CreditTermsAcceptedBy);
+        builder.Property(order => order.OverdueCreditReason).HasMaxLength(1000);
+        builder.Ignore(order => order.OverdueCreditAllowed);
+        builder.HasUserReference(order => order.OverdueCreditAllowedBy);
+        builder.HasCheck("overdue_credit_allowed", "(overdue_credit_allowed_at IS NULL AND overdue_credit_allowed_by IS NULL "
+            + "AND overdue_credit_reason IS NULL) OR (settlement_type = 'CREDIT' AND overdue_credit_allowed_at IS NOT NULL "
+            + "AND overdue_credit_allowed_by IS NOT NULL AND overdue_credit_reason IS NOT NULL)");
+        builder.HasCheck("credit_terms", "credit_plan IS NULL OR (settlement_type = 'CREDIT' AND credit_installments IS NOT NULL "
+            + "AND credit_interest_free_months IS NOT NULL AND credit_monthly_rate IS NOT NULL AND credit_overdue_monthly_rate IS NOT NULL "
+            + "AND credit_terms_accepted_at IS NOT NULL AND credit_terms_accepted_by IS NOT NULL)");
         builder.HasUserReference(order => order.ConfirmedBy);
         builder.HasUserReference(order => order.PickupCompletedBy);
         builder.HasUserReference(order => order.CancelledBy);
@@ -62,10 +76,11 @@ internal sealed class OrderConfiguration : EntityConfiguration<Order>
         builder.HasCheck("total_amount", "total_amount >= 0");
         builder.HasCheck("credit_term_days_snapshot", "credit_term_days_snapshot IS NULL OR credit_term_days_snapshot >= 0");
         builder.HasCheck("crop_season_credit_only", "crop_season_id IS NULL OR settlement_type = 'CREDIT'");
-        // REGISTERED ⇔ Farmer Profile; WALK_IN ⇒ FULL_PAYMENT (so CREDIT ⇒ REGISTERED).
+        builder.HasCheck("cod_delivery_only", "settlement_type <> 'COD' OR fulfillment_type = 'DELIVERY'");
+        // Registered orders require a farmer profile; walk-in orders support full payment or delivery COD.
         builder.HasCheck(
             "customer_settlement",
             "(customer_type = 'REGISTERED' AND farmer_profile_id IS NOT NULL) "
-            + "OR (customer_type = 'WALK_IN' AND farmer_profile_id IS NULL AND settlement_type = 'FULL_PAYMENT')");
+            + "OR (customer_type = 'WALK_IN' AND farmer_profile_id IS NULL AND settlement_type IN ('FULL_PAYMENT', 'COD'))");
     }
 }

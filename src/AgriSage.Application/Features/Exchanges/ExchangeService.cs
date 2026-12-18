@@ -1,3 +1,4 @@
+using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Deliveries;
 using System.Security.Cryptography;
@@ -27,7 +28,8 @@ namespace AgriSage.Application.Features.Exchanges;
 public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks, ICurrentUserService user,
     IDateTimeProvider clock, AuditTrail audit, SalesReturnQueries returnQueries, SalesReturnService returns,
     OrderBuilder builder, OrderConfirmer confirmer, FulfillmentPostingService posting, PaymentAllocator allocator,
-    IPermissionEvaluator permissions, DeliveryProofUrls proofUrls, IOrderPrepaymentLedger prepayments)
+    IPermissionEvaluator permissions, DeliveryProofUrls proofUrls, IOrderPrepaymentLedger prepayments,
+    ICreditEligibilityService eligibility, ExchangeOneTrip oneTrip)
 {
     private async Task<Guid?> AccessAsync(bool mine, string action, CancellationToken token)
     {
@@ -50,6 +52,14 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         var result = await returnQueries.ReturnableAsync(orderId, farmer, token, forExchange: true);
         return mine ? FarmerReturnView.Redact(result) : result;
     }
+    public async Task CheckReplacementsAsync(CheckExchangeReplacementsRequest request, bool mine, CancellationToken token)
+    {
+        var farmer = await AccessAsync(mine, "CREATE", token);
+        var order = await returnQueries.OrderAsync(request.OrderId, await ActiveStore.GetIdAsync(db, token), farmer, false, token);
+        RequireCompleted(order);
+        var draft = await builder.BuildAsync(Draft(order, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
+        await CheckStockDemandAsync(draft.Items.Select(i => (i.StoreProductId, i.BaseQuantity)), token);
+    }
     public async Task<ExchangeResponse> CreateAsync(CreateExchangeRequest request, bool mine, CancellationToken token)
     {
         var farmer = await AccessAsync(mine, "CREATE", token); var store = await ActiveStore.GetIdAsync(db, token);
@@ -68,15 +78,37 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (AfterSalesLock.ExchangeReason(await AfterSalesLock.LoadAsync(db, order.Id, token), false) is { } blocked)
             throw new BusinessRuleException(blocked);
         var atHome = ParseMethod(request.Method) == ExchangeMethod.AtHome;
+        if ((mine || atHome) && request.Replacements.Count == 0)
+            throw new BusinessRuleException("Select replacement goods first.");
+        if (mine && string.IsNullOrWhiteSpace(request.EvidenceImageUrl))
+            throw new BusinessRuleException("Vui lòng chụp hoặc chọn ảnh tình trạng hàng để cửa hàng xem trước khi duyệt đổi.",
+                new Dictionary<string, string[]> { ["evidenceImageUrl"] = ["Ảnh tình trạng hàng là bắt buộc."] });
         if (atHome) RequireRegistered(order);
         // AT_HOME: the exchange's return is collected by a staff member at the given address (FLOW_4 pickup attempts).
         var returned = await returns.CreateCoreAsync(order, new(request.OrderId, request.Items, request.Reason,
             CollectionMethod: atHome ? SalesReturn.StaffPickup : SalesReturn.StoreDropOff,
-            PickupAddressId: request.PickupAddressId, PickupAddress: request.PickupAddress), actor, token);
-        var replacement = await builder.BuildAsync(Draft(order, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
+            PickupAddressId: request.PickupAddressId, PickupAddress: request.PickupAddress,
+            EvidenceImageUrl: request.EvidenceImageUrl), actor, token);
+        var returnedItemIds = returned.Items.Select(i => i.OrderItemId).ToHashSet();
+        var returnedProductIds = order.Items.Where(i => returnedItemIds.Contains(i.Id)).Select(i => i.StoreProductId).ToHashSet();
+        if (request.Replacements.Any(i => returnedProductIds.Contains(i.StoreProductId)))
+            throw new BusinessRuleException("Hàng thay thế phải khác sản phẩm đang đem đổi, kể cả khi chọn quy cách khác.");
         var exchange = new SalesExchange(returned, request.RequestKey, hash, actor, request.Reason.Trim());
         ApplyMethod(exchange, atHome ? ExchangeMethod.AtHome : ExchangeMethod.InStore, request.RefundMethod, request.RefundBank);
-        foreach (var item in replacement.Items) exchange.AddReplacement(item);
+        if (request.Replacements.Count > 0)
+        {
+            var replacement = await builder.BuildAsync(Draft(order, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
+            foreach (var item in replacement.Items) exchange.AddReplacement(item);
+        }
+        // 2026-12-07: the difference is settled by how the original order was settled; an exchange at home is one trip.
+        var settlement = await OriginalSettlementAsync(order, token);
+        if (atHome)
+        {
+            exchange.UseOneTrip(settlement, ReturnValue(returned));
+            await RequireRefundRouteAsync(exchange, order, ReturnValue(returned), token);
+        }
+        else exchange.RecordOriginalSettlement(settlement);
+        await RequireCreditAsync(exchange, order, ReturnValue(returned), token);
         await CheckStockAsync(exchange, token);
         db.SalesReturns.Add(returned); db.SalesExchanges.Add(exchange);
         Record(exchange, "REQUESTED"); await db.SaveChangesAsync(token); await tx.CommitAsync(token);
@@ -99,34 +131,65 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         }
         // Aggregate the same authorized/filter scope before paging. Exchange credit is noncash;
         // only the confirmed signed difference of a completed exchange is a receipt/refund.
-        var totals = await query.GroupBy(_ => 1).Select(group => new
-        {
-            Count = group.LongCount(),
-            Received = group.Sum(x => x.E.Status == ExchangeStatus.Completed && x.E.Difference > 0 ? x.E.Difference!.Value : 0m),
-            Refunded = group.Sum(x => x.E.Status == ExchangeStatus.Completed && x.E.Difference < 0 ? -x.E.Difference!.Value : 0m)
-        }).SingleOrDefaultAsync(token);
-        var received = totals?.Received ?? 0m;
-        var refunded = totals?.Refunded ?? 0m;
+        var count = await query.LongCountAsync(token);
+        var completed = query.Where(x => x.E.Status == ExchangeStatus.Completed);
+        var replacementIds = completed.Where(x => x.E.ReplacementOrderId != null).Select(x => x.E.ReplacementOrderId!.Value);
+        var returnIds = completed.Select(x => x.E.SalesReturnId);
+        var received = await db.Payments.AsNoTracking().Where(p => p.OrderId != null && replacementIds.Contains(p.OrderId.Value)
+            && p.PaymentMethod != PaymentMethod.ExchangeCredit && (p.Status == PaymentStatus.Paid || p.Status == PaymentStatus.PartiallyRefunded || p.Status == PaymentStatus.Refunded))
+            .SumAsync(p => (decimal?)p.Amount, token) ?? 0m;
+        var refunded = await db.Refunds.AsNoTracking().Where(f => f.SalesReturnId != null && returnIds.Contains(f.SalesReturnId.Value)
+            && f.RefundMethod != RefundMethod.ExchangeCredit && f.Status == RefundStatus.Completed)
+            .SumAsync(f => (decimal?)f.Amount, token) ?? 0m;
         var rows = await query.OrderByDescending(x => x.E.CreatedAt).ThenBy(x => x.E.Id).Skip(request.Skip).Take(request.PageSize)
             .Select(x => new { x.E.Id, x.E.OrderId, x.OrderNumber, x.ReturnNumber, x.CustomerNameSnapshot, x.E.Status, x.E.ReplacementAmount, x.E.Difference, x.E.CreatedAt }).ToListAsync(token);
         return new(rows.Select(x => new ExchangeListItem(x.Id, x.OrderId, x.OrderNumber, x.ReturnNumber, x.CustomerNameSnapshot,
             EnumText.Format(x.Status), x.ReplacementAmount, x.Difference, x.CreatedAt)).ToList(), request.Page, request.PageSize,
-            totals?.Count ?? 0, new(received, refunded, received - refunded));
+            count, new(received, refunded, received - refunded));
     }
     public async Task<ExchangeResponse> GetAsync(Guid id, bool mine, CancellationToken token) =>
         await DetailAsync(id, await AccessAsync(mine, "READ", token), token);
 
-    public Task<ExchangeResponse> ApproveAsync(Guid id, CancellationToken token) => ChangeAsync(id, false, "APPROVE", async (e, r, _, actor) =>
-    { await CheckStockAsync(e, token); r.EnsureWholeSellingUnits(); e.Approve(); r.Approve(actor, clock.UtcNow); }, token);
+    public Task<ExchangeResponse> ApproveAsync(Guid id, CancellationToken token) => ChangeAsync(id, false, "APPROVE", async (e, r, o, actor) =>
+    {
+        await CheckStockAsync(e, token); r.EnsureWholeSellingUnits();
+        await RequireCreditAsync(e, o, ReturnValue(r), token);
+        e.Approve(); r.Approve(actor, clock.UtcNow);
+        if (e.OneTrip) await PrepareOneTripAsync(e, r, o, actor, token);
+    }, token);
+
+    // One trip (EXCHANGES.md, 2026-12-07): the replacement DELIVERY order is created now and paid by exchange credit up to
+    // the return value. CREDIT original → a CREDIT order, the rest becomes debt on delivery; confirmed now (credit reserved,
+    // refused over the limit). Otherwise difference ≤ 0 → confirmed now; > 0 → the Farmer pays it by payOS within 3 days.
+    private async Task PrepareOneTripAsync(SalesExchange e, SalesReturn r, Order o, Guid actor, CancellationToken token)
+    {
+        if (o.FarmerProfileId is {} farmer) await locks.LockFarmerProfileAsync(farmer, token);
+        // Only a difference that becomes debt needs a CREDIT order; otherwise the exchange credit pays it all.
+        var credit = e.OriginalSettlement == ExchangeOriginalSettlement.Credit && e.Difference > 0;
+        var replacement = await BuildReplacementAsync(e, o, PickupAddress(r), token, credit);
+        db.Orders.Add(replacement);
+        var exchangeCredit = Math.Min(ReturnValue(r), e.ReplacementAmount);
+        if (exchangeCredit > 0) await AddPaymentAsync(replacement, exchangeCredit, PaymentMethod.ExchangeCredit, e, actor, token);
+        DateTimeOffset? due = null;
+        if (credit || e.Difference <= 0) await confirmer.ConfirmCoreAsync(replacement, null, token);
+        else
+        {
+            due = clock.UtcNow.AddDays(ExchangeOneTrip.PaymentDays);
+            audit.Record("EXCHANGE_PAYMENT_REQUIRED", "ORDER", replacement.Id, e.StoreId,
+                newValues: new { amount = e.Difference, orderNumber = replacement.OrderNumber, dueAt = due });
+        }
+        e.AttachReplacement(replacement, due);
+    }
     public Task<ExchangeResponse> RejectAsync(Guid id, ReturnReasonRequest request, CancellationToken token) => ChangeAsync(id, false, "REJECT", (e, r, _, _) =>
     { e.Reject(); r.Reject(); return Task.CompletedTask; }, token, request.Reason);
-    public Task<ExchangeResponse> CancelAsync(Guid id, ReturnReasonRequest request, bool mine, CancellationToken token) => ChangeAsync(id, mine, "CANCEL", (e, r, _, actor) =>
+    public Task<ExchangeResponse> CancelAsync(Guid id, ReturnReasonRequest request, bool mine, CancellationToken token) => ChangeAsync(id, mine, "CANCEL", async (e, r, _, actor) =>
     {
         if (mine && e.Status != ExchangeStatus.Requested) throw new BusinessRuleException("Only a requested exchange may be cancelled by its customer.");
+        // One trip: the replacement order made on approval is voided (no delivery note may be open).
+        await oneTrip.VoidReplacementAsync(e, actor, clock.UtcNow, "Đã hủy yêu cầu đổi hàng: " + request.Reason.Trim(), false, token);
         e.Cancel();
         // A staff member still on the way to collect the goods is called off (and told).
         if (r.Cancel(actor, clock.UtcNow, request.Reason.Trim()) is { } calledOff) returns.RecordPickupCancelled(r, calledOff, true);
-        return Task.CompletedTask;
     }, token, request.Reason);
 
     // AT_HOME pickups (EXCHANGES.md, exchange at home): the FLOW_4 pickup attempts on the exchange's return.
@@ -170,20 +233,73 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             else if (e.Method == ExchangeMethod.AtHome)
                 await returns.ChangeCollectionCoreAsync(r, new(SalesReturn.StoreDropOff), actor, true, token);
             ApplyMethod(e, method, request.RefundMethod, request.RefundBank);
+            if (method == ExchangeMethod.AtHome)
+            {
+                var value = ReturnValue(r);
+                if (!e.OneTrip)
+                {
+                    // New exchanges at home are one trip; switching after approval would skip the replacement order.
+                    if (e.Status != ExchangeStatus.Requested)
+                        throw new BusinessRuleException("Switch to an exchange at home before approving it.");
+                    e.UseOneTrip(e.OriginalSettlement ?? await OriginalSettlementAsync(o, token), value);
+                }
+                await RequireRefundRouteAsync(e, o, value, token);
+            }
         }, token, permission: "RECEIVE");
     public Task<ExchangeResponse> ReceiveAsync(Guid id, CancellationToken token) => ChangeAsync(id, false, "RECEIVE", (e, r, _, actor) =>
     { e.Receive(); r.MarkReceived(actor, clock.UtcNow); return Task.CompletedTask; }, token);
-    public Task<ExchangeResponse> InspectAsync(Guid id, Guid itemId, ReturnInspectionRequest request, CancellationToken token) => ChangeAsync(id, false, "INSPECT", (_, r, _, _) =>
+    public Task<ExchangeResponse> InspectAsync(Guid id, Guid itemId, ReturnInspectionRequest request, CancellationToken token) => ChangeAsync(id, false, "INSPECT", async (_, r, _, _) =>
     {
-        EnumText.TryParse<ReturnConditionStatus>(request.ConditionStatus, out var condition);
-        r.InspectItem(itemId, condition, Texts.Clean(request.InspectionNote)); return Task.CompletedTask;
+        var (condition, note) = ReturnInspectionPolicy.Resolve(request);
+        r.InspectItem(itemId, condition, note);
+        await returns.AllocateAcceptedValuesAsync(r, token);
     }, token, request.InspectionNote);
     public Task<ExchangeResponse> FinishInspectionAsync(Guid id, CancellationToken token) => ChangeAsync(id, false, "COMPLETE_INSPECTION", async (e, r, o, actor) =>
     {
-        await returns.CompleteInspectionCoreAsync(r, o, actor, token);
+        if (e.Method == ExchangeMethod.InStore && e.Items.Count == 0)
+        {
+            if (e.Status != ExchangeStatus.Received || r.Items.Any(i => !i.IsInspected || i.RequiresCompensationReview))
+                throw new BusinessRuleException("Vui lòng kiểm tra tình trạng từng dòng hàng cũ trước khi chọn hàng mới.");
+            if (r.Items.Any(i => i.IsAccepted)) { e.FinishInspection(r.TotalReturnAmount); return; }
+        }
+        // 2026-12-07: the exchange credit pays the replacement first; only the value it does not use reduces the original
+        // debt. Two-trip exchanges started before keep the earlier rule (the whole value reduces the debt first).
+        decimal? debtCap = e.OriginalSettlement is null ? null
+            : Math.Max(0m, r.Items.Where(i => !i.IsDeleted && i.IsAccepted).Sum(i => i.ReturnValue) - e.ReplacementAmount);
+        await returns.CompleteInspectionCoreAsync(r, o, actor, token, debtCap);
         if (r.Status == SalesReturnStatus.Rejected) e.RejectAfterInspection(r);
         else e.FinishInspection(r.TotalRefundAmount);
     }, token);
+    public Task<ExchangeResponse> SetCounterReplacementsAsync(Guid id, CounterExchangeReplacementsRequest request, CancellationToken token) =>
+        ChangeAsync(id, false, "CHOOSE_REPLACEMENTS", async (e, r, o, actor) =>
+        {
+            if (e.Method != ExchangeMethod.InStore || e.Status != ExchangeStatus.ReadyToComplete || r.Status != SalesReturnStatus.Received)
+                throw new BusinessRuleException("Chỉ chọn hàng mới sau khi đã kiểm tra hàng cũ của yêu cầu đổi tại quầy.");
+            var oldItemIds = r.Items.Select(i => i.OrderItemId).ToHashSet();
+            var oldProducts = o.Items.Where(i => oldItemIds.Contains(i.Id)).Select(i => i.StoreProductId).ToHashSet();
+            if (request.Replacements.Any(i => oldProducts.Contains(i.StoreProductId)))
+                throw new BusinessRuleException("Hàng thay thế phải khác sản phẩm đang đem đổi, kể cả quy cách khác.");
+            IReadOnlyCollection<OrderItem> lines = [];
+            if (request.Replacements.Count > 0)
+            {
+                var draft = await builder.BuildAsync(Draft(o, request.Replacements.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity)).ToList()), token);
+                await OrderStockCheck.RequireAsync(db, OrderBuilder.StockDemands(draft), BusinessCalendar.Today(clock.UtcNow), "Vui lòng giảm số lượng hoặc chọn hàng mới khác.", token);
+                lines = draft.Items;
+            }
+            await db.ExchangeItems.IgnoreQueryFilters().Where(i => i.ExchangeId == e.Id).LoadAsync(token);
+            e.SetCounterReplacements(lines, await CounterCreditAsync(r, lines.Sum(i => i.LineTotalAmount), token), actor, clock.UtcNow);
+            foreach (var item in e.Items.Where(i => !db.ExchangeItems.Local.Contains(i))) db.ExchangeItems.Add(item);
+        }, token, permission: "COMPLETE");
+
+    private async Task<decimal> CounterCreditAsync(SalesReturn r, decimal replacementAmount, CancellationToken token)
+    {
+        var excess = Math.Max(0m, r.TotalReturnAmount - replacementAmount);
+        var outstanding = await db.DebtEntries.AsNoTracking().Where(d => d.OrderId == r.OrderId && d.OutstandingAmount > 0
+            && d.Status != AgriSage.Domain.Features.Debt.Enums.DebtEntryStatus.Cancelled).SumAsync(d =>
+                // A return takes off principal only, never interest that already arose.
+                (decimal?)(d.OutstandingAmount - d.InterestOutstanding - d.OverdueInterestOutstanding), token) ?? 0m;
+        return r.TotalReturnAmount - Math.Min(excess, outstanding);
+    }
     public Task<ExchangeResponse> CompleteAsync(Guid id, CompleteExchangeRequest request, CancellationToken token) => ChangeAsync(id, false, "COMPLETE", async (e, r, o, actor) =>
     {
         if (e.Status == ExchangeStatus.Completed) return;
@@ -194,13 +310,26 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             await CompleteAtHomeAsync(e, r, o, request, actor, token);
             return;
         }
-        var reference = Texts.Clean(request.SettlementReference) ?? throw new BusinessRuleException("Enter the settlement reference.",
-            new Dictionary<string, string[]> { ["settlementReference"] = ["Enter the receipt or settlement reference."] });
+        var deferred = r.Status == SalesReturnStatus.Received;
+        if (deferred)
+        {
+            if (e.Items.Count == 0) throw new BusinessRuleException("Vui lòng chọn sản phẩm đổi trước khi hoàn tất.");
+            var allLots = r.Items.Where(i => i.IsAccepted).Select(i => i.InventoryLotId)
+                .Concat(request.Lots?.Select(i => i.InventoryLotId) ?? []).Distinct().ToArray();
+            if (o.FarmerProfileId is {} customer) await locks.LockFarmerProfileAsync(customer, token);
+            await locks.LockLotBalancesAsync(allLots, token);
+            await returns.CompleteInspectionCoreAsync(r, o, actor, token, Math.Max(0m, r.TotalReturnAmount - e.ReplacementAmount));
+            if (e.ReplacementAmount - r.TotalRefundAmount != request.ConfirmedDifference)
+                throw new BusinessRuleException("Công nợ đã thay đổi. Vui lòng chọn lại hàng mới để cập nhật chênh lệch.");
+        }
         var lots = request.Lots is { Count: > 0 } chosen ? chosen : throw new BusinessRuleException(
             "Confirm the actual lots and exact base quantity for every replacement line.",
             new Dictionary<string, string[]> { ["lots"] = ["Choose the lots handed over."] });
         if (o.FarmerProfileId is {} farmer) await locks.LockFarmerProfileAsync(farmer, token);
-        var replacement = await BuildReplacementAsync(e, o, null, token);
+        // A CREDIT original: the difference becomes debt on the replacement (a CREDIT order, refused over the limit).
+        var onCredit = !deferred && e.OriginalSettlement == ExchangeOriginalSettlement.Credit && e.Difference > 0;
+        var replacement = await BuildReplacementAsync(e, o, null, token, onCredit);
+        var reference = Texts.Clean(request.SettlementReference) ?? replacement.OrderNumber;
         var picks = new List<LotPick>();
         foreach (var item in e.Items)
         {
@@ -213,15 +342,36 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         db.Orders.Add(replacement);
         var credit = Math.Min(r.TotalRefundAmount, e.ReplacementAmount);
         if (credit > 0) await AddPaymentAsync(replacement, credit, PaymentMethod.ExchangeCredit, e, actor, token);
-        if (e.Difference > 0) await AddPaymentAsync(replacement, e.Difference.Value, PaymentMethod.Cash, e, actor, token);
-        await confirmer.ConfirmCoreAsync(replacement, picks, token);
+        if (e.Difference > 0 && !onCredit && !deferred) await AddPaymentAsync(replacement, e.Difference.Value, PaymentMethod.Cash, e, actor, token);
+        if (deferred) await confirmer.ConfirmCounterExchangeAsync(replacement, picks, e.Id, token);
+        else await confirmer.ConfirmCoreAsync(replacement, picks, token);
+        // Make the scoped exception visible to financial posting inside this same transaction.
+        if (deferred) e.CompleteCounterHandover(replacement, request.ConfirmedDifference, reference, clock.UtcNow);
         await posting.PostAsync(replacement, picks.Select(p => new FulfillmentLine(p.OrderItemId, p.InventoryLotId, p.BaseQuantity)).ToList(),
             FulfillmentSource.Pickup, null, null, actor, clock.UtcNow, token);
         if (credit > 0) await AddRefundAsync(r, credit, RefundMethod.ExchangeCredit, e, actor, reference, token);
-        if (e.Difference < 0) await AddRefundAsync(r, -e.Difference.Value, RefundMethod.Cash, e, actor, reference, token);
-        if (r.Status != SalesReturnStatus.Completed) r.Complete(clock.UtcNow);
-        e.Complete(replacement, request.ConfirmedDifference, reference, clock.UtcNow);
+        if (e.Difference < 0 && !deferred) await AddRefundAsync(r, -e.Difference.Value, RefundMethod.Cash, e, actor, reference, token);
+        if (r.Status != SalesReturnStatus.Completed && (!deferred || e.Difference >= 0)) r.Complete(clock.UtcNow);
+        if (!deferred) e.Complete(replacement, request.ConfirmedDifference, reference, clock.UtcNow);
     }, token, request.SettlementReference);
+
+    // One trip: the store transfers what it still owes (refunded by bank transfer at the door), then records the transfer
+    // screenshot and its reference here; the return completes when its refunds are complete.
+    public Task<ExchangeResponse> CompleteRefundAsync(Guid id, CompleteExchangeRefundRequest request, CancellationToken token) =>
+        ChangeAsync(id, false, "COMPLETE_REFUND", (e, r, _, actor) =>
+        {
+            if (e.Status != ExchangeStatus.Completed) throw new BusinessRuleException("Only a completed exchange has a refund to transfer.");
+            var refund = r.Refunds.FirstOrDefault(f => !f.IsDeleted && f.Status == RefundStatus.Pending && f.RefundMethod == RefundMethod.BankTransfer)
+                ?? throw new BusinessRuleException("This exchange has no bank transfer waiting.");
+            var proof = proofUrls.Accept(request.RefundProofUrl, "refundProofUrl")
+                ?? throw new BusinessRuleException("Attach the screenshot of the transfer.",
+                    new Dictionary<string, string[]> { ["refundProofUrl"] = ["Attach the screenshot of the transfer."] });
+            r.CompleteRefund(refund.Id, actor, clock.UtcNow, Texts.Clean(request.SettlementReference), proof);
+            if (r.Refunds.Where(f => !f.IsDeleted && f.Status == RefundStatus.Completed).Sum(f => f.Amount) == r.TotalRefundAmount)
+                r.Complete(clock.UtcNow);
+            audit.Record("REFUND_COMPLETED", "REFUND", refund.Id, e.StoreId, newValues: new { refund.Amount, refund.RefundMethod, exchangeId = e.Id });
+            return Task.CompletedTask;
+        }, token, request.SettlementReference, permission: "COMPLETE");
 
     // AT_HOME settlement (EXCHANGES.md money table): the replacement goes out as a DELIVERY order to the pickup address.
     // No stock leaves here: the delivery note posts the SALE. Difference > 0 → the order waits for the Farmer's payOS
@@ -237,18 +387,15 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (bankTransfer)
         {
             proof = proofUrls.Accept(request.RefundProofUrl, "refundProofUrl");
-            if (proof is null || reference is null)
-                throw new BusinessRuleException("A refund by bank transfer needs the transfer screenshot and its reference.",
+            if (proof is null)
+                throw new BusinessRuleException("A refund by bank transfer needs the transfer screenshot.",
                     new Dictionary<string, string[]>
                     {
-                        [proof is null ? "refundProofUrl" : "settlementReference"] =
-                            [proof is null ? "Attach the screenshot of the transfer." : "Enter the transfer reference."],
+                        ["refundProofUrl"] = ["Attach the screenshot of the transfer."],
                     });
         }
         if (o.FarmerProfileId is {} farmer) await locks.LockFarmerProfileAsync(farmer, token);
-        var address = new DeliveryAddressRequest(r.PickupRecipientName!, r.PickupRecipientPhone!, r.PickupAddressLine!,
-            r.PickupProvince!, r.PickupWard, r.PickupDistrict, r.PickupLatitude, r.PickupLongitude);
-        var replacement = await BuildReplacementAsync(e, o, address, token);
+        var replacement = await BuildReplacementAsync(e, o, PickupAddress(r), token);
         db.Orders.Add(replacement);
         var credit = Math.Min(r.TotalRefundAmount, e.ReplacementAmount);
         if (credit > 0) await AddPaymentAsync(replacement, credit, PaymentMethod.ExchangeCredit, e, actor, token);
@@ -260,17 +407,23 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
         if (difference > 0)
             audit.Record("EXCHANGE_PAYMENT_REQUIRED", "ORDER", replacement.Id, e.StoreId,
                 newValues: new { amount = difference, orderNumber = replacement.OrderNumber });
-        if (r.Refunds.Where(f => !f.IsDeleted && f.Status == RefundStatus.Completed).Sum(f => f.Amount) == r.TotalRefundAmount)
+        // A debt-only return is already completed by inspection; settlement still creates its replacement order.
+        if (r.Status != SalesReturnStatus.Completed
+            && r.Refunds.Where(f => !f.IsDeleted && f.Status == RefundStatus.Completed).Sum(f => f.Amount) == r.TotalRefundAmount)
             r.Complete(clock.UtcNow);
         e.Complete(replacement, request.ConfirmedDifference, reference, clock.UtcNow);
     }
 
     // The replacement order at the exchange's snapshot prices; null address = counter pickup (IN_STORE).
-    private async Task<Order> BuildReplacementAsync(SalesExchange e, Order o, DeliveryAddressRequest? address, CancellationToken token)
+    private async Task<Order> BuildReplacementAsync(SalesExchange e, Order o, DeliveryAddressRequest? address, CancellationToken token,
+        bool onCredit = false)
     {
         var replacement = await builder.BuildAsync(Draft(o, e.Items.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId,
-            i.Quantity, i.UnitPrice, "Exchange price snapshot")).ToList(), true, address), token);
+            i.Quantity, i.UnitPrice, "Exchange price snapshot")).ToList(), true, address, onCredit), token);
         if (replacement.TotalAmount != e.ReplacementAmount) throw new BusinessRuleException("Replacement value changed.");
+        // The difference added to debt is paid under the terms the customer accepted for the original order.
+        if (onCredit && o.AcceptedCreditTerms is { } terms)
+            replacement.AcceptCreditTerms(terms, o.CreditTermsAcceptedBy!.Value, o.CreditTermsAcceptedAt!.Value);
         foreach (var item in e.Items)
         {
             var line = replacement.Items.Single(i => i.StoreProductId == item.StoreProductId && i.ProductPackagingId == item.ProductPackagingId);
@@ -318,7 +471,7 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
                 EnumText.Format(replacementOrder.FulfillmentType), remaining);
         }
         var originalItems = await db.OrderItems.IgnoreQueryFilters().AsNoTracking().Where(i => i.OrderId == e.OrderId)
-            .Select(i => new ExchangeOriginalItemResponse(i.Id, i.ProductNameSnapshot, i.PackagingNameSnapshot)).ToListAsync(token);
+            .Select(i => new ExchangeOriginalItemResponse(i.Id, i.ProductNameSnapshot, i.PackagingNameSnapshot, i.StoreProductId)).ToListAsync(token);
         // Staff see who acted; the Farmer's view hides the actor.
         var history = await (from a in db.AuditLogs.AsNoTracking()
                              where a.StoreId == store && a.EntityType == "EXCHANGE" && a.EntityId == id
@@ -327,17 +480,30 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
                                  farmer == null
                                      ? db.Users.IgnoreQueryFilters().Where(u => u.Id == a.ActorUserId).Select(u => u.FullName).FirstOrDefault()
                                      : null)).ToListAsync(token);
+        var decider = e.DoorDecidedBy is { } deciderId
+            ? await db.Users.IgnoreQueryFilters().AsNoTracking().Where(u => u.Id == deciderId).Select(u => u.FullName).FirstOrDefaultAsync(token)
+            : null;
+        var transferDue = await db.Refunds.AsNoTracking().Where(f => f.SalesReturnId == e.SalesReturnId && f.Status == RefundStatus.Pending
+            && f.RefundMethod == RefundMethod.BankTransfer).SumAsync(f => (decimal?)f.Amount, token) ?? 0m;
+        var oneTripInfo = new ExchangeOneTripResponse(e.OneTrip, e.OriginalSettlement is { } os ? EnumText.Format(os) : null,
+            e.PaymentDueAt, decider, e.DoorFailureReason, farmer == null ? e.DoorProofUrl : null, transferDue,
+            ExchangeOneTrip.CashDue(e));
         var bank = e.RefundBankName is null ? null
             : new ExchangeRefundBankResponse(e.RefundBankName, e.RefundBankAccountNumber!, e.RefundBankAccountHolder!);
         return new(e.Id, e.OrderId, r.OrderNumber, EnumText.Format(e.Status), e.Reason, e.ReplacementAmount, e.Difference,
             e.ReplacementOrderId, replacementOrder?.OrderNumber, e.SettlementReference, e.CreatedAt, e.CompletedAt,
             farmer == null ? r : FarmerReturnView.Redact(r), originalItems, e.Items.OrderBy(i => i.Id).Select(i => new ExchangeLineResponse(i.Id,
                 i.StoreProductId, i.ProductPackagingId, i.ProductName, i.PackagingName, i.Quantity, i.BaseQuantity, i.UnitPrice, i.LineTotal)).ToList(), history,
-            EnumText.Format(e.Method), e.RefundMethod is { } refundMethod ? EnumText.Format(refundMethod) : null, bank, replacement);
+            EnumText.Format(e.Method), e.RefundMethod is { } refundMethod ? EnumText.Format(refundMethod) : null, bank, replacement,
+            oneTripInfo, e.Method == ExchangeMethod.InStore && e.Status == ExchangeStatus.ReadyToComplete && r.Status == "RECEIVED",
+            e.Method == ExchangeMethod.InStore && (e.Items.Count == 0 || await db.AuditLogs.AsNoTracking().AnyAsync(a =>
+                a.EntityType == "EXCHANGE" && a.EntityId == id && a.Action == "EXCHANGE_CHOOSE_REPLACEMENTS", token)));
     }
-    private async Task CheckStockAsync(SalesExchange e, CancellationToken token)
+    private Task CheckStockAsync(SalesExchange e, CancellationToken token) =>
+        CheckStockDemandAsync(e.Items.Select(i => (i.StoreProductId, i.BaseQuantity)), token);
+    private async Task CheckStockDemandAsync(IEnumerable<(Guid StoreProductId, long BaseQuantity)> items, CancellationToken token)
     {
-        var demand = e.Items.GroupBy(i => i.StoreProductId).ToList();
+        var demand = items.GroupBy(i => i.StoreProductId).ToList();
         var stock = await SellableStock.AvailableBaseAsync(db, demand.Select(g => g.Key).ToArray(), BusinessCalendar.Today(clock.UtcNow), token);
         if (demand.Any(g => g.Sum(i => i.BaseQuantity) > stock.GetValueOrDefault(g.Key))) throw new BusinessRuleException("Not enough sellable replacement stock.");
     }
@@ -380,10 +546,11 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
     private void Record(SalesExchange e, string action, string? reason = null) => audit.Record("EXCHANGE_" + action, "EXCHANGE", e.Id, e.StoreId,
         newValues: new { e.Status, e.Difference, e.ReplacementOrderId }, reason: Texts.Clean(reason));
     private static OrderDraft Draft(Order o, IReadOnlyList<OrderItemRequest> items, bool snapshots = false,
-        DeliveryAddressRequest? deliverTo = null) => new(
-        OrderSource.Counter, o.CustomerType, SettlementType.FullPayment, deliverTo is null ? FulfillmentType.Pickup : FulfillmentType.Delivery,
+        DeliveryAddressRequest? deliverTo = null, bool onCredit = false) => new(
+        OrderSource.Counter, o.CustomerType, onCredit ? SettlementType.Credit : SettlementType.FullPayment,
+        deliverTo is null ? FulfillmentType.Pickup : FulfillmentType.Delivery,
         items, o.FarmerProfileId, o.CustomerNameSnapshot, o.CustomerPhoneSnapshot, DeliveryAddress: deliverTo,
-        Note: "Exchange for " + o.OrderNumber, AllowPriceOverride: snapshots);
+        Note: "Exchange for " + o.OrderNumber, AllowPriceOverride: snapshots, CreditCheckedByCaller: onCredit);
     private static ExchangeMethod ParseMethod(string? value) =>
         value is null ? ExchangeMethod.InStore
         : EnumText.TryParse<ExchangeMethod>(value, out var method) ? method
@@ -405,6 +572,49 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
     private static void RequireAtHome(SalesExchange e)
     {
         if (e.Method != ExchangeMethod.AtHome) throw new BusinessRuleException("Only an exchange at home has a pickup by the store.");
+        if (e.OneTrip) throw new BusinessRuleException("A one-trip exchange is collected by the driver who delivers the new goods.");
+    }
+    private static DeliveryAddressRequest PickupAddress(SalesReturn r) => new(r.PickupRecipientName!, r.PickupRecipientPhone!,
+        r.PickupAddressLine!, r.PickupProvince!, r.PickupWard, r.PickupDistrict, r.PickupLatitude, r.PickupLongitude);
+    // Value of the old goods at their snapshot prices (all lines; a one-trip exchange is all or nothing at the door).
+    private static decimal ReturnValue(SalesReturn r) => r.Items.Where(i => !i.IsDeleted).Sum(i => i.ReturnValue);
+    // CREDIT original → CREDIT; otherwise ONLINE when it was paid by payOS, else CASH.
+    private async Task<ExchangeOriginalSettlement> OriginalSettlementAsync(Order o, CancellationToken token) =>
+        o.SettlementType == SettlementType.Credit ? ExchangeOriginalSettlement.Credit
+        : await db.Payments.AsNoTracking().AnyAsync(p => p.OrderId == o.Id && p.PaymentMethod == PaymentMethod.PayOs
+            && (p.Status == PaymentStatus.Paid || p.Status == PaymentStatus.PartiallyRefunded || p.Status == PaymentStatus.Refunded), token)
+            ? ExchangeOriginalSettlement.Online : ExchangeOriginalSettlement.Cash;
+    // A difference added to debt must fit the credit limit (user, 2026-12-07: refused, not split). Re-checked under the
+    // customer lock when the replacement is confirmed.
+    private async Task RequireCreditAsync(SalesExchange e, Order o, decimal returnValue, CancellationToken token)
+    {
+        if (e.OriginalSettlement != ExchangeOriginalSettlement.Credit || o.FarmerProfileId is not { } farmer) return;
+        var added = Math.Max(0m, e.ReplacementAmount - returnValue);
+        if (added == 0) return;
+        var check = await eligibility.CheckAsync(farmer, added, token);
+        if (!check.Eligible)
+            throw new BusinessRuleException(check.ReasonCode == "INSUFFICIENT_CREDIT"
+                    ? $"The difference {added:0.##} added to debt exceeds the available credit {check.AvailableCredit:0.##}; the exchange is refused."
+                    : check.Message,
+                new Dictionary<string, string[]> { ["credit"] = [check.ReasonCode] });
+    }
+    // One trip, new goods cheaper: what the debt does not take is refunded. An ONLINE original, or a CREDIT original whose
+    // debt cannot take it all, is refunded by bank transfer, so the Farmer must give the bank details.
+    private async Task RequireRefundRouteAsync(SalesExchange e, Order o, decimal returnValue, CancellationToken token)
+    {
+        if (!e.OneTrip || e.RefundMethod == ExchangeRefundMethod.BankTransfer) return;
+        var owed = returnValue - e.ReplacementAmount;
+        if (owed <= 0 || e.OriginalSettlement == ExchangeOriginalSettlement.Cash) return;
+        if (e.OriginalSettlement == ExchangeOriginalSettlement.Credit)
+        {
+            var debt = await db.DebtEntries.AsNoTracking().Where(d => d.OrderId == o.Id && d.OutstandingAmount > 0
+                && d.Status != AgriSage.Domain.Features.Debt.Enums.DebtEntryStatus.Cancelled).SumAsync(d =>
+                // A return takes off principal only, never interest that already arose.
+                (decimal?)(d.OutstandingAmount - d.InterestOutstanding - d.OverdueInterestOutstanding), token) ?? 0m;
+            if (owed <= debt) return;
+        }
+        throw new BusinessRuleException("The store refunds this difference by bank transfer: choose BANK_TRANSFER and give the bank details.",
+            new Dictionary<string, string[]> { ["refundMethod"] = ["Choose bank transfer and enter the bank details."] });
     }
     private static void RequireCompleted(Order o)
     { if (o.Status != OrderStatus.Completed) throw new BusinessRuleException("Only a completed order is eligible for exchange."); }

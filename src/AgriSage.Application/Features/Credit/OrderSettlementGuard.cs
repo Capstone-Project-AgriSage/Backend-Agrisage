@@ -15,6 +15,7 @@ public sealed class OrderSettlementGuard(IAgriSageDbContext db, IRowLockService 
 {
     public async Task<SettlementResult> EnsureCanConfirmAsync(Order order, Guid actorId, CancellationToken token)
     {
+        if (order.SettlementType == SettlementType.Cod) return new(null);
         var paid = await prepayments.GetPaidAmountAsync(order.Id, token);
         if (order.SettlementType != SettlementType.Credit)
         {
@@ -24,7 +25,7 @@ public sealed class OrderSettlementGuard(IAgriSageDbContext db, IRowLockService 
         var farmer = order.FarmerProfileId ?? throw new BusinessRuleException("Walk-in customers cannot buy on credit.");
         await locks.LockFarmerProfileAsync(farmer, token);
         var required = Math.Max(0, order.TotalAmount - paid);
-        CreditEligibilityService.RequireEligible(await eligibility.CheckAsync(farmer, required, token));
+        CreditEligibilityService.RequireEligible(await eligibility.CheckAsync(farmer, required, token, order.OverdueCreditAllowed));
         var profile = await db.FarmerCreditProfiles.Include(p => p.CreditTier)
             .SingleAsync(p => p.StoreId == order.StoreId && p.FarmerProfileId == farmer, token);
         if (await db.CreditReservations.AnyAsync(r => r.OrderId == order.Id

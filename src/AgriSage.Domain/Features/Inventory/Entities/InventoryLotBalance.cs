@@ -57,7 +57,45 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         LooseBaseQuantity = checked(LooseBaseQuantity!.Value + baseQuantity);
     }
 
+    // Loose sales open whole packages of this lot on their own when the loose stock is short (owner decision
+    // 2026-12-11: no staff confirmation). Opens the fewest packages that cover the shortfall; on-hand and value stay.
+    internal long PackagesToOpenFor(long looseQuantity)
+    {
+        if (!PackagingConfirmed || looseQuantity <= AvailableLooseBaseQuantity) return 0;
+        var conversion = StockPackagingConversion!.Value;
+        var count = (looseQuantity - AvailableLooseBaseQuantity + conversion - 1) / conversion;
+        return count <= AvailableWholeBaseQuantity / conversion ? count : 0;
+    }
+
+    private void OpenPackagesFor(long looseQuantity)
+    {
+        var count = PackagesToOpenFor(looseQuantity);
+        if (count > 0) OpenPackages(count);
+    }
+
     private void InvalidatePackaging() { WholePackageCount = null; LooseBaseQuantity = null; }
+
+    internal LotBalanceChange AdjustCount(long delta, decimal? unitCost, long? whole, long? loose)
+    {
+        var packaging = StockPackagingId;
+        var conversion = StockPackagingConversion;
+        if (whole.HasValue || loose.HasValue)
+        {
+            if (!PackagingConfirmed || whole is null or < 0 || loose is null or < 0
+                || (decimal)whole * conversion + loose != (decimal)QuantityOnHand + delta
+                || (decimal)whole * conversion < WholeReservedBaseQuantity
+                || loose < QuantityReserved - WholeReservedBaseQuantity)
+                throw new DomainException("Số đếm bao nguyên và hàng lẻ không hợp lệ hoặc thấp hơn số đang giữ.");
+        }
+        var change = delta > 0 ? Increase(delta, unitCost ?? AverageUnitCost
+            ?? throw new DomainException("Cần giá vốn khi tăng tồn lô trống.")) : DecreaseAtAverageCost(-delta, false);
+        if (whole.HasValue)
+        {
+            StockPackagingId = packaging; StockPackagingConversion = conversion;
+            WholePackageCount = whole; LooseBaseQuantity = loose;
+        }
+        return change;
+    }
 
     private void EnsurePackagingQuantity(long quantity, InventoryPackagingKind kind, bool reserved)
     {
@@ -73,7 +111,7 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         if (quantity > available || (kind == InventoryPackagingKind.Whole && quantity % StockPackagingConversion!.Value != 0))
             throw new DomainException(kind == InventoryPackagingKind.Whole
                 ? "Không đủ bao nguyên khả dụng hoặc số lượng không khớp quy cách bao."
-                : "Không đủ hàng lẻ khả dụng. Nhân viên cần xác nhận mở bao trước khi bán.");
+                : "Không đủ hàng lẻ và bao nguyên khả dụng để bán lẻ.");
     }
 
     public long AvailableQuantity => QuantityOnHand - QuantityReserved;
@@ -85,6 +123,7 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
     internal void Reserve(long quantity, InventoryPackagingKind kind = InventoryPackagingKind.Base)
     {
         Guard.Positive(quantity);
+        if (kind == InventoryPackagingKind.Loose) OpenPackagesFor(quantity);
         EnsurePackagingQuantity(quantity, kind, reserved: false);
 
         if (quantity > AvailableQuantity)
@@ -110,12 +149,14 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         if (kind == InventoryPackagingKind.Whole) WholeReservedBaseQuantity -= quantity;
     }
 
-    internal LotBalanceChange Increase(long quantity, decimal unitCost)
+    internal LotBalanceChange Increase(long quantity, decimal unitCost, decimal? exactTotalCost = null)
     {
         Guard.Positive(quantity);
         Guard.UnitCost(unitCost);
 
-        var totalCost = quantity * unitCost;
+        var totalCost = exactTotalCost is { } exact ? Guard.UnitCost(exact) : quantity * unitCost;
+        if (Math.Abs(totalCost - quantity * unitCost) > (quantity + 1m) * 0.0000005m)
+            throw new DomainException("Exact receipt cost must agree with the base-unit cost snapshot.");
 
         QuantityOnHand = checked(QuantityOnHand + quantity);
         TotalCostValue += totalCost;
@@ -124,9 +165,26 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         return Snapshot(quantity, unitCost, totalCost);
     }
 
+    internal LotBalanceChange ReceiveLooseStock(long quantity, decimal unitCost, decimal? exactTotalCost = null)
+    {
+        var known = PackagingConfirmed;
+        var packaging = StockPackagingId;
+        var conversion = StockPackagingConversion;
+        var whole = WholePackageCount;
+        var loose = LooseBaseQuantity;
+        var change = Increase(quantity, unitCost, exactTotalCost);
+        if (known)
+        {
+            StockPackagingId = packaging; StockPackagingConversion = conversion;
+            WholePackageCount = whole; LooseBaseQuantity = checked(loose!.Value + quantity);
+        }
+        return change;
+    }
+
     // A newly confirmed receipt explicitly declares unopened management packages.
     // Preserve known physical counts; an unknown existing remainder stays unknown.
-    internal LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion)
+    internal LotBalanceChange ReceiveWholePackages(long quantity, decimal unitCost, Guid packagingId, long conversion,
+        decimal? exactTotalCost = null)
     {
         if (packagingId == Guid.Empty || conversion <= 1 || quantity <= 0 || quantity % conversion != 0)
             throw new DomainException("Số lượng nhập bao nguyên phải khớp quy cách quản lý.");
@@ -134,7 +192,7 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
             || (PackagingConfirmed && StockPackagingId == packagingId && StockPackagingConversion == conversion);
         var whole = known ? WholePackageCount ?? 0 : 0;
         var loose = known ? LooseBaseQuantity ?? 0 : 0;
-        var change = Increase(quantity, unitCost);
+        var change = Increase(quantity, unitCost, exactTotalCost);
         if (known)
         {
             StockPackagingId = packagingId; StockPackagingConversion = conversion;
@@ -154,7 +212,9 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
             EnsurePackagingQuantity(quantity, kind, reserved: true);
         }
         var unitCost = AverageUnitCost!.Value;
-        var change = Decrease(quantity, unitCost, quantity * unitCost, fromReserved);
+        // Multiply the unrounded ratio, then store six decimals once. The last issue takes the remainder.
+        var change = Decrease(quantity, unitCost,
+            CostRounding.RoundUnitCost(TotalCostValue * quantity / QuantityOnHand), fromReserved);
         if (fromReserved)
         {
             if (kind == InventoryPackagingKind.Whole)
@@ -170,12 +230,15 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
     }
 
     // Reverses an earlier inflow at that inflow's own unit cost; only unreserved stock can leave.
-    internal LotBalanceChange DecreaseAtCost(long quantity, decimal unitCost)
+    internal LotBalanceChange DecreaseAtCost(long quantity, decimal unitCost, decimal? exactTotalCost = null)
     {
         Guard.Positive(quantity);
         Guard.UnitCost(unitCost);
         EnsureCanDecrease(quantity, fromReserved: false);
-        var change = Decrease(quantity, unitCost, quantity * unitCost, fromReserved: false);
+        var total = exactTotalCost is { } exact ? Guard.UnitCost(exact) : quantity * unitCost;
+        if (Math.Abs(total - quantity * unitCost) > (quantity + 1m) * 0.0000005m)
+            throw new DomainException("Reversed cost must agree with the original cost snapshot.");
+        var change = Decrease(quantity, unitCost, total, fromReserved: false);
         InvalidatePackaging();
         return change;
     }

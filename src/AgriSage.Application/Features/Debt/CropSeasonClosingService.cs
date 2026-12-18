@@ -25,7 +25,7 @@ public sealed class CropSeasonClosingService(
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private static readonly OrderStatus[] OpenOrderStatuses =
-        [OrderStatus.PendingConfirmation, OrderStatus.Confirmed, OrderStatus.Preparing, OrderStatus.ReadyForFulfillment, OrderStatus.PartiallyFulfilled];
+        [OrderStatus.PendingConfirmation, OrderStatus.OutForDelivery, OrderStatus.Confirmed, OrderStatus.Preparing, OrderStatus.ReadyForFulfillment, OrderStatus.PartiallyFulfilled];
 
     private DateOnly Today => BusinessCalendar.Today(clock.UtcNow);
 
@@ -208,6 +208,7 @@ public sealed class CropSeasonClosingService(
             {
                 Id = g.Key,
                 Originated = g.Sum(x => x.Entry.OriginalAmount),
+                Interest = g.Sum(x => x.Entry.InterestAmount + x.Entry.OverdueInterestAmount),
                 Outstanding = g.Sum(x => x.Entry.OutstandingAmount),
                 CarriedOver = g.Sum(x => x.Entry.CollectionCropSeasonId != x.Entry.OriginCropSeasonId ? x.Entry.OutstandingAmount : 0m),
                 Entries = g.Count(),
@@ -247,7 +248,7 @@ public sealed class CropSeasonClosingService(
             return (new SeasonOriginFigures(o?.Originated ?? 0, Sum(DebtTransactionType.Payment), Sum(DebtTransactionType.Return),
                     Sum(DebtTransactionType.AdjustmentOut, a => a is null || !cancels.Contains(a.Value)),
                     Sum(DebtTransactionType.AdjustmentOut, a => a is not null && cancels.Contains(a.Value)),
-                    o?.CarriedOver ?? 0, o?.Outstanding ?? 0, o?.Entries ?? 0, customers.GetValueOrDefault(id)),
+                    o?.CarriedOver ?? 0, o?.Outstanding ?? 0, o?.Entries ?? 0, customers.GetValueOrDefault(id), o?.Interest ?? 0),
                 new SeasonCollectionFigures(c?.CarriedIn ?? 0, c?.ToCollect ?? 0, c?.Open ?? 0));
         });
     }

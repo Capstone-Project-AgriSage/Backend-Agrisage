@@ -171,6 +171,9 @@ public sealed class ReceiptToStocktakeEndToEndTests(StaffHttpTests.StaffApiFacto
     internal static MultipartFormDataContent Form(Guid supplierId, byte[] sheet)
     {
         var form = new MultipartFormDataContent { { new StringContent(supplierId.ToString()), "supplierId" } };
+        form.Add(new StringContent(Guid.NewGuid().ToString()), "idempotencyKey");
+        form.Add(new StringContent("true"), "confirmNewDelivery");
+        form.Add(new StringContent("Confirmed separate test delivery"), "newDeliveryReason");
         var file = new ByteArrayContent(sheet);
         file.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         form.Add(file, "file", "nhap-kho.xlsx");

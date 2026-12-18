@@ -178,6 +178,13 @@ public static class DependencyInjection
             client.BaseAddress = new Uri(GeminiDiagnosisClient.BaseUrl);
             client.Timeout = TimeSpan.FromSeconds(AiProviderSetting.MaxTimeoutSeconds + 10);
         });
+        // The photo check in front of a crop model (D22): Gemini, bounded by GeminiPhotoCheck.MaxTimeoutSeconds per call.
+        services.AddHttpClient<GeminiPhotoCheck>(client =>
+        {
+            client.BaseAddress = new Uri(GeminiDiagnosisClient.BaseUrl);
+            client.Timeout = TimeSpan.FromSeconds(GeminiPhotoCheck.MaxTimeoutSeconds + 10);
+        });
+        services.AddScoped<IAiPhotoCheck>(provider => provider.GetRequiredService<GeminiPhotoCheck>());
         services.AddHttpClient<GeminiConnectionTester>(client =>
         {
             client.BaseAddress = new Uri(GeminiDiagnosisClient.BaseUrl);

@@ -202,6 +202,21 @@ public class CustomersDatabaseTests
     }
 
     [RealDbFact]
+    public async Task Group_list_shows_active_groups_before_inactive_ones()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var e = await PrepareAsync(session);
+        var marker = Tag();
+        var inactive = await e.Groups.CreateAsync(new(Tag(), $"{marker} inactive", Priority: 1), Token);
+        var active = await e.Groups.CreateAsync(new(Tag(), $"{marker} active", Priority: 5), Token);
+        await e.Groups.SetActiveAsync(inactive.Id, false, Token);
+
+        var page = await e.Groups.ListAsync(new() { Search = marker }, Token);
+
+        Assert.Equal([active.Id, inactive.Id], page.Items.Select(g => g.Id).ToArray());
+    }
+
+    [RealDbFact]
     public async Task Missing_customer_and_foreign_store_group_are_refused()
     {
         await using var session = await RealDb.Session.StartAsync();

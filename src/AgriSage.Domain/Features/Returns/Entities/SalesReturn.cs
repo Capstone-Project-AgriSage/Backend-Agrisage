@@ -28,7 +28,8 @@ public sealed class SalesReturn : SoftDeletableEntity
         Guid requestedBy,
         DateTimeOffset requestedAt,
         string? reasonSummary = null,
-        string? note = null)
+        string? note = null,
+        string? evidenceImageUrl = null)
     {
         StoreId = order.StoreId;
         OrderId = order.Id;
@@ -38,6 +39,7 @@ public sealed class SalesReturn : SoftDeletableEntity
         RequestedAt = requestedAt;
         ReasonSummary = reasonSummary;
         Note = note;
+        EvidenceImageUrl = evidenceImageUrl;
         Status = SalesReturnStatus.Requested;
     }
 
@@ -86,6 +88,9 @@ public sealed class SalesReturn : SoftDeletableEntity
     public decimal TotalDebtAdjustment { get; private set; }
 
     public string? Note { get; private set; }
+
+    // The customer's photo at request time lets the store assess the return before approving it.
+    public string? EvidenceImageUrl { get; private set; }
 
     public string CollectionMethod { get; private set; } = "STORE_DROP_OFF";
     public string? PickupRecipientName { get; private set; }
@@ -391,6 +396,31 @@ public sealed class SalesReturn : SoftDeletableEntity
         RecalculateReturnAmount();
     }
 
+    // A packaging may be split across FEFO lots or several returns. Allocate the difference of
+    // cumulative rounded values, so splitting cannot refund more than the actual selling price.
+    public void AllocateInventoryCost(Guid itemId, decimal value)
+    {
+        EnsureStatus(SalesReturnStatus.Received);
+        GetItem(itemId).AllocateInventoryCost(value);
+    }
+
+    public void AllocateAcceptedValues(IReadOnlyDictionary<Guid, (long Quantity, decimal Value)> settled)
+    {
+        EnsureStatus(SalesReturnStatus.Received);
+        foreach (var group in ActiveItems.Where(i => i.IsAccepted).GroupBy(i => i.OrderItemId))
+        {
+            var (quantity, value) = settled.GetValueOrDefault(group.Key);
+            foreach (var item in group.OrderBy(i => i.Id))
+            {
+                quantity = checked(quantity + item.ReturnedBaseQuantity);
+                var cumulative = CostRounding.RoundMoney(quantity * item.SellingUnitPriceSnapshot / item.ConversionToBaseSnapshot);
+                item.AllocateReturnValue(cumulative - value);
+                value = cumulative;
+            }
+        }
+        RecalculateReturnAmount();
+    }
+
     // Records the settlement once: unpaid attributable debt is reduced first (amount calculated by the
     // Application), the already-paid remainder is refunded, so each returned value is compensated exactly once.
     public void CompleteInspection(Guid inspectedBy, DateTimeOffset inspectedAt, decimal debtAdjustmentAmount)
@@ -560,7 +590,25 @@ public sealed class SalesReturn : SoftDeletableEntity
         ActiveRefunds.SingleOrDefault(r => r.Id == refundId)
         ?? throw new DomainException($"Refund '{refundId}' was not found on sales return '{ReturnNumber}'.");
 
-    private void RecalculateReturnAmount() => TotalReturnAmount = ActiveItems.Sum(i => i.ReturnValue);
+    private void RecalculateReturnAmount()
+    {
+        if (Status == SalesReturnStatus.Requested)
+        {
+            foreach (var group in ActiveItems.GroupBy(i => i.OrderItemId))
+            {
+                long quantity = 0;
+                decimal value = 0;
+                foreach (var item in group.OrderBy(i => i.Id))
+                {
+                    quantity = checked(quantity + item.ReturnedBaseQuantity);
+                    var cumulative = CostRounding.RoundMoney(quantity * item.SellingUnitPriceSnapshot / item.ConversionToBaseSnapshot);
+                    item.AllocateReturnValue(cumulative - value);
+                    value = cumulative;
+                }
+            }
+        }
+        TotalReturnAmount = ActiveItems.Sum(i => i.ReturnValue);
+    }
 
     private void MarkResolutionStep()
     {

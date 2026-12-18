@@ -30,6 +30,7 @@ internal sealed class DeliveryConfiguration : EntityConfiguration<Delivery>
         builder.Ignore(delivery => delivery.RemainingBaseQuantity);
 
         builder.HasReference<Delivery, Store>(delivery => delivery.StoreId);
+        builder.HasReference<Delivery, AgriSage.Domain.Features.Inventory.Entities.StockMovement>(d => d.IssueStockMovementId);
         builder.HasReference<Delivery, Order>(delivery => delivery.OrderId);
         builder.HasOne(delivery => delivery.AssignedToMember).WithMany().HasForeignKey(delivery => delivery.AssignedToMemberId);
         builder.HasUserReference(delivery => delivery.CreatedBy);

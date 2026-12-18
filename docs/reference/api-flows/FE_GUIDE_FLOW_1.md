@@ -1,5 +1,10 @@
 # Hướng dẫn FE tích hợp API — Luồng 1: Bán hàng tại quầy
 
+POS giảm giá (2026-12-10): thay Sửa giá bằng panel Giảm giá ngay trong cột đơn đang soạn của POS, không dùng popup. Gửi `discount { type: PERCENT | AMOUNT,
+value, reason }` trong mỗi dòng; không gửi giá bán mới. AMOUNT là số tiền giảm mỗi đơn vị bán.
+Đọc `GET /api/counter-sales/discount-policy` để hiển thị giới hạn. Chỉ STORE_OWNER có ô cấu hình
+ngay trong panel và được gọi PUT cùng route; không mở popup cấu hình riêng. Nhân viên chỉ đọc giới hạn.
+
 Viết cho: đội FE (React) của các app **Bán hàng (Sales staff)**, **Đại lý (Agent)** và **Admin**. Tài liệu chỉ nói về luồng 1 (bán hàng tại quầy):
 luồng nghiệp vụ, các màn hình **cần có để thể hiện đúng luồng**, và API của từng màn.
 
@@ -891,3 +896,13 @@ export interface ProblemDetails { title: string; status: number; detail?: string
 Bộ lọc lịch sử hóa đơn: `fromDate`/`toDate` (ngày lập theo giờ Việt Nam, gồm cả hai đầu), `minAmount`/`maxAmount` (tổng tiền gồm hai đầu), `hasCustomerEmail` (true/false) và `emailStatus` (NOT_SENT/SENDING/SENT/FAILED/UNKNOWN). Tất cả kết hợp với `search`/`orderId` ở API trước phân trang; thay đổi bộ lọc đưa về trang 1. `InvoiceListItem.emailStatus` là trạng thái lần gửi gần nhất, NOT_SENT khi chưa từng gửi; không suy ra từ email khách hàng hoặc lịch sử gửi cũ. Giá trị/khoảng không hợp lệ trả 400. Các trường đều tùy chọn; không có thay đổi schema.
 
 Xem [INVOICES.md](INVOICES.md) cho hợp đồng API và migration. Hóa đơn có mã INV riêng, snapshot và PDF được lưu vào database. Bán nhanh tự tạo hóa đơn sau khi bán thành công dù chọn không in; lỗi tạo hóa đơn không được hiểu là lỗi bán hàng và không được gọi lại API bán hàng. Từ chi tiết đơn hoàn thành có thể tạo/mở hóa đơn. Mục Hóa đơn bán hàng hỗ trợ tìm kiếm, phân trang, in, tải lại PDF và gửi email kèm lịch sử. Dùng quyền INVOICES.READ, INVOICES.CREATE, INVOICES.SEND_EMAIL. Khi gửi email, giữ nguyên requestId để thử lại sau lỗi mạng; chỉ tạo requestId mới khi người dùng chủ động gửi lại.
+
+
+### POS packaging stock (2026-12-14)
+
+When selecting a POS product, call `GET /api/counter-sales/products/{storeProductId}` with
+`COUNTER_SALES.PREVIEW`. Response: `{ product: PublicProductResponse, stock:
+[{ productPackagingId, availableQuantity, hasUnconfirmedLots }] }`.
+Render each packaging's server-provided count; do not call `/api/inventory/lots`, paginate lots or
+calculate availability in the browser. No `INVENTORY.READ` grant is needed. Product lists continue to
+use the public catalog. Every selection fetches fresh availability; preview/checkout remains authoritative.

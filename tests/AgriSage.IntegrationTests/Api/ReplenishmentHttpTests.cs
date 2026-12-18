@@ -146,6 +146,19 @@ public class ReplenishmentHttpTests : IClassFixture<StaffHttpTests.StaffApiFacto
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("OTHER", null, null)]
+    [InlineData("MIN_MAX", -1L, null)]
+    [InlineData("MIN_MAX", null, -1L)]
+    [InlineData("MIN_MAX", 30L, 20L)]
+    public async Task Invalid_fixed_preview_is_rejected_before_database_access(string method, long? minimum, long? target)
+    {
+        using var client = Client(factory, "STORE_OWNER");
+        using var response = await client.PostAsJsonAsync($"/api/inventory/replenishment/{Guid.NewGuid()}/preview",
+            new ReplenishmentPreviewRequest(7, 0, 14, Method: method, MinStockLevelBase: minimum, TargetStockLevelBase: target), Token);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
     [Fact]
     public async Task Revoked_planning_read_blocks_sales_and_a_grant_never_admits_delivery_staff()
     {

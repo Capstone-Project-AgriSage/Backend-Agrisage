@@ -81,7 +81,7 @@ public class ReceivingDatabaseTests
             Suppliers = new SupplierService(Context, errors);
             var confirmer = new GoodsReceiptConfirmer(Context, Locks, user, clock, errors, new AuditTrail(Context, user, clock));
             Receipts = new GoodsReceiptService(Context, Locks, user, clock, errors, confirmer);
-            Import = new GoodsReceiptImportService(Context, Locks, clock, new ClosedXmlReceiptSpreadsheet(), Receipts);
+            Import = new GoodsReceiptImportService(Context, Locks, clock, new ClosedXmlReceiptSpreadsheet(), Receipts, user, audit: new AuditTrail(Context, user, clock));
             Inventory = new InventoryService(Context, clock, Locks);
             Products = new ProductService(Context, errors);
             StoreProducts = new StoreProductService(Context, errors);
@@ -823,15 +823,15 @@ public class ReceivingDatabaseTests
         await env.StoreProducts.UpdateAsync(stocked.StoreProductId, new UpdateStoreProductRequest(storeSku, null), Token);
 
         var draft = await env.Import.ImportAsync(
-            new ReceiptImportRequest(supplier.Id, SupplierInvoiceNumber: "HD-001"),
+            new ReceiptImportRequest(supplier.Id, SupplierInvoiceNumber: "HD-001", IdempotencyKey: Guid.NewGuid(), ConfirmNewDelivery: true, NewDeliveryReason: "Confirmed test delivery"),
             Sheet(
                 [storeSku.ToLowerInvariant(), "BOX", 2, 120_000, "LOT-A", Date(Today.AddYears(1)), Date(Today.AddMonths(-1))],
-                [stocked.Product.Sku, "Box", 1, 60_000.5, "lot-a ", $"{Today.AddYears(1):dd/MM/yyyy}"]),
+                [stocked.Product.Sku, "Box", 1, 60_001, "lot-a ", $"{Today.AddYears(1):dd/MM/yyyy}"]),
             Token);
 
         Assert.Equal(("DRAFT", "EXCEL_TEMPLATE", "HD-001"), (draft.Status, draft.SourceType, draft.SupplierInvoiceNumber));
         Assert.Equal(2, draft.Items.Count);
-        Assert.Equal(300_000.5m, draft.TotalAmount);
+        Assert.Equal(300_001m, draft.TotalAmount);
         Assert.Equal(
             "nhap-kho.xlsx",
             await env.Context.GoodsReceipts.Where(r => r.Id == draft.Id).Select(r => r.SourceFileName).SingleAsync(Token));
@@ -859,7 +859,7 @@ public class ReceivingDatabaseTests
             Sheet(
                 [sku, "Box", 1, 10_000, "LOT-A", expiry],
                 [sku.ToLowerInvariant(), "box", 1, 10_000, "lot-a ", expiry],
-                [sku, "Box", 2, 10_000, "LOT-B", expiry, Date(Today.AddDays(-1))]),
+                [sku, "Box", 2, 10_000, "LOT-B", expiry, Date(Today.AddDays(1))]),
             Token);
 
         Assert.Equal((3, 0, 0m), (preview.RowCount, preview.ValidRowCount, preview.SubtotalAmount));
@@ -876,8 +876,8 @@ public class ReceivingDatabaseTests
         await using var env = await PrepareAsync(session);
         var supplier = await NewSupplierAsync(env);
         var stocked = await NewStockedProductAsync(env);
-        var request = new ReceiptImportRequest(supplier.Id, SupplierInvoiceNumber: "HD-RETRY");
-        var duplicateInvoice = request with { SupplierInvoiceNumber = " hd-retry " };
+        var request = new ReceiptImportRequest(supplier.Id, SupplierInvoiceNumber: "HD-RETRY", SupplierDeliveryReference: "DO-RETRY", IdempotencyKey: Guid.NewGuid(), ConfirmNewDelivery: true, NewDeliveryReason: "Confirmed test delivery");
+        var duplicateInvoice = request with { SupplierInvoiceNumber = " hd-retry ", IdempotencyKey = Guid.NewGuid() };
         var expiry = Date(Today.AddMonths(1));
         ReceiptImportFile Workbook(int count) =>
             Sheet([stocked.Product.Sku, "Box", count, 10_000, "LOT-A", expiry]);
@@ -914,7 +914,7 @@ public class ReceivingDatabaseTests
             [stocked.Product.Sku, "Box", 1, 10_000, null, Date(Today.AddYears(1))]);
 
         var rejected = await Assert.ThrowsAsync<BusinessRuleException>(
-            () => env.Import.ImportAsync(new ReceiptImportRequest(supplier.Id), file, Token));
+            () => env.Import.ImportAsync(new ReceiptImportRequest(supplier.Id, IdempotencyKey: Guid.NewGuid(), ConfirmNewDelivery: true, NewDeliveryReason: "Confirmed test delivery"), file, Token));
 
         Assert.Contains("1 of 2 rows", rejected.Message);
         var error = Assert.Single(Assert.Single(rejected.Errors!, pair => pair.Key == "row 3").Value);

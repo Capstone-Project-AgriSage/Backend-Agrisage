@@ -179,7 +179,7 @@ public sealed class PurchasePlanLine : BaseEntity
         PurchaseQuantity = quantity;
         ConversionToBase = conversion;
         OrderedBaseQuantity = checked(quantity * conversion);
-        EstimatedUnitCost = estimatedUnitCost;
+        EstimatedUnitCost = estimatedUnitCost is { } cost ? CostRounding.RoundPurchasePrice(cost) : null;
     }
 
     public Guid PurchasePlanId { get; private set; }

@@ -6,7 +6,7 @@ namespace AgriSage.Application.Features.Deliveries;
 // FLOW_2 §7–9 (tasks F2.5–F2.7): delivery notes, attempts, incidents, Farmer tracking and the delivery report.
 // Quantities: plannedQuantity = packaging units; every …BaseQuantity = inventory base units.
 
-public sealed record DeliveryItemRequest(Guid OrderItemId, long PlannedQuantity);
+public sealed record DeliveryItemRequest(Guid OrderItemId, long PlannedQuantity, IReadOnlyList<LotQuantityRequest>? Lots = null);
 
 // DeliveryAddress null = snapshot of the order's address.
 public sealed record CreateDeliveryRequest(
@@ -14,7 +14,9 @@ public sealed record CreateDeliveryRequest(
     IReadOnlyList<DeliveryItemRequest> Items,
     DeliveryAddressRequest? DeliveryAddress = null,
     DateTimeOffset? ScheduledAt = null,
-    string? Note = null);
+    string? Note = null,
+    Guid? AssignedToUserId = null,
+    Guid? OperationKey = null);
 
 public sealed record AssignDeliveryRequest(Guid AssignedToUserId);
 
@@ -123,7 +125,20 @@ public sealed record DeliveryResponse(
     string? CancelReason,
     IReadOnlyList<DeliveryItemResponse> Items,
     IReadOnlyList<DeliveryAttemptResponse> Attempts,
-    DeliveryCashRefundResponse? CashRefund = null);
+    DeliveryCashRefundResponse? CashRefund = null,
+    DeliveryExchangeResponse? Exchange = null,
+    AgriSage.Application.Features.Payments.DeliveryPaymentInfo? Payment = null,
+    Guid? IssueStockMovementId = null,
+    DateTimeOffset? StockReturnedAt = null);
+
+// A one-trip exchange at home (EXCHANGES.md, 2026-12-07): the old goods the driver takes back, the cash to hand over (0 when
+// none), and who may decide on the video call (store owners and sales staff). Complete the attempt with every item
+// delivered + exchangeDecidedBy, or with nothing delivered, failureReasonCode EXCHANGE_REFUSED, a note, a photo and
+// exchangeDecidedBy.
+public sealed record DeliveryExchangeResponse(Guid ExchangeId, string ReturnNumber,
+    IReadOnlyList<DeliveryExchangeItemResponse> OldItems, decimal CashAtDoor, IReadOnlyList<DeliveryExchangeDeciderResponse> Deciders);
+public sealed record DeliveryExchangeItemResponse(string ProductName, string PackagingName, long Quantity);
+public sealed record DeliveryExchangeDeciderResponse(Guid UserId, string FullName, string Role);
 
 // The cash the driver hands over with the replacement of an AT_HOME exchange (EXCHANGES.md, exchange at home).
 public sealed record DeliveryCashRefundResponse(Guid RefundId, string RefundNumber, decimal Amount, string Status);
@@ -144,7 +159,10 @@ public sealed record CompleteAttemptRequest(
     string? Note = null,
     // Only for a delivery carrying a PENDING cash refund (DeliveryResponse.cashRefund): confirmed handover + signature.
     bool? CashHandedOver = null,
-    string? SignatureImageUrl = null);
+    string? SignatureImageUrl = null,
+    // One-trip exchange: the store owner or sales staff member who checked the old goods on the video call.
+    Guid? ExchangeDecidedBy = null,
+    decimal CodCashCollected = 0);
 
 public sealed record CancelAttemptRequest(string Reason);
 

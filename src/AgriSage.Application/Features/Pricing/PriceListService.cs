@@ -373,7 +373,7 @@ public sealed class PriceListService(
     }
 
     private static decimal? PackagingCost(Dictionary<Guid, decimal> costs, Guid productId, long conversion) =>
-        costs.TryGetValue(productId, out var cost) ? decimal.Round(cost * conversion, 2, MidpointRounding.AwayFromZero) : null;
+        costs.TryGetValue(productId, out var cost) ? cost * conversion : null;
 
     private async Task<Dictionary<(Guid, Guid), decimal?>> GetDefaultPricesAsync(Guid storeId, IReadOnlyCollection<Guid> productIds, CancellationToken token)
     {

@@ -32,7 +32,7 @@ public sealed class CreditDebtDatabaseTests
         using var s = e.Scope(); var services = s.ServiceProvider; var db = services.GetRequiredService<AgriSageDbContext>();
         var check = services.GetRequiredService<ICreditEligibilityService>();
         Assert.True((await check.CheckAsync(e.FarmerId, 20_000_000, Token)).Eligible);
-        Assert.Equal("INSUFFICIENT_CREDIT", (await check.CheckAsync(e.FarmerId, 20_000_000.01m, Token)).ReasonCode);
+        Assert.Equal("INSUFFICIENT_CREDIT", (await check.CheckAsync(e.FarmerId, 20_000_001m, Token)).ReasonCode);
         Assert.Equal("CUSTOMER_NOT_FOUND", (await check.CheckAsync(Guid.NewGuid(), 1, Token)).ReasonCode);
         var user = await db.Users.SingleAsync(u => u.Id == e.FarmerUserId, Token); user.ChangeStatus(UserStatus.Locked);
         await db.SaveChangesAsync(Token);
@@ -140,7 +140,7 @@ public sealed class CreditDebtDatabaseTests
         using (var s = e.Scope())
         {
             var bank = s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>();
-            var pending = await bank.RecordAsync(new(e.FarmerId, 3_000_000, Reference: "bank-ref"), Token); paymentId = pending.Id;
+            var pending = await bank.RecordAsync(new(e.FarmerId, 3_000_000, Reference: "bank-ref", BankTransactionCode: "BANK-REF"), Token); paymentId = pending.Id;
             var rejected = await bank.RecordAsync(new(e.FarmerId, 1_000_000), Token);
             await bank.RejectAsync(rejected.Id, new("Wrong reference"), Token);
             Assert.Equal(10_000_000, (await s.ServiceProvider.GetRequiredService<IDebtService>().AccountAsync(e.FarmerId, Token)).CurrentBalance);
@@ -158,7 +158,7 @@ public sealed class CreditDebtDatabaseTests
     {
         await using var e = await CreditTestDatabase.StartAsync(Token); await e.FulfillAsync(5, Token);
         Guid id;
-        using (var s = e.Scope()) id = (await s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>().RecordAsync(new(e.FarmerId, 4_000_000), Token)).Id;
+        using (var s = e.Scope()) id = (await s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>().RecordAsync(new(e.FarmerId, 4_000_000, BankTransactionCode: "BANK-ROLLBACK"), Token)).Id;
         using (var s = e.Scope()) await s.ServiceProvider.GetRequiredService<IPaymentService>().ReceiveCashAsync(new("DEBT_REPAYMENT", 2_000_000, FarmerProfileId: e.FarmerId), Token);
         using (var s = e.Scope()) await Assert.ThrowsAsync<BusinessRuleException>(() => s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>().ConfirmAsync(id, Token));
         using var verify = e.Scope(); var p = await verify.ServiceProvider.GetRequiredService<IPaymentService>().GetAsync(id, Token);
@@ -166,7 +166,7 @@ public sealed class CreditDebtDatabaseTests
         Assert.Equal(3_000_000, (await verify.ServiceProvider.GetRequiredService<IDebtService>().AccountAsync(e.FarmerId, Token)).CurrentBalance);
     }
     [CreditDbFact]
-    public async Task Due_today_is_not_overdue_and_overdue_debt_never_blocks_credit_by_itself()
+    public async Task Due_today_is_not_overdue_and_overdue_debt_blocks_credit()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token); await e.FulfillAsync(5, Token);
         using var s = e.Scope(); var db = s.ServiceProvider.GetRequiredService<AgriSageDbContext>();
@@ -175,18 +175,20 @@ public sealed class CreditDebtDatabaseTests
         Assert.False((await service.EntryAsync(entry.Id, Token)).IsOverdue);
         e.Clock.UtcNow = e.Clock.UtcNow.AddDays(1);
         Assert.Equal(1, (await service.EntryAsync(entry.Id, Token)).OverdueDays);
-        // CS-10 (approved policy): the system never blocks or limits credit because a debt is overdue; only the owner suspends or
-        // blocks, by hand and with a reason. Overdue debt still counts against the limit, and running out of it is reported as
-        // "insufficient credit" with the remaining amount, never as an overdue or locked customer.
+        // Policy of 2026-12-15 (replaces CS-10): overdue debt refuses new credit, also for a debt made before the credit plans,
+        // and it is named as the reason even when the limit would be exceeded too. Since 2026-12-18 only past the store's
+        // overdue_credit_block_days (default 7): one day late still buys on credit, eight days late does not.
         var eligibility = s.ServiceProvider.GetRequiredService<ICreditEligibilityService>();
+        Assert.True((await eligibility.CheckAsync(e.FarmerId, 1, Token)).Eligible);
+        e.Clock.UtcNow = e.Clock.UtcNow.AddDays(7);
         var within = await eligibility.CheckAsync(e.FarmerId, 1, Token);
-        Assert.True(within.Eligible);
-        Assert.Equal("ELIGIBLE", within.ReasonCode);
+        Assert.False(within.Eligible);
+        Assert.Equal("OVERDUE_DEBT", within.ReasonCode);
         Assert.True(within.HasOverdueDebt);
         Assert.Equal(5_000_000, within.OverdueAmount);
         var over = await eligibility.CheckAsync(e.FarmerId, within.AvailableCredit + 1, Token);
         Assert.False(over.Eligible);
-        Assert.Equal("INSUFFICIENT_CREDIT", over.ReasonCode);
+        Assert.Equal("OVERDUE_DEBT", over.ReasonCode);
         Assert.Equal(within.AvailableCredit, over.AvailableCredit);
         var dashboard = await service.DashboardAsync(Token);
         Assert.Equal(5_000_000, dashboard.TotalOverdueDebt); Assert.Single(dashboard.OverdueDebts);

@@ -16,6 +16,8 @@ public interface IPaymentService
 
     Task<PagedResult<PaymentListItem>> ListAsync(PaymentListRequest request, CancellationToken cancellationToken);
 
+    Task<PaymentListSummary> SummaryAsync(PaymentListRequest request, CancellationToken cancellationToken);
+
     Task<PaymentResponse> GetAsync(Guid id, CancellationToken cancellationToken);
 
     Task<OrderPaymentSummary> GetOrderSummaryAsync(Guid orderId, CancellationToken cancellationToken);
@@ -44,6 +46,11 @@ public sealed class PaymentService(
         var now = clock.UtcNow;
 
         await using var transaction = await context.BeginTransactionAsync(cancellationToken);
+        await locks.LockStoreAsync(storeId, cancellationToken);
+        var replay = request.OperationKey is { } key
+            ? new FinancialWriteReplay<CashPaymentRequest>(context, storeId, actorId, "CASH_PAYMENT", key, request) : null;
+        if (replay is not null && await replay.FindAsync(cancellationToken) is { } previous)
+            return await queries.GetAsync(previous.ResultId, null, cancellationToken);
 
         Payment payment;
         if (paymentContext == PaymentContext.OrderPayment)
@@ -51,16 +58,18 @@ public sealed class PaymentService(
             var orderId = request.OrderId ?? throw new BusinessRuleException("An ORDER_PAYMENT needs an orderId.");
             await locks.LockOrderAsync(orderId, cancellationToken);
 
-            var order = await context.Orders.FirstOrDefaultAsync(o => o.Id == orderId && o.StoreId == storeId, cancellationToken)
+            var order = await context.Orders.Include(o => o.Items).FirstOrDefaultAsync(o => o.Id == orderId && o.StoreId == storeId, cancellationToken)
                 ?? throw new NotFoundException("Order", orderId);
 
-            if (order.Status is OrderStatus.Cancelled or OrderStatus.PartiallyCancelled or OrderStatus.Completed)
+            if (order.Status is OrderStatus.Cancelled or OrderStatus.PartiallyCancelled
+                || order.Status == OrderStatus.Completed && !await AgriSage.Application.Features.Exchanges.CounterExchangePayments.CanCollectAsync(context, order, cancellationToken))
             {
                 throw new BusinessRuleException(
                     $"Order '{order.OrderNumber}' is {EnumText.Format(order.Status)}; it cannot take a payment.");
             }
 
-            var remaining = order.TotalAmount - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
+            var payable = order.TotalAmount - order.Items.Where(i => !i.IsDeleted).Sum(i => i.CancelledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+            var remaining = payable - await ledger.GetPaidAmountAsync(order.Id, cancellationToken);
             if (request.Amount > remaining)
             {
                 throw new BusinessRuleException(
@@ -69,6 +78,8 @@ public sealed class PaymentService(
 
             payment = await NewPaidPaymentAsync(storeId, PaymentContext.OrderPayment, request, order.FarmerProfileId, order.Id, actorId, now, cancellationToken);
             await allocator.AllocateAsync(payment, order, null, actorId, cancellationToken);
+            if (order.Status == OrderStatus.Completed)
+                await ledger.ConsumeAsync(order.Id, request.Amount, cancellationToken);
         }
         else
         {
@@ -96,6 +107,7 @@ public sealed class PaymentService(
         audit.Record(
             "PAYMENT_RECEIVED", "PAYMENT", payment.Id, storeId, null,
             new { payment.PaymentNumber, paymentContext = EnumText.Format(payment.PaymentContext), method = "CASH", payment.Amount, payment.OrderId, farmerProfileId = payment.PayerFarmerProfileId });
+        replay?.Record(payment.Id, now);
         await SaveAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
@@ -104,6 +116,9 @@ public sealed class PaymentService(
 
     public Task<PagedResult<PaymentListItem>> ListAsync(PaymentListRequest request, CancellationToken cancellationToken) =>
         queries.ListAsync(request, null, cancellationToken);
+
+    public Task<PaymentListSummary> SummaryAsync(PaymentListRequest request, CancellationToken cancellationToken) =>
+        queries.SummaryAsync(request, null, cancellationToken);
 
     public Task<PaymentResponse> GetAsync(Guid id, CancellationToken cancellationToken) =>
         queries.GetAsync(id, null, cancellationToken);

@@ -30,7 +30,7 @@ public sealed record CropSeasonRolledOverEntry(Guid EntryId, string EntryNumber,
 
 // Reason: NOT_FOUND (not a debt entry of this store), NOT_IN_SEASON (not collected in the source season), NOTHING_OWED,
 // DISPUTED, NOT_LATER (its due date is not before the target season's), NEEDS_OWNER (Sale staff past the store's rollover
-// limit), EXCEEDS_TOTAL_EXTENSION (past the total extension limit without the owner's override).
+// limit), EXCEEDS_TOTAL_EXTENSION / EXCEEDS_ROLLOVER_EXTENSION (past the corresponding limit without the owner's override).
 public sealed record CropSeasonSkippedEntry(Guid EntryId, string? EntryNumber, string Reason);
 
 public sealed record CropSeasonRolloverResponse(Guid SourceSeasonId, DebtSeasonReference TargetSeason, DateOnly NewDueDate,

@@ -177,10 +177,18 @@ One ACTIVE cart per Farmer per store; it is created on first use. Walk-in custom
 `isAvailable = false` (with a reason such as `NOT_SELLABLE`, `NO_PRICE`) when the line can no longer be
 ordered; checkout then fails with 422 until the line is removed. Available stock is **not** promised by
 the cart (it is only reserved at confirmation, F1.4), but every available line carries `stockStatus` (2026-12-06):
-the sellable stock of the store product (`SellableStock`, the advisory formula) against the base quantity of all the
-cart's lines of that product. `stockNote` is the Vietnamese text to show under a line that is not `ENOUGH`
-("Cửa hàng đã hết hàng.", "Cửa hàng chỉ còn đủ 2 Hộp 6 chai.", or, for several packagings of one product, that
-together they exceed the stock). Unavailable lines have `null`. No quantity in stock is returned beyond that note.
+the FEFO allocation of all cart lines, respecting eligible lots and whole/loose packaging, determines that status.
+`stockNote` is the Vietnamese text to show under a line that is not `ENOUGH`
+("Quy cách này hiện đã hết hàng sẵn bán.", "Cửa hàng chỉ còn đủ 2 Hộp 6 chai.", or, for several packagings of one product, that
+together they exceed the stock). Unavailable lines have `null`.
+
+Farmer purchase availability (2026-12-11): catalog detail `packagings[].availableQuantity` and cart
+`items[].availableQuantity` report the maximum purchasable quantity in that selling packaging, after reservations,
+lot eligibility and the same FEFO/whole-package/loose-unit rules as confirmation. No lot, cost or reservation details
+are public. A zero count disables purchase; the cart must refresh stock when reopened/resumed and before checkout,
+show "Hết hàng" for an exhausted line, and block its payment. Adding/increasing a cart line beyond stock returns 422;
+existing lines stay in the cart if stock later runs out. Checkout and payOS creation recheck the complete demand on
+the server, including mixed packaging variants of one product. The cart itself does not reserve stock.
 
 ---
 
@@ -611,6 +619,14 @@ evidenceImageUrl, relatedStockMovementId, reportedBy, reportedAt, resolvedBy, re
 that delivers goods while that refund is `PENDING` needs `cashHandedOver = true` and a signature (422 otherwise); the
 refund (reference = delivery number, proof = the signature) and, when its refunds are complete, the return complete in
 the attempt's transaction (locks: order → return). Other deliveries ignore both fields.
+
+**One-trip exchange at home (2026-12-07, EXCHANGES.md "settle by the original order's payment").** `DeliveryResponse`
+appends `exchange` (old goods to take back, `cashAtDoor`, `deciders`) on the delivery of a one-trip replacement.
+`CompleteAttemptRequest` appends `exchangeDecidedBy` (STORE_OWNER / SALES_STAFF user who checked the old goods on a video
+call). Exchange done = every allocation delivered in full; then the exchange's return is received, accepted, restocked
+and settled in the attempt's transaction. `failureReasonCode` gains `EXCHANGE_REFUSED` (only for these deliveries, with a
+note and a photo): the attempt fails and the delivery note, the replacement order and the exchange are cancelled in the
+same transaction (no incident is opened). Locks: replacement order → delivery → original order → return.
 
 ---
 

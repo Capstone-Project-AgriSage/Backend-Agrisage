@@ -14,6 +14,17 @@ public sealed class DeliveryProofUsage(IAgriSageDbContext context) : IProofPhoto
         var query = suffix + "?";
         var fragment = suffix + "#";
 
+        // Adjustment evidence is kept with its immutable submission audit, including rejected requests.
+        await foreach (var values in context.AuditLogs.AsNoTracking()
+            .Where(a => a.Action == "STOCK_ADJUSTMENT_SUBMITTED" && a.NewValues != null)
+            .Select(a => a.NewValues!).AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(values);
+            if (json.RootElement.TryGetProperty("evidenceImageUrl", out var image) && image.GetString() is { } url
+                && (url.EndsWith(suffix, StringComparison.Ordinal) || url.Contains(query, StringComparison.Ordinal) || url.Contains(fragment, StringComparison.Ordinal)))
+                return true;
+        }
+
         return await context.Refunds.IgnoreQueryFilters().AsNoTracking()
                    .AnyAsync(r => r.ProofFileUrl != null
                        && (r.ProofFileUrl.EndsWith(suffix) || r.ProofFileUrl.Contains(query) || r.ProofFileUrl.Contains(fragment)),
@@ -21,6 +32,10 @@ public sealed class DeliveryProofUsage(IAgriSageDbContext context) : IProofPhoto
                || await context.DeliveryAttempts.IgnoreQueryFilters().AsNoTracking()
                    .AnyAsync(a => a.ProofImageUrl != null
                        && (a.ProofImageUrl.EndsWith(suffix) || a.ProofImageUrl.Contains(query) || a.ProofImageUrl.Contains(fragment)),
+                       cancellationToken)
+               || await context.SalesReturns.IgnoreQueryFilters().AsNoTracking()
+                   .AnyAsync(r => r.EvidenceImageUrl != null
+                       && (r.EvidenceImageUrl.EndsWith(suffix) || r.EvidenceImageUrl.Contains(query) || r.EvidenceImageUrl.Contains(fragment)),
                        cancellationToken)
                || await context.SalesReturnPickups.IgnoreQueryFilters().AsNoTracking()
                    .AnyAsync(p => p.ProofImageUrl != null

@@ -72,6 +72,7 @@ public static class DependencyInjection
         services.AddScoped<IDebtReminderStartService, DebtReminderStartService>();
         services.AddScoped<DebtSmsDeliveryService>();
         services.AddScoped<IDebtRolloverService, DebtRolloverService>();
+        services.AddScoped<IDebtExtensionService, DebtExtensionService>();
         services.AddScoped<ICropSeasonClosingService, CropSeasonClosingService>();
         services.AddScoped<IBankDebtPaymentService, BankDebtPaymentService>();
         services.AddScoped<CustomerAddresses>();
@@ -93,11 +94,14 @@ public static class DependencyInjection
         services.AddScoped<ISupplierService, SupplierService>();
         services.AddScoped<GoodsReceiptConfirmer>();
         services.AddScoped<GoodsReceiptCorrections>();
+        services.AddScoped<RejectedGoodsReturns>();
+        services.AddScoped<GoodsReceiptReturns>();
         services.AddScoped<GoodsReceiptService>();
         services.AddScoped<IGoodsReceiptService>(provider => provider.GetRequiredService<GoodsReceiptService>());
         services.AddScoped<IGoodsReceiptImportService, GoodsReceiptImportService>();
         services.AddScoped<IInventoryService, InventoryService>();
         services.AddScoped<LotPackagingService>();
+        services.AddScoped<CounterDiscountPolicy>();
         services.AddScoped<InventoryPlanningData>();
         services.AddScoped<IReplenishmentService, ReplenishmentService>();
         services.AddScoped<PurchasePlanService>();
@@ -110,6 +114,7 @@ public static class DependencyInjection
         services.AddScoped<IInventoryPlanningReportService, InventoryPlanningReportService>();
         services.AddScoped<StockAdjustmentPosting>();
         services.AddScoped<IStockAdjustmentService, StockAdjustmentService>();
+        services.AddScoped<IStockAdjustmentReviewService, StockAdjustmentService>();
         services.AddScoped<IStockDisposalService, StockDisposalService>();
         services.AddScoped<StocktakeQueries>();
         services.AddScoped<IStocktakeService, StocktakeService>();
@@ -117,8 +122,10 @@ public static class DependencyInjection
         services.AddScoped<AuditTrail>();
         services.AddScoped<IPriceListService, PriceListService>();
 
+        services.AddScoped<AgriSage.Application.Features.Credit.ICreditPlanService, AgriSage.Application.Features.Credit.CreditPlanService>();
         services.AddScoped<OrderBuilder>();
         services.AddScoped<AgriSage.Application.Features.Invoices.IInvoiceService, AgriSage.Application.Features.Invoices.InvoiceService>();
+        services.AddScoped<AgriSage.Application.Features.Stores.IStoreService, AgriSage.Application.Features.Stores.StoreService>();
         services.AddScoped<OrderQueries>();
         services.AddScoped<IOrderService, OrderService>();
         services.AddScoped<OrderConfirmer>();
@@ -132,6 +139,11 @@ public static class DependencyInjection
         services.AddScoped<PayOsPaymentService>();
         services.AddScoped<IPayOsPaymentService>(sp => sp.GetRequiredService<PayOsPaymentService>());
         services.AddScoped<ICounterSaleService, CounterSaleService>();
+        services.AddScoped<CounterSaleProductService>();
+        services.AddScoped<CheckoutService>();
+        services.AddScoped<PaidOrderRecovery>();
+        services.AddScoped<CodService>();
+        services.AddScoped<DeliveryPreparationService>();
 
         services.AddScoped<ISalesReportService, SalesReportService>();
         services.AddScoped<ReportScope>();
@@ -165,11 +177,14 @@ public static class DependencyInjection
         services.AddScoped<IFulfillmentFinancialPosting, FulfillmentFinancialPosting>();
         services.AddScoped<IDebtRepaymentPosting, DebtRepaymentPosting>();
         services.AddScoped<IDebtReturnPosting, DebtReturnPosting>();
+        services.AddScoped<DebtInterestJob>();
         services.AddScoped<IOrderPrepaymentLedger, OrderPrepaymentLedger>();                      // F1.3 (real)
         services.AddScoped<IOrderPaymentCancellation, OrderPaymentCancellation>();                // F1.6 (real)
 
         services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangeService>();
         services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangeCashHandover>();
+        services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangeOneTrip>();
+        services.AddScoped<AgriSage.Application.Features.Exchanges.ExchangePaymentExpiryService>();
         services.AddScoped<ReturnSources>();
         services.AddScoped<SalesReturnQueries>();
         services.AddScoped<SalesReturnService>();

@@ -49,7 +49,11 @@ public static class InventoryQuantityReadModel
                     .OrderByDescending(u => u.IsSaleUnit).ThenBy(u => u.ConversionToBase).ThenBy(u => u.Id)
                     .Select(u => new { u.Id, u.ConversionToBase, Unit = u.Unit.Code }).FirstOrDefault()
             }).ToListAsync(token);
-        var tracked = products.Where(p => InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit) && p.Pack?.ConversionToBase > 1)
+        var confirmedProducts = await context.InventoryLots.AsNoTracking()
+            .Where(l => ids.Contains(l.StoreProductId) && l.Balance.WholePackageCount != null)
+            .Select(l => l.StoreProductId).Distinct().ToListAsync(token);
+        var tracked = products.Where(p => (InventoryDisplayUnits.MeasuredUnits.Contains(p.Unit) || confirmedProducts.Contains(p.Id))
+                && p.Pack?.ConversionToBase > 1)
             .Select(p => p.Id).ToArray();
         var lots = await context.InventoryLots.AsNoTracking().Where(l => tracked.Contains(l.StoreProductId))
             .Select(l => new { l.StoreProductId, l.Status, l.ExpiryDate, l.Balance.QuantityOnHand, l.Balance.QuantityReserved,

@@ -64,7 +64,7 @@ public class OrderValidatorTests
         Assert.NotEmpty(Errors(Walk(items: line with { StoreProductId = Guid.Empty })));
         Assert.NotEmpty(Errors(Walk(items: Line(price: 1.234m))));
         Assert.NotEmpty(Errors(Walk(items: Line(price: -1m))));
-        Assert.Empty(Errors(Walk(items: [Line(price: 0m), Line(price: 12.5m)])));
+        Assert.Empty(Errors(Walk(items: [Line(price: 0m), Line(price: 12m)])));
         Assert.NotEmpty(Errors(Walk(items: Line() with { OverrideReason = new string('r', 501) })));
     }
 

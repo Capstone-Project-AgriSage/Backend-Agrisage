@@ -41,6 +41,8 @@ public sealed class StockMovementItem : SoftDeletableChildEntity
 
     public string? Note { get; private set; }
 
+    internal void SetDraftMetadata(string metadata) => Note = metadata;
+
     // Only the draft aggregate may replace a provisional snapshot when physical stock is issued.
     internal void FinalizeDisposal(LotBalanceChange change)
     {

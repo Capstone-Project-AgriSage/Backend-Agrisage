@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Inventory;
+using AgriSage.Application.Features.Permissions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -33,6 +34,25 @@ public class StockDisposalHttpTests(StaffHttpTests.StaffApiFactory factory) : IC
     {
         using var client = Client(factory, "SALES_STAFF");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync($"/api/inventory/disposals/{Id}/confirm", null, Token)).StatusCode);
+    }
+    [Theory]
+    [InlineData(true, HttpStatusCode.Created)]
+    [InlineData(false, HttpStatusCode.Forbidden)]
+    public async Task Sales_submission_uses_separate_permission_and_never_confirms(bool granted, HttpStatusCode expected)
+    {
+        await using var app = factory.WithWebHostBuilder(b => b.ConfigureServices(s => {
+            s.RemoveAll<IStockDisposalService>(); s.AddSingleton<IStockDisposalService>(new DisposalStub());
+            s.RemoveAll<IPermissionEvaluator>(); s.AddSingleton<IPermissionEvaluator>(new SubmitPermissions(granted));
+        }));
+        using var client = Client(app, "SALES_STAFF");
+        using var response = await client.PostAsJsonAsync("/api/inventory/disposals", new CreateStockDisposalRequest(Id, 6, "EXPIRED", Guid.NewGuid()), Token);
+        Assert.Equal(expected, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync($"/api/inventory/disposals/{Id}/confirm", null, Token)).StatusCode);
+    }
+    private sealed class SubmitPermissions(bool granted) : IPermissionEvaluator
+    {
+        public Task<bool> HasAsync(string code, CancellationToken token) => Task.FromResult(granted && code == "STOCK_DISPOSALS.CREATE");
+        public Task<CurrentPermissionsResponse> CurrentAsync(CancellationToken token) => Task.FromResult(new CurrentPermissionsResponse("SALES_STAFF", null, 0, null, []));
     }
     [Fact]
     public async Task Invalid_requests_are_rejected_before_database_access()

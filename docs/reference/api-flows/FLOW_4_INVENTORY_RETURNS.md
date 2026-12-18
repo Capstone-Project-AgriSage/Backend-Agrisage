@@ -19,12 +19,19 @@ unit and converts input back to exact whole base-unit quantities before PUT. All
 quantities retain their existing meaning; unit metadata does not change historical stock or packaging conversions.
 An unconfigured target is not invented when sales history is insufficient.
 
-POST `/api/inventory/replenishment/{storeProductId}/preview` provides a read-only DEMAND_BASED
+POST `/api/inventory/replenishment/{storeProductId}/preview` provides a read-only planning
 preview for unsaved leadTimeDays (0–365), safetyStockBase (>=0), targetCoverageDays (1–90),
 and fallbackMinStockLevelBase (nullable >=0). It requires STORE_PRODUCTS.UPDATE, uses the same
 90 completed days, stock, pending receipts, seasonal targets and purchase rounding as planning,
 and returns {item, orderThresholdBaseQuantity, generatedAt, fromDate, toDate}. Disabled planning
 can be simulated without enabling it. No configuration, stock or documents are saved.
+Optional `method` defaults to DEMAND_BASED for existing callers. MIN_MAX previews accept
+`minStockLevelBase?` and `targetStockLevelBase?` (nonnegative, target >= minimum when both set),
+and use those unsaved fixed thresholds instead of forcing a demand calculation. Seasonal rules
+remain the first planning influence in both modes, using the highest target without summing it.
+The management configuration recommends sales-based planning and automatically computes safety;
+the owner sets supplier, lead days and extra coverage days. Fixed thresholds and sparse-history
+fallbacks are explicit advanced settings. Existing stored settings change only on Save.
 
 New GET `/api/inventory/replenishment/{suggestions|stockout|forecast|seasonal}` accepts search,
 categoryId, storeProductId, priority, reason, dataStatus, historyDays (14–365, default 90),
@@ -45,6 +52,19 @@ With insufficient sales history, the optional fallback minimum acts as both thre
 regular target. Once history is sufficient, the demand-based calculation takes over.
 Seasonal targets use max, never additive double counting. Positive shortages are rounded up
 to the selected purchase packaging.
+When a product has multiple ACTIVE purchase packagings, planning selects the one with the
+largest conversion to base (ties by packaging ID). The packaging ID, purchase unit, rounded
+quantity and estimated unit cost all refer to that same selection. For example, 1 carton =
+10 boxes = 200 packets: a shortage of 870 packets suggests 5 cartons (1,000 packets).
+Inactive, deleted and non-purchase packagings are excluded. Existing plan/receipt snapshots
+retain their original packaging; selecting a carton never changes stock or physical lot counts.
+Purchase-plan list `GET /api/inventory/purchase-plans` accepts optional `storeProductId` and
+`pendingOnly` filters. Search matches plan number, supplier, product name, catalog SKU and store SKU.
+`pendingOnly=true` includes COMMITTED, ORDERED and PARTIALLY_RECEIVED plans with an outstanding
+line for the selected product (or any product when no ID is selected). It uses the same scope as
+replenishment's pending quantity. Pagination and summaries apply after these filters.
+The replenishment pending quantity links to this filtered list; historical/reversed receipts
+do not hide the plan or count as received stock.
 An enabled seasonal rule applies from `startsOn − prepareDays` through `endsOn`, inclusive.
 Listed products below their effective target are marked `SEASONAL` and appear before ordinary shortage rows
 in the default suggestions sort. Within the seasonal group, sort by the highest priority among active rules
@@ -251,6 +271,34 @@ minStockLevelBase | null`.
 
 ## 4. F4.2 — Stocktake and manual adjustments
 
+### Manual adjustment approval (2026-12-10)
+
+`POST /api/inventory/adjustments` accepts operators with `STOCK_ADJUSTMENTS.CREATE` and creates a
+pending DRAFT movement, without changing stock. Optional line fields `wholePackageCount` and
+`looseBaseQuantity` describe the counted physical stock. The server snapshots the balance version,
+quantity and packaging in the draft item's note (compact JSON, max 500 characters).
+`GET /api/inventory/adjustments?inventoryLotId=&search=&status=&page=&pageSize=` lists these requests;
+search matches request number, product name, lot number or requester name, and status accepts
+`PENDING_APPROVAL`, `APPROVED` or `REJECTED`. Filters apply before pagination. The response adds
+`summary { pendingApproval, approved, rejected }` counting all matching requests across all pages.
+`GET /{id}`
+returns requester, snapshots and decision. Only STORE_OWNER/ADMIN may `POST /{id}/approve` or
+`POST /{id}/reject` with `{ note }` (max 150 characters, required for rejection).
+Approval locks store and balances, rejects stale snapshots, rechecks reserved quantities and posts the
+existing draft exactly once. Rejection cancels it without stock changes. Decisions are audited.
+The existing `201 StockMovementResponse` creation shape is retained; status is now DRAFT.
+`SHRINKAGE` records loss during retail sales. Optional `evidenceImageUrl` is uploaded through
+`POST /api/files/stock-adjustment-proofs` (JPEG/PNG/WebP, up to 5 MB) and retained with the immutable
+submission audit; attached proof photos cannot be deleted. `expectedQuantity` rejects a stale form.
+
+`GET /api/inventory/packaging/open-plan?storeProductId=&quantityBase=` plans the additional whole
+packages needed to make the requested total loose quantity available during counter sales. Selection is FEFO over active,
+unexpired, confirmed lots. `POST` to the same route accepts `{ storeProductId, quantityBase,
+wholeQuantityBase, operationKey, reason, lines }`; lines contain `lotId`, `lotNumber`, `expiryDate`,
+`packageCount`, `version` from the preview. Whole-package demand in the same cart is protected.
+The server locks and recomputes the plan, rejects stale previews, and opens all selected packages
+atomically. Opening changes physical packaging only, preserving total stock and cost.
+
 ### 4.1 Stocktake
 
 | Method | Route | Roles | Body | Response |
@@ -344,6 +392,65 @@ differenceCostValue, reasonCode, note, countedBy, countedAt, isStale}]`.
 
 ## 5. F4.3 — Goods receipt import from Excel (`Operate`) — done
 
+Return/replacement tracking (user-approved, 2026-12-07):
+- Unified Excel: `GET /api/goods-receipts/returns/{returnId}/order-excel` (GOODS_RECEIPTS.READ) exports outstanding
+  replacement quantities using the same workbook writer/sheets/16 receiving columns as purchase orders and
+  receipt templates. Read-only source fields: replacement request UUID/number and original receipt number.
+  `ReceiptImportRequest.replacementReturnId` is an optional constraint; the workbook resolves it automatically.
+  Preview/import validate supplier, original identity, outstanding accepted quantities and active-store ownership.
+  Imported deliveries create a new Excel receipt with the same immutable origin as manual replacement receipts;
+  confirmation automatically fulfils the request once. Export/preview do not create receipts or update stock.
+- Updated receiving flow: `POST /api/goods-receipts/returns/{returnId}/receipts` (GOODS_RECEIPTS.CREATE)
+  accepts `{operationKey}` and creates/reuses an editable new receipt for the outstanding request, with the
+  original supplier and immutable REPLACEMENT_RECEIPT_CREATED origin. Detail exposes `replacementReturnId`,
+  `originalReceiptId`, `originalReceiptNumber` and grouped outstanding product suggestions. Staff enter actual
+  lots/quality on this new receipt. Confirmation automatically allocates only accepted quantities to the original
+  request in the same stock transaction; excess/wrong supplier/product fails atomically. Partial deliveries can
+  create further receipts. No manual search/link step is required. Existing explicit links remain readable.
+- `GET /api/goods-receipts/returns` (Operate, GOODS_RECEIPTS.READ) lists actual supplier stock returns and
+  rejected-goods handling events, with supplier/original receipt, per-line returned/requested/delivered/remaining
+  base quantities and purchase-unit snapshots. Filter `search`, `status`, `supplierId`, `page`, `pageSize`;
+  summary counts WAITING, PARTIAL, COMPLETED use the search/supplier scope before status/paging. RETURNED means
+  a return without replacement. Stock status remains independent from replacement progress.
+- `POST /api/goods-receipts/returns/{returnId}/link-receipt` (Manage, GOODS_RECEIPTS.CONFIRM) accepts
+  `{receiptId, operationKey, lines:[{returnReceiptItemId, receiptItemId, baseQuantity}]}`. It links already
+  confirmed accepted goods of the same supplier/product, confirmed on/after the return, to outstanding demand.
+  The server bounds each return line and source accepted quantity across all allocations, excluding supplier
+  returns. Store + receipt locks, append-only REPLACEMENT_RECEIPT_LINKED audit and replay marker are atomic.
+  Linking creates no stock movement/value/plan change; the new receipt already posted these once. Allocated
+  source goods cannot subsequently be returned/reversed. No automatic inference from unrelated receipts.
+  Tracking uses existing immutable return/handling audits and movements; no schema migration.
+- Receipt list adds `pendingRejected` purchase-unit quantities, `replacementStatus`, `replacementRemaining`.
+  Receipt detail items add `replacementAllocatedBaseQuantity` so subsequent stock corrections respect linked
+  accepted quantities. The receipt stays CONFIRMED while replacement progress changes independently.
+
+Stocked-goods supplier returns (`POST /api/goods-receipts/{id}/supplier-returns`) accept optional
+`expectedOn` (ISO date) only with `resolution: REPLACEMENT`, not before today. It is recorded in the
+immutable correction audit and replay identity. Quantities remain base units; the UI converts purchase
+packages before posting. The date does not itself create a receipt or change stock. Full receipt reversal
+accepts no replacement date and retains the existing stock/dependency checks under the transaction locks.
+
+Receiving quality (2026-12-07): each lot is one line. `receivedQuantity` is physical delivery,
+`rejectedQuantity` (default 0 for existing clients/files) is pending supplier handling, and
+`acceptedQuantity = receivedQuantity - rejectedQuantity`. Require 0 <= rejected <= received.
+`qualityNote` records the defect. Only accepted quantities post stock, contribute receipt value,
+and advance the purchase plan. Rejected goods are recorded on the receipt outside sellable stock.
+Excel appends `SL lỗi / hỏng`, `Ghi chú chất lượng`, `SL đạt` after existing columns; the accepted
+column is advisory and recalculated by the server. Legacy files treat omitted rejected quantities as zero.
+New templates label the physical count `Thực nhận (gồm hàng lỗi)` so earlier servers reject the
+new format rather than silently importing defective quantities. Deploy the quality migration and backend first.
+
+`POST /api/goods-receipts/{id}/rejected-returns` (`GOODS_RECEIPTS.UPDATE`, Operate roles) handles
+only rejected goods from a confirmed receipt. Body: `{operationKey, reason, resolution: RETURN|REPLACEMENT,
+lines: [{receiptItemId, quantity}]}`. Quantity is in the original purchase packaging (e.g. bags), not base units.
+Optional `expectedOn` (yyyy-MM-dd) schedules replacement delivery, only for REPLACEMENT and not before today.
+It is persisted with the resolution and lines in the immutable handling audit event and in replay identity.
+Bound each quantity by `pendingRejectedQuantity = rejectedQuantity - returnedRejectedQuantity`.
+RETURN returns defects without replacement; REPLACEMENT additionally increments replacementRequestedQuantity.
+Both increment returnedRejectedQuantity. This explicit post-confirmation resolution preserves quality facts,
+accepted quantity/value, stock and purchase-plan progress, creates no stock movement and changes no debt.
+It holds the store/receipt locks, records an audit event and replay marker atomically and returns GoodsReceiptResponse.
+
 Approved purchase orders can be downloaded via `GET /api/inventory/purchase-plans/{id}/order-excel`
 (`REPLENISHMENT.READ`, active store only). Allowed statuses: COMMITTED, ORDERED, PARTIALLY_RECEIVED,
 COMPLETED, CLOSED_SHORT; other statuses return 409. The workbook includes the plan number, supplier,
@@ -401,14 +508,19 @@ upload → parse → preview → validate → correct → DRAFT receipt → subm
 
 Multipart form: `file` (.xlsx, ≤ 2 MB, ≤ 500 data rows) and the header fields of `ReceiptImportRequest`:
 `supplierId` (optional when resolved from the workbook), `receivedAt?`, `supplierInvoiceNumber?` (≤ 100), `supplierInvoiceDate?` (`yyyy-MM-dd`),
-`note?` (≤ 1000). Header rules = manual draft (supplier of the store and ACTIVE, received time not in the future).
+`note?` (≤ 1000), `idempotencyKey` (nonempty UUID, required only on import; retained across retries of that receipt session).
+Deploy the FE and BE import changes together: import requests without this key return **400**.
+Header rules = manual draft (supplier of the store and ACTIVE, received time not in the future).
 Preview and import use the `upload` rate limit (30 requests/min per client).
 
 **Template** (generated per store):
 - `Thông tin đơn hàng` is the opening sheet. Reference data is locked; delivery fields and the unplanned
   supplier name are yellow editable cells. Header matching uses labels rather than fixed row positions.
-- `Nhập hàng` uses the canonical 13 columns above, header row 5, first data row 6. Names and order values
-  are grey reference cells; receipt quantity/cost/lot/manufacture/expiry fields are yellow. SKU and packaging
+- Receipt exports follow the supplied green/amber four-sheet design (Calibri, compact column widths), with
+  four groups above the receiving headers: product, plan, actual delivery, quality/results. This styling is
+  local to receipt workbooks and does not change other inventory reports.
+- `Nhập hàng` retains all 16 columns including quality fields, header row 5, first data row 6. Names and order values
+  are grey/green reference cells; receipt quantity/cost/lot/manufacture/expiry fields are yellow. SKU and packaging
   cells on extra rows remain editable for splitting lots. Line totals are protected formulas and ignored by the
   server. Unplanned templates have the same columns, with SKU/packaging inputs and catalogue name lookups.
 - `Sản phẩm` lists active purchase packagings (up to 5,000) with SKU, name, packaging, barcode, conversion,
@@ -469,8 +581,26 @@ Rules:
   `{ "row 3": ["LotNumber: A lot number is required for this product."] }` — and saves nothing. A successful import
   creates one DRAFT receipt with `source_type = EXCEL_TEMPLATE` and `source_file_name` = the uploaded name without
   any client path (the file itself is not stored). Staff can edit and submit it for the Store Owner's decision.
-- Import validates again in its transaction. A repeated submission of the same header and Excel data returns
-  the existing active receipt. A reused supplier invoice on a different active receipt returns **409**.
+- Import requires a nonempty UUID `idempotencyKey` in the multipart form (preview does not require it).
+  The FE creates one key per receipt session and retains it for retries. A new delivery gets a new key,
+  even when reusing the exact workbook and original purchase plan. Under the store lock, import atomically
+  saves the receipt and an `inventory_write_operations` marker scoped to store, actor and GOODS_RECEIPT_IMPORT.
+  The same key and payload return the original receipt, including after confirmation/cancellation; a changed
+  payload with that key returns **409**. File content alone never identifies a delivery.
+  Delivery references are unique per store/supplier among active receipts, independent of invoice, time or rows.
+  Excel deliveries may share invoices and valid lots. Preview returns `duplicateDeliveryReceipt` (id, number,
+  status, receivedAt, quantity/unit lines) and blocks import with **409** for a used reference.
+  `overrideDeliveryReference=true` makes the form's `supplierDeliveryReference` override the workbook,
+  including an explicitly blank value, so staff can correct a reference without editing Excel.
+  Without a delivery reference, import requires `confirmNewDelivery=true`; when the resolved item content
+  matches an earlier active Excel receipt of the same supplier/plan, `newDeliveryReason` (1–1000 characters)
+  is also required and audited atomically. Preview returns `similarContentReceipt` for this warning.
+  Content comparison ignores header dates, invoice, row order, notes and lot-number case; it never silently
+  replays a previous receipt. Import rechecks all these conditions under the store lock after replay lookup.
+  Excel `ReceivedAt` is server-owned: received date/time cells remain in the four-sheet layout, are blank
+  in exports and ignored on import (including legacy files). Fresh templates also clear invoice/delivery
+  fields. Only confirmed accepted quantities update plan progress, together with stock and ledger;
+  submit rechecks remaining quantities under the store lock and routes over-plan receipts to owner approval.
 - Confirmation rechecks Excel line rules and invoice reuse within the existing inventory posting transaction.
 - The workbook is read in memory with ClosedXML only inside `Infrastructure/Spreadsheets/ClosedXmlReceiptSpreadsheet`
   behind `IReceiptSpreadsheet` (Application, `Features/GoodsReceipts/Import`).
@@ -520,9 +650,9 @@ Rules (design §35.9–35.11, rules 30, 55–58):
 - Only after fulfillment; exactly one source per line matching the order's fulfillment type
   (DELIVERY → allocation, PICKUP → stock movement item); quantity ≤ fulfilled − already returned
   (in-flight returns count).
-- **Store return policy (user, 2026-12-03)** — applies to returns and exchanges alike, for Farmers and staff, no
+- **Store return policy (user, updated 2026-12-08)** — applies to returns and exchanges alike, for Farmers and staff, no
   override:
-  - *30 days from receipt.* A source can be requested until the end of the 30th day (Vietnam calendar day) after the
+  - *7 days from receipt.* A source can be requested until the end of the 7th day (Vietnam calendar day) after the
     goods were received: the posting time of its SALE movement (a delivered attempt, or the pickup/counter handover;
     a delivery source with several attempts counts from the latest). Checked when a line is added (create or
     `POST …/items`); a return requested in time is processed even after the deadline. Past the deadline → 422.
@@ -550,6 +680,10 @@ Rules (design §35.9–35.11, rules 30, 55–58):
 - Lines change only while REQUESTED. REJECTED records actor and reason in `audit_logs` (no columns).
 - Inspection: `conditionStatus` `RESELLABLE | STORE_FAULT | DAMAGED | EXPIRED | UNUSABLE`; disposition derived
   (RESELLABLE → RESTOCK; STORE_FAULT with employee note → WRITE_OFF; other inspected conditions → NONE/refused).
+  `ReturnInspectionRequest` appends `storeResponsible` (default false). For EXPIRED, the staff UI requires an explicit
+  responsibility decision; confirmed store fault plus an employee note (maximum 950 characters) is persisted as
+  STORE_FAULT with the expiry context in the note, accepted without restocking. The customer's EXPIRED_PRODUCT reason
+  alone never decides acceptance. Missing/false responsibility preserves the non-compensated EXPIRED classification.
 - `complete-inspection` (one transaction): every line inspected → `total_return_amount = Σ return value`;
   L3's `IDebtReturnPosting.ApplyReturnAsync` (README §4.8) returns the debt reduction → `total_debt_adjustment`;
   the rest is `total_refund_amount`; one RETURN_IN movement for RESTOCK lines back into the **original lot** at the
@@ -581,6 +715,7 @@ Number `RF-yyyyMMdd-NNNN`. Every refund route is Manage (decision C-D5) and retu
 
 | Method | Route | Body | Response |
 |---|---|---|---|
+| GET | `/api/returns/{id}/refund-payments` | — | Original paid payment sources and remaining refundable capacity; `REFUNDS.CREATE_RETURN` |
 | POST | `/api/returns/{id}/refunds` | `RefundRequest` | `201 RefundResponse` (PENDING) |
 | POST | `/api/returns/{id}/refunds/{refundId}/complete` | `{ externalReference?, proofFileUrl?, note? }` | `200` |
 | POST | `/api/returns/{id}/refunds/{refundId}/fail` | `{ note? }` | `200` |
@@ -588,6 +723,15 @@ Number `RF-yyyyMMdd-NNNN`. Every refund route is Manage (decision C-D5) and retu
 
 `RefundRequest`: `{ refundMethod: "CASH | BANK_TRANSFER | OTHER_EXTERNAL", amount, originalPaymentId?,
 externalReference?, note? }`.
+
+Return policy update (2026-12-07): bind each refund to a paid source from the original order, including active
+debt-repayment allocations for that order. Cash sources require CASH; payOS/bank sources require BANK_TRANSFER.
+`GET /refund-payments` returns `{ paymentId, paymentNumber, paymentMethod, availableAmount, refundMethod }[]`.
+Both global payment capacity and the original order's allocated share subtract pending/completed refunds;
+creation rechecks under the payment lock. Omitting the id is accepted only when one eligible source covers the amount.
+Bank-transfer completion requires an HTTPS uploaded `proofFileUrl`; `externalReference` is optional. Staff transfer money
+outside the system; this endpoint only records it. Legacy pending refunds without a source must be cancelled and
+recreated with one. Debt is reduced first; only the already-paid excess is refunded, never added to a new wallet.
 
 - Σ refunds not CANCELLED/FAILED ≤ `total_refund_amount`; a FAILED refund is retried with a new one.
 - Completing the last refund completes the return (COMPLETED rule, §35.9).
@@ -615,7 +759,7 @@ completes them (decision F-D4).
 
 - Completing refunds with an `originalPaymentId` sets the payment PARTIALLY_REFUNDED / REFUNDED by the completed
   refunded sum (F4.5 adds that `Payment` Domain method).
-- `proofFileUrl` (optional): an image uploaded with `POST /api/files/delivery-proofs` (decision C-D3); F4.5 extends
+- `proofFileUrl` (required for a bank-transfer refund of either a sales return or a cancelled order, otherwise optional): an image uploaded with `POST /api/files/delivery-proofs` (decision C-D3); F4.5 extends
   the delete guard of `DELETE /api/files/delivery-proofs` to `refunds.proof_file_url` (F2.6 adds attempts and
   incidents).
 
@@ -738,8 +882,9 @@ closing inspection; no inventory or financial posting happens until staff confir
 Approved by the user on 2026-12-01. It adds collection to the existing return lifecycle; stock,
 inspection, debt settlement and refunds still use the existing return use cases.
 
-- Append optional `collectionMethod` to `CreateReturnRequest`: `STORE_DROP_OFF` (default for existing
-  clients) or `STAFF_PICKUP`. For `STAFF_PICKUP`, accept exactly one of `pickupAddressId` or
+- `CreateReturnRequest` accepts `STORE_DROP_OFF` for a staff-recorded counter return. Customer-created requests
+  (updated 2026-12-07) require `STAFF_PICKUP`; staff cannot switch these to drop-off. Historical collection snapshots
+  are preserved. For `STAFF_PICKUP`, accept exactly one of `pickupAddressId` or
   `pickupAddress` (same recipient, phone, address and optional coordinate fields as order delivery).
   Resolve saved addresses using the authenticated farmer's user id, then persist an immutable address
   snapshot. A later address-book edit/deletion must not move an existing pickup.
@@ -860,11 +1005,11 @@ cost and after-balances are finalized from locked current lot balances on confir
 
 | Method | Route | Role / permission | Result |
 |---|---|---|---|
-| POST | `/api/inventory/disposals` | Operate / STOCK_ADJUSTMENTS.CREATE | 201 StockDisposalView + Location |
+| POST | `/api/inventory/disposals` | Operate / STOCK_DISPOSALS.CREATE | 201 StockDisposalView + Location |
 | GET | `/api/inventory/disposals` | Operate / INVENTORY.READ | PagedResult<StockDisposalView> |
 | GET | `/api/inventory/disposals/{id}` | Operate / INVENTORY.READ | StockDisposalView |
 | POST | `/api/inventory/disposals/{id}/confirm` | Manage / STOCK_ADJUSTMENTS.CREATE | StockDisposalView |
-| POST | `/api/inventory/disposals/{id}/cancel` | Operate / STOCK_ADJUSTMENTS.CREATE | StockDisposalView |
+| POST | `/api/inventory/disposals/{id}/cancel` | Operate / STOCK_DISPOSALS.CREATE | StockDisposalView |
 
 Create accepts `{inventoryLotId, quantityBase, reasonCode, note?, operationKey}`.
 Reason is EXPIRED, DAMAGED, LOST or OTHER; note is optional (max 1000). The server
@@ -873,7 +1018,7 @@ List accepts search, status, page and pageSize. View status is PENDING_CONFIRMAT
 COMPLETED or CANCELLED, with lot/product/unit, quantityBase, current stock/reserved,
 value, reason/note, creator and confirmer details. Pending value is an estimate;
 confirmed value is the actual WAC issue value. A lot may have only one pending
-disposal; pending requests can be cancelled by their creator or a manager.
+disposal; pending requests can be cancelled by their creator or a manager. STOCK_DISPOSALS.CREATE is granted by default to SALES_STAFF, STORE_OWNER and ADMIN and permits submitting requests only; confirmation remains manager-only and requires STOCK_ADJUSTMENTS.CREATE.
 Create is idempotent by actor/operationKey, and confirmation/cancellation by locked
 document state. Confirmation rechecks current unreserved stock and is atomic with
 the physical decrease, finalized movement item, audit and POSTED transition. Stale
@@ -894,3 +1039,10 @@ Updating a crop season synchronizes the calendar of its linked inventory rule; d
 Purchase-plan cancellation (`POST /api/inventory/purchase-plans/{id}/cancel`) requires a JSON
 `{ "reason": "..." }` body with a nonblank reason of at most 1000 characters. It records
 `PURCHASE_PLAN_CANCELLED` with the reason in the approval history; cancelled plans cannot receive more goods.
+
+### Chuẩn hóa giá kế hoạch và ưu tiên mở thùng theo FEFO (2026-12-10)
+
+- Giá nhập dự kiến trong gợi ý và kế hoạch được làm tròn đến 1.000 đồng gần nhất, mốc 500 làm tròn lên; số dương tối thiểu 1.000 đồng. Giá vốn bình quân và sổ kho giữ nguyên độ chính xác.
+- Hàng đếm (chai/gói) có cơ cấu thùng đã xác nhận được quản lý thùng nguyên và hàng lẻ như hàng đo lường. Hàng đếm chưa xác nhận tiếp tục theo đơn vị cơ sở.
+- Khi bán lẻ, ưu tiên hàng lẻ trong lô hạn gần nhất, rồi đề xuất mở thùng của chính lô đó trước khi chuyển sang hàng lẻ ở lô hạn xa hơn. Không tự mở thùng; nhân viên xác nhận thao tác thực tế.
+- Số thùng bán nguyên trong cùng giỏ được giữ lại trước khi tính số thùng cần mở.

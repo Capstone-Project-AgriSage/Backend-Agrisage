@@ -27,9 +27,25 @@ public sealed class OrderConfirmer(
     AuditTrail audit)
 {
     public async Task<InventoryReservation> ConfirmCoreAsync(
-        Order order, IReadOnlyList<LotPick>? chosenLots, CancellationToken cancellationToken)
+        Order order, IReadOnlyList<LotPick>? chosenLots, CancellationToken cancellationToken, Guid? systemActorId = null)
+        => await ConfirmAsync(order, chosenLots, cancellationToken, systemActorId, false);
+
+    internal async Task<InventoryReservation> ConfirmCounterExchangeAsync(Order order, IReadOnlyList<LotPick> lots, Guid exchangeId, CancellationToken token)
     {
-        var actorId = currentUser.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
+        var counter = await context.SalesExchanges.AsNoTracking().AnyAsync(e => e.Id == exchangeId
+            && e.Method == AgriSage.Domain.Features.Exchanges.Entities.ExchangeMethod.InStore
+            && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.ReadyToComplete
+            && e.ReplacementOrderId == null && e.StoreId == order.StoreId && e.FarmerProfileId == order.FarmerProfileId
+            && e.ReplacementAmount == order.TotalAmount && e.OrderId != order.Id, token);
+        if (!counter || order.Source != OrderSource.Counter || order.FulfillmentType != FulfillmentType.Pickup || order.SettlementType != SettlementType.FullPayment)
+            throw new BusinessRuleException("Only the inspected counter replacement may defer its settlement.");
+        return await ConfirmAsync(order, lots, token, null, true);
+    }
+
+    private async Task<InventoryReservation> ConfirmAsync(
+        Order order, IReadOnlyList<LotPick>? chosenLots, CancellationToken cancellationToken, Guid? systemActorId, bool deferredCounter)
+    {
+        var actorId = systemActorId ?? currentUser.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
         var now = clock.UtcNow;
         var today = BusinessCalendar.Today(now);
 
@@ -56,7 +72,7 @@ public sealed class OrderConfirmer(
         await EnsureLinesAreStillSellableAsync(items, cancellationToken);
 
         // Payment / credit next: a refusal here reserves nothing.
-        var settlement = await settlementGuard.EnsureCanConfirmAsync(order, actorId, cancellationToken);
+        var settlement = deferredCounter ? new SettlementResult(null) : await settlementGuard.EnsureCanConfirmAsync(order, actorId, cancellationToken);
 
         var lotIds = chosenLots is null
             ? await EligibleLotIdsAsync(items, today, cancellationToken)
@@ -73,7 +89,7 @@ public sealed class OrderConfirmer(
             ? FefoAllocator.Allocate(
                 items.Select(i => new FefoDemand(i.Id, i.StoreProductId, i.BaseQuantity, i.ProductPackagingId, i.ConversionToBaseSnapshot)).ToList(),
                 lots.Values.Where(l => l.IsEligibleForSale(today) && l.Balance.AvailableQuantity > 0)
-                    .Select(l => FefoProposals.PackagingLot(l, modes)).ToList())
+                    .Select(l => FefoProposals.PackagingLot(l, modes)).ToList(), today)
             : AllocationsFromChosenLots(items, chosenLots, lots, today, modes);
 
         var errors = new Dictionary<string, string[]>();
@@ -211,15 +227,23 @@ public sealed class OrderConfirmer(
                 }
 
                 var kind = LotPackagingPolicy.Kind(lot, item.ProductPackagingId, item.ConversionToBaseSnapshot, modes);
+                // A loose pick may open whole packages of the lot (automatic opening, 2026-12-11).
                 var available = kind == InventoryPackagingKind.Whole ? wholeLeft[lot.Id]
-                    : kind == InventoryPackagingKind.Loose ? looseLeft[lot.Id] : left[lot.Id];
+                    : kind == InventoryPackagingKind.Loose ? looseLeft[lot.Id] + wholeLeft[lot.Id] : left[lot.Id];
                 if (pick.BaseQuantity > available || (kind == InventoryPackagingKind.Whole && pick.BaseQuantity % item.ConversionToBaseSnapshot != 0))
                     continue;
 
                 picks.Add(new FefoPick(pick.InventoryLotId, pick.BaseQuantity));
                 left[pick.InventoryLotId] -= pick.BaseQuantity;
                 if (kind == InventoryPackagingKind.Whole) wholeLeft[lot.Id] -= pick.BaseQuantity;
-                if (kind == InventoryPackagingKind.Loose) looseLeft[lot.Id] -= pick.BaseQuantity;
+                if (kind == InventoryPackagingKind.Loose)
+                {
+                    var conversion = lot.Balance.StockPackagingConversion ?? 1;
+                    var opened = Math.Max(0, pick.BaseQuantity - looseLeft[lot.Id]);
+                    opened = (opened + conversion - 1) / conversion * conversion;
+                    wholeLeft[lot.Id] -= opened;
+                    looseLeft[lot.Id] += opened - pick.BaseQuantity;
+                }
                 covered += pick.BaseQuantity;
             }
 

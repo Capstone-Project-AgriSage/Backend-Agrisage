@@ -164,7 +164,7 @@ public sealed class CounterSaleService(
             customerType,
             SettlementType.FullPayment,
             FulfillmentType.Pickup,
-            request.Items.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity, i.UnitPrice, i.OverrideReason)).ToList(),
+            request.Items.Select(i => new OrderItemRequest(i.StoreProductId, i.ProductPackagingId, i.Quantity, i.UnitPrice, i.OverrideReason, i.Discount)).ToList(),
             request.FarmerProfileId,
             request.CustomerName,
             request.CustomerPhone,

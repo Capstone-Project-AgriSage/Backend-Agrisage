@@ -28,15 +28,17 @@ public sealed class ReturnToRefundEndToEndTests(StaffHttpTests.StaffApiFactory f
         await using var host = Start(factory, e);
         await host.GrantDefaultsAsync(RoleCode.Farmer, "FARMER", token);
         var staffId = await host.AddMemberAsync(RoleCode.SalesStaff, "SALES_STAFF", "Sale Staff", token);
+        var driverId = await host.AddMemberAsync(RoleCode.DeliveryStaff, "DELIVERY_STAFF", "Nhân viên lấy hàng", token);
         using var owner = await host.ClientAsync(e.User.UserId!.Value, "STORE_OWNER", token);
         using var farmer = await host.ClientAsync(e.FarmerUserId, "FARMER", token);
         using var staff = await host.ClientAsync(staffId, "SALES_STAFF", token);
+        using var driver = await host.ClientAsync(driverId, "DELIVERY_STAFF", token);
 
         // 4 bottles on credit, handed over at the counter, 3.5 million paid through payOS: 0.5 million still owed.
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
             new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 4L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
-            new { source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP" }, token), token);
+            new { source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP", creditPlan = await EndOfMonthPlanAsync(farmer, null, token) }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
         var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);
         var orderItemId = confirmed.GetProperty("items")[0].GetProperty("id").GetGuid();
@@ -55,8 +57,10 @@ public sealed class ReturnToRefundEndToEndTests(StaffHttpTests.StaffApiFactory f
         var source = returnable.GetProperty("items")[0].GetProperty("sources")[0];
         Assert.Equal(e.LotId, source.GetProperty("inventoryLotId").GetGuid());
         Assert.Equal(4, source.GetProperty("returnableBaseQuantity").GetInt64());
-        object Request(long quantity) => new
+        var evidence = await ReturnEvidenceFixture.UploadAsync(farmer, token);
+        object Request(long quantity, string? evidenceUrl = null) => new
         {
+            evidenceImageUrl = evidenceUrl,
             orderId,
             items = new[]
             {
@@ -67,16 +71,36 @@ public sealed class ReturnToRefundEndToEndTests(StaffHttpTests.StaffApiFactory f
                 },
             },
             reasonSummary = "Chai bị móp",
+            collectionMethod = "STAFF_PICKUP",
+            pickupAddress = new { recipientName = "Khách kiểm thử", recipientPhone = "0912345678", addressLine = "Ấp 4", province = "Cần Thơ" },
         };
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns", Request(5), token)).StatusCode);
-        var requested = await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns", Request(2), token), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns", Request(2), token)).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns", Request(2, "https://elsewhere.test/photo.jpg"), token)).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/returns", Request(5, evidence), token)).StatusCode);
+        var requested = await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns", Request(2, evidence), token), token);
         var returnId = requested.GetProperty("id").GetGuid();
+        var ownerView = await OkAsync(await owner.GetAsync($"/api/returns/{returnId}", token), token);
+        Assert.Equal(evidence, ownerView.GetProperty("evidenceImageUrl").GetString());
         Assert.Equal("REQUESTED", requested.GetProperty("status").GetString());
 
         // Only the owner approves; staff receive and inspect; the owner completes the inspection.
         Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsync($"/api/returns/{returnId}/approve", null, token)).StatusCode);
         Assert.Equal("APPROVED", (await OkAsync(await owner.PostAsync($"/api/returns/{returnId}/approve", null, token), token))
             .GetProperty("status").GetString());
+        Guid memberId;
+        using (var driverScope = e.Scope())
+            memberId = await driverScope.ServiceProvider.GetRequiredService<AgriSageDbContext>().StoreMembers
+                .Where(m => m.UserId == driverId).Select(m => m.Id).SingleAsync(token);
+        var assigned = await OkAsync(await owner.PostAsJsonAsync($"/api/returns/{returnId}/assign-pickup", new { storeMemberId = memberId }, token), token);
+        var pickupId = assigned.GetProperty("collection").GetProperty("pickups")[0].GetProperty("id").GetGuid();
+        using (var pickupPhoto = new MultipartFormDataContent())
+        {
+            var image = new ByteArrayContent(Png); image.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            pickupPhoto.Add(image, "file", "pickup.png");
+            var proof = await OkAsync(await driver.PostAsync("/api/files/delivery-proofs", pickupPhoto, token), token);
+            await OkAsync(await driver.PostAsJsonAsync($"/api/return-pickups/{pickupId}/picked-up",
+                new { proofImageUrl = proof.GetProperty("url").GetString() }, token), token);
+        }
         var received = await OkAsync(await staff.PostAsync($"/api/returns/{returnId}/receive", null, token), token);
         Assert.Equal("RECEIVED", received.GetProperty("status").GetString());
         var itemId = received.GetProperty("items")[0].GetProperty("id").GetGuid();
@@ -93,15 +117,34 @@ public sealed class ReturnToRefundEndToEndTests(StaffHttpTests.StaffApiFactory f
         Assert.Equal(0m, entry.GetProperty("outstandingAmount").GetDecimal());
 
         // The owner pays back outside the system and records the reference and a proof photo.
+        var sources = await OkAsync(await owner.GetAsync($"/api/returns/{returnId}/refund-payments", token), token);
+        var refundSource = Assert.Single(sources.EnumerateArray());
+        Assert.Equal(payment.GetProperty("paymentId").GetGuid(), refundSource.GetProperty("paymentId").GetGuid());
+        Assert.Equal("BANK_TRANSFER", refundSource.GetProperty("refundMethod").GetString());
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync($"/api/returns/{returnId}/refunds",
+            new { refundMethod = "CASH", amount = 1_500_000m, originalPaymentId = payment.GetProperty("paymentId").GetGuid() }, token)).StatusCode);
         var refund = await OkAsync(await owner.PostAsJsonAsync($"/api/returns/{returnId}/refunds",
-            new { refundMethod = "CASH", amount = 1_500_000m }, token), token);
+            new { refundMethod = "BANK_TRANSFER", amount = 1_500_000m, originalPaymentId = payment.GetProperty("paymentId").GetGuid() }, token), token);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync($"/api/returns/{returnId}/refunds/{refund.GetProperty("id").GetGuid()}/complete",
+            new { externalReference = "PC-E2E-0001" }, token)).StatusCode);
         using var photo = new MultipartFormDataContent();
         var bytes = new ByteArrayContent(Png);
         bytes.Headers.ContentType = new MediaTypeHeaderValue("image/png");
         photo.Add(bytes, "file", "refund.png");
-        var uploaded = await OkAsync(await owner.PostAsync("/api/files/delivery-proofs", photo, token), token);
-        await OkAsync(await owner.PostAsJsonAsync($"/api/returns/{returnId}/refunds/{refund.GetProperty("id").GetGuid()}/complete",
-            new { externalReference = "PC-E2E-0001", proofFileUrl = uploaded.GetProperty("url").GetString() }, token), token);
+        var uploaded = await OkAsync(await staff.PostAsync("/api/files/delivery-proofs", photo, token), token);
+        var completeUrl = $"/api/returns/{returnId}/refunds/{refund.GetProperty("id").GetGuid()}/complete";
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(completeUrl,
+            new { proofFileUrl = uploaded.GetProperty("url").GetString() }, token)).StatusCode);
+        using (var scope = e.Scope())
+        {
+            var permissionDb = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            var roleId = await permissionDb.Roles.Where(r => r.Code == RoleCode.SalesStaff).Select(r => r.Id).SingleAsync(token);
+            var permissionId = await permissionDb.Permissions.Where(p => p.Code == "REFUNDS.COMPLETE_RETURN").Select(p => p.Id).SingleAsync(token);
+            permissionDb.RolePermissions.Add(new AgriSage.Domain.Features.Identity.Entities.RolePermission(roleId, permissionId, true));
+            await permissionDb.SaveChangesAsync(token);
+        }
+        await OkAsync(await staff.PostAsJsonAsync(completeUrl,
+            new { proofFileUrl = uploaded.GetProperty("url").GetString() }, token), token);
 
         // The return is COMPLETED for the Farmer, and the 2 resellable bottles are back in the original lot.
         var final = await OkAsync(await farmer.GetAsync($"/api/me/returns/{returnId}", token), token);

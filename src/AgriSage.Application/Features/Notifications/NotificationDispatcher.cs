@@ -120,8 +120,17 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
                                    where e.Id == id
                                    select new { e.EntryNumber, f.User.FullName }).SingleOrDefaultAsync(token);
                 return new NotificationFacts(entry?.EntryNumber, orderNumber,
-                    Amount: Decimal(values, "originalAmount") ?? Decimal(values, "amount"), DueDate: Date(values, "dueDate"),
-                    Outstanding: Decimal(values, "outstandingAmount"), FarmerName: entry?.FullName, Reason: log.Reason);
+                    Amount: Decimal(values, "originalAmount") ?? Decimal(values, "amount"), DueDate: Date(values, "dueDate") ?? Date(values, "firstDueDate"),
+                    Outstanding: Decimal(values, "outstandingAmount"), FarmerName: entry?.FullName, Reason: log.Reason,
+                    Months: Decimal(values, "months") is { } m ? (int)m : null,
+                    ChargeInterest: values is { } r && r.TryGetProperty("chargeInterest", out var charge)
+                        && charge.ValueKind is JsonValueKind.True or JsonValueKind.False ? charge.GetBoolean() : null);
+            // A credit plan's debt (2026-12-15) is recorded once for the order: all its payments, the first due date.
+            case "ORDER" when log.Action == "DEBT_CREATED":
+                var entries = values is { } v && v.TryGetProperty("entryNumbers", out var list) && list.ValueKind == JsonValueKind.Array
+                    ? list.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToList() : [];
+                return new NotificationFacts(entries.Count == 1 ? entries[0] : null, await OrderNumberAsync(),
+                    Amount: Decimal(values, "originalAmount"), DueDate: Date(values, "firstDueDate"), Installments: entries.Count);
             case "PAYMENT" when log.Action is "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED":
                 var payment = await context.Payments.AsNoTracking().Where(p => p.Id == id)
                     .Select(p => new
@@ -195,23 +204,23 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
 
         var owner = log.Action is "ORDER_PLACED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED" or "ORDER_CANCELLED"
             or "ORDER_ITEM_REMAINING_CANCELLED" or "RETURN_REQUESTED" or "REFUND_PENDING"
-            or "CUSTOMER_CREDIT_LIMIT_CHANGED" or "DEBT_DISPUTE"
-            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_FOLLOW_UP_REQUIRED"
+            or "CUSTOMER_CREDIT_LIMIT_CHANGED" or "DEBT_DISPUTE" or "DEBT_EXTENSION_REQUESTED"
+            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "ORDER_CONFIRMATION_RETRY_REQUIRED" or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_FOLLOW_UP_REQUIRED"
             || (subject.DebtPayment && log.Action is ("PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED"));
         var sales = log.Action is "ORDER_PLACED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED" or "ORDER_CANCELLED" or "ORDER_CONFIRMED"
             or "ORDER_ITEM_REMAINING_CANCELLED"
             or "ORDER_PREPARING_STARTED" or "ORDER_MARKED_READY" or "ORDER_PICKED_UP"
             or "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED"
             or "RETURN_REQUESTED" or "REFUND_PENDING" or "DELIVERY_CREATED" or "DELIVERY_DISPATCHED"
-            or "DELIVERY_ATTEMPT_COMPLETED" or "DELIVERY_CANCELLED" or "DEBT_DISPUTE"
-            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED"
+            or "DELIVERY_ATTEMPT_COMPLETED" or "DELIVERY_CANCELLED" or "DEBT_DISPUTE" or "DEBT_EXTENSION_REQUESTED"
+            or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "ORDER_CONFIRMATION_RETRY_REQUIRED" or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED"
             or "DELIVERY_FOLLOW_UP_REQUIRED";
         List<RoleCode> roles = [];
         if (owner) roles.Add(RoleCode.StoreOwner);
         if (sales) roles.Add(RoleCode.SalesStaff);
         var recipients = roles.Count == 0 ? [] : await NotificationRecipients.StaffAsync(context, storeId, token, [.. roles]);
-        if (subject.FarmerId is { } farmerId && log.Action is not ("ORDER_PLACED" or "ORDER_CREATED" or "DELIVERY_CREATED" or "RETURN_REQUESTED" or "REFUND_PENDING" or "DEBT_DISPUTE"
-                or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED" or "DELIVERY_FOLLOW_UP_REQUIRED"))
+        if (subject.FarmerId is { } farmerId && log.Action is not ("ORDER_PLACED" or "ORDER_CREATED" or "DELIVERY_CREATED" or "RETURN_REQUESTED" or "REFUND_PENDING" or "DEBT_DISPUTE" or "DEBT_EXTENSION_REQUESTED"
+                or "ORDER_CONFIRMATION_RETRY_REQUIRED" or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED" or "DELIVERY_FOLLOW_UP_REQUIRED"))
             recipients.AddRange(await context.FarmerProfiles.AsNoTracking().Where(f => f.Id == farmerId)
                 .Select(f => f.UserId).ToListAsync(token));
         return recipients;

@@ -19,7 +19,7 @@ public sealed class CreateCategoryRequestValidator : AbstractValidator<CreateCat
 {
     public CreateCategoryRequestValidator()
     {
-        RuleFor(r => r.Code).NotEmpty().MaximumLength(50);
+        RuleFor(r => r.Code).MaximumLength(50);
         RuleFor(r => r.Name).NotEmpty().MaximumLength(150);
         RuleFor(r => r.Description).MaximumLength(500);
         RuleFor(r => r.DisplayOrder).GreaterThanOrEqualTo(0);
@@ -94,6 +94,15 @@ public sealed class ActiveIngredientListRequestValidator : AbstractValidator<Act
 public sealed class UnitListRequestValidator : AbstractValidator<UnitListRequest>
 {
     public UnitListRequestValidator() => Include(new PaginationRequestValidator());
+}
+
+public sealed class CreateUnitRequestValidator : AbstractValidator<CreateUnitRequest>
+{
+    public CreateUnitRequestValidator()
+    {
+        RuleFor(r => r.Name).NotEmpty().MaximumLength(100);
+        RuleFor(r => r.Symbol).MaximumLength(20);
+    }
 }
 
 public sealed class PackagingRequestValidator : AbstractValidator<PackagingRequest>

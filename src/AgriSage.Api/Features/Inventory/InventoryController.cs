@@ -14,6 +14,14 @@ namespace AgriSage.Api.Features.Inventory;
 [Authorize(Roles = ApiRoles.Operate)]
 public sealed class InventoryController(IInventoryService service) : ControllerBase
 {
+    [HttpGet("packaging/open-plan")]
+    public async Task<ActionResult<LotOpeningPlan>> PreviewOpening([FromQuery] Guid storeProductId, [FromQuery] long quantityBase,
+        [FromQuery] long wholeQuantityBase, [FromServices] LotPackagingService packaging, CancellationToken token) =>
+        await packaging.PreviewOpeningAsync(storeProductId, quantityBase, wholeQuantityBase, token);
+
+    [HttpPost("packaging/open-plan")]
+    public async Task<ActionResult<LotOpeningPlan>> ExecuteOpening(ExecuteLotOpeningPlan request,
+        [FromServices] LotPackagingService packaging, CancellationToken token) => await packaging.ExecuteOpeningAsync(request, token);
     [HttpPost("lots/{id:guid}/packaging/confirm")]
     public async Task<ActionResult<InventoryLotResponse>> ConfirmPackaging(Guid id, ConfirmLotPackagingRequest request,
         [FromServices] LotPackagingService packaging, CancellationToken token) =>

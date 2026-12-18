@@ -18,7 +18,8 @@ namespace AgriSage.Application.Features.Payments;
 public sealed class PaymentAllocator(
     IDateTimeProvider clock,
     ICreditReservationAdjuster creditReservations,
-    IDebtRepaymentPosting debtRepayments)
+    IDebtRepaymentPosting debtRepayments,
+    IOrderPrepaymentLedger? ledger = null)
 {
     public async Task AllocateAsync(
         Payment payment,
@@ -40,11 +41,19 @@ public sealed class PaymentAllocator(
             payment.AllocateToOrder(target.Id, amount, clock.UtcNow, actorId);
 
             if (target.SettlementType == SettlementType.Credit && target.Status is
-                OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.ReadyForFulfillment or OrderStatus.PartiallyFulfilled)
+                OrderStatus.Confirmed or OrderStatus.Preparing or OrderStatus.OutForDelivery or OrderStatus.ReadyForFulfillment or OrderStatus.PartiallyFulfilled)
             {
                 await creditReservations.OnOrderPrepaymentAsync(target.Id, amount, actorId, cancellationToken);
             }
 
+            if (target.SettlementType == SettlementType.Cod && ledger is not null)
+            {
+                var paid = await ledger.GetPaidAmountAsync(target.Id, cancellationToken);
+                var available = await ledger.GetAvailableAsync(target.Id, cancellationToken);
+                var fulfilled = target.Items.Where(i => !i.IsDeleted).Sum(i => i.FulfilledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+                await ledger.ConsumeAsync(target.Id, Math.Max(0, fulfilled - (paid - available)), cancellationToken);
+                target.CompleteCodIfPaid(paid, actorId, clock.UtcNow);
+            }
             return;
         }
 

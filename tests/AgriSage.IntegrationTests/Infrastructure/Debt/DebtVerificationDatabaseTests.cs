@@ -68,7 +68,7 @@ public sealed class DebtVerificationDatabaseTests
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);
         var entry = (await ManualAsync(e, e.FarmerId, 5_000_000m, new DateOnly(2026, 12, 1))).Id;
-        var payment = await Run(e, sp => sp.GetRequiredService<IBankDebtPaymentService>().RecordAsync(new(e.FarmerId, 3_000_000m, Reference: "V1"), Token));
+        var payment = await Run(e, sp => sp.GetRequiredService<IBankDebtPaymentService>().RecordAsync(new(e.FarmerId, 3_000_000m, Reference: "V1", BankTransactionCode: "BANK-V1"), Token));
         Assert.Equal(5_000_000m, (await TotalsAsync(e)).Balance);                    // recorded, not confirmed: the debt is unchanged
 
         await Run(e, sp => sp.GetRequiredService<IBankDebtPaymentService>().ConfirmAsync(payment.Id, Token));

@@ -1,6 +1,8 @@
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Common.Exceptions;
 using AgriSage.Domain.Features.Customers.Entities;
+using AgriSage.Domain.Features.Debt;
+using AgriSage.Domain.Features.Debt.Enums;
 using AgriSage.Domain.Features.Orders.Enums;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Returns.Entities;
@@ -52,6 +54,8 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         CustomerGroupIdSnapshot = customerGroupIdSnapshot;
         PriceListIdSnapshot = priceListIdSnapshot;
         SettlementType = settlementType;
+        if (settlementType == SettlementType.Cod && fulfillmentType != FulfillmentType.Delivery)
+            throw new DomainException("COD is only available for delivery orders.");
         FulfillmentType = fulfillmentType;
         SourceAddressId = sourceAddressId;
         Note = note;
@@ -85,6 +89,36 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
 
     // Captured at confirmation of a CREDIT order; later Credit Tier changes do not alter it.
     public int? CreditTermDaysSnapshot { get; private set; }
+
+    // The credit terms the customer agreed to, when, and who ticked the box (the customer, or the staff member who read the
+    // terms at the counter). Null on orders without a plan; later policy or tier changes do not alter them.
+    public CreditPlanType? CreditPlan { get; private set; }
+
+    public int? CreditInstallments { get; private set; }
+
+    public int? CreditInterestFreeMonths { get; private set; }
+
+    public decimal? CreditMonthlyRate { get; private set; }
+
+    public decimal? CreditOverdueMonthlyRate { get; private set; }
+
+    public DateTimeOffset? CreditTermsAcceptedAt { get; private set; }
+
+    public Guid? CreditTermsAcceptedBy { get; private set; }
+
+    // The store owner let this CREDIT order through although the customer has debt overdue past the store's limit
+    // (2026-12-18): who, when and why. Null on every other order.
+    public Guid? OverdueCreditAllowedBy { get; private set; }
+
+    public DateTimeOffset? OverdueCreditAllowedAt { get; private set; }
+
+    public string? OverdueCreditReason { get; private set; }
+
+    public bool OverdueCreditAllowed => OverdueCreditAllowedAt is not null;
+
+    public CreditTerms? AcceptedCreditTerms => CreditPlan is { } plan
+        ? CreditTerms.Restore(plan, CreditInstallments!.Value, CreditInterestFreeMonths!.Value, CreditMonthlyRate!.Value, CreditOverdueMonthlyRate!.Value)
+        : null;
 
     // Origin season of a CREDIT order's debt (D9), fixed at confirmation; partial or late deliveries keep it.
     public Guid? CropSeasonId { get; private set; }
@@ -211,6 +245,29 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         Note = note;
     }
 
+    public void AcceptCreditTerms(CreditTerms terms, Guid acceptedBy, DateTimeOffset acceptedAt)
+    {
+        EnsurePending();
+        if (SettlementType != SettlementType.Credit) throw new DomainException("Only a CREDIT order has credit terms.");
+        CreditPlan = terms.Plan;
+        CreditInstallments = terms.Installments;
+        CreditInterestFreeMonths = terms.InterestFreeMonths;
+        CreditMonthlyRate = terms.MonthlyRate;
+        CreditOverdueMonthlyRate = terms.OverdueMonthlyRate;
+        CreditTermsAcceptedAt = acceptedAt;
+        CreditTermsAcceptedBy = Guard.NotEmpty(acceptedBy);
+    }
+
+    // The owner's exception to the overdue-debt rule, for this order only. The caller checks that the actor is the owner.
+    public void AllowOverdueCredit(Guid allowedBy, DateTimeOffset allowedAt, string reason)
+    {
+        EnsurePending();
+        if (SettlementType != SettlementType.Credit) throw new DomainException("Only a CREDIT order can be allowed despite overdue debt.");
+        OverdueCreditAllowedBy = Guard.NotEmpty(allowedBy);
+        OverdueCreditAllowedAt = allowedAt;
+        OverdueCreditReason = Guard.NotNullOrWhiteSpace(reason).Trim();
+    }
+
     // cropSeasonId: the debt-collection season the CREDIT order belongs to, fixed at confirmation (CS-04, D15); null when
     // no season covers the confirmation day and the credit-tier term applies.
     public void Confirm(Guid confirmedBy, DateTimeOffset confirmedAt, int? creditTermDays = null, Guid? cropSeasonId = null)
@@ -246,6 +303,18 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         ConfirmedAt = confirmedAt;
     }
 
+    public void MarkOutForDelivery()
+    {
+        EnsureFulfillable();
+        Status = OrderStatus.OutForDelivery;
+    }
+
+    public void ResumePreparationAfterReturn()
+    {
+        if (Status == OrderStatus.OutForDelivery)
+            Status = ActiveItems.Any(i => i.FulfilledBaseQuantity > 0) ? OrderStatus.PartiallyFulfilled : OrderStatus.Preparing;
+    }
+
     public void StartPreparing()
     {
         EnsureStatus(OrderStatus.Confirmed);
@@ -256,6 +325,25 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
     {
         EnsureStatus(OrderStatus.Confirmed, OrderStatus.Preparing);
         Status = OrderStatus.ReadyForFulfillment;
+    }
+
+    // COD may have delivered all goods while money is still missing. Payment allocation closes it later.
+    public void AwaitCodPayment()
+    {
+        if (SettlementType == SettlementType.Cod && Status == OrderStatus.Completed)
+        {
+            Status = OrderStatus.PartiallyFulfilled;
+            CompletedAt = null;
+        }
+    }
+
+    public void CompleteCodIfPaid(decimal paid, Guid actorId, DateTimeOffset at)
+    {
+        if (SettlementType != SettlementType.Cod || Status is OrderStatus.PendingConfirmation or OrderStatus.Cancelled
+            or OrderStatus.PartiallyCancelled) return;
+        var value = ActiveItems.Sum(i => i.FulfilledBaseQuantity * i.UnitPrice / i.ConversionToBaseSnapshot);
+        if (ActiveItems.All(i => i.RemainingBaseQuantity == 0) && value <= paid)
+            RefreshFulfillmentStatus(actorId, at);
     }
 
     // Records base quantity actually handed over (pickup) or delivered.
@@ -279,6 +367,19 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         }
     }
 
+    // A credit order with a plan is received once (policy of 2026-12-15): its schedule starts that day, so what the customer did
+    // not take is cancelled instead of following later. Returns whether anything was cancelled.
+    public bool CancelUnreceivedCreditGoods(Guid cancelledBy, DateTimeOffset cancelledAt, string reason)
+    {
+        if (CreditPlan is null || ActiveItems.All(i => i.FulfilledBaseQuantity == 0)) return false;
+        var open = ActiveItems.Where(i => i.RemainingBaseQuantity > 0).ToList();
+        if (open.Count == 0) return false;
+        foreach (var item in open) item.CancelRemaining();
+        RefreshFulfillmentStatus(cancelledBy, cancelledAt);
+        CancelReason = reason;
+        return true;
+    }
+
     // Full cancellation is only possible before anything has been fulfilled.
     public void Cancel(Guid cancelledBy, DateTimeOffset cancelledAt, string? reason = null)
     {
@@ -286,7 +387,8 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
             OrderStatus.PendingConfirmation,
             OrderStatus.Confirmed,
             OrderStatus.Preparing,
-            OrderStatus.ReadyForFulfillment);
+            OrderStatus.ReadyForFulfillment,
+            OrderStatus.OutForDelivery);
 
         foreach (var item in ActiveItems.Where(i => i.RemainingBaseQuantity > 0))
         {
@@ -365,7 +467,7 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
                 throw new DomainException("A WALK_IN order cannot reference a Farmer Profile.");
             }
 
-            if (settlementType != SettlementType.FullPayment)
+            if (settlementType == SettlementType.Credit)
             {
                 throw new DomainException("A WALK_IN order can only use FULL_PAYMENT settlement.");
             }
@@ -450,7 +552,8 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
             OrderStatus.Confirmed,
             OrderStatus.Preparing,
             OrderStatus.ReadyForFulfillment,
-            OrderStatus.PartiallyFulfilled);
+            OrderStatus.PartiallyFulfilled,
+            OrderStatus.OutForDelivery);
 
     private void EnsureStatus(params OrderStatus[] allowed)
     {

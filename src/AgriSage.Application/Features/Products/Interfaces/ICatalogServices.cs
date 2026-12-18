@@ -59,6 +59,9 @@ public interface IActiveIngredientService
 public interface IUnitService
 {
     Task<PagedResult<UnitResponse>> ListAsync(UnitListRequest request, CancellationToken cancellationToken);
+
+    // 409 when a unit with the same name exists; the code is generated from the name.
+    Task<UnitResponse> CreateAsync(CreateUnitRequest request, CancellationToken cancellationToken);
 }
 
 public interface IProductService

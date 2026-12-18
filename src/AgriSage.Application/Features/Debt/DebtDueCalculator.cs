@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgriSage.Application.Common;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Domain.Features.Debt;
 using AgriSage.Domain.Features.Debt.Entities;
@@ -23,6 +24,12 @@ public static class DebtDueCalculator
     // A manual debt whose owner chose the due date (the season only classifies it).
     public static string ManualBasis(CropSeason season, DateOnly fulfilledDay) =>
         Serialize(DueRules.Manual, season, fulfilledDay, null, null, false);
+
+    // A plan with its own dates, outside the seasons.
+    public static string PlanBasis(CreditTerms terms, DateOnly receivedOn) => JsonSerializer.Serialize(new
+    {
+        rule = EnumText.Format(terms.Plan), installments = terms.Installments, fulfilledOn = receivedOn,
+    }, Json);
 
     private static string Serialize(string rule, CropSeason? season, DateOnly fulfilledDay, int? termDays, int? capDays, bool late) =>
         JsonSerializer.Serialize(new

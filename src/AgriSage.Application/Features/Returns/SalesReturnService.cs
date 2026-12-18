@@ -1,8 +1,10 @@
+using AgriSage.Domain.Common;
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Debt;
+using AgriSage.Application.Features.Deliveries;
 using AgriSage.Application.Features.Orders;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Stores.Enums;
@@ -18,7 +20,9 @@ namespace AgriSage.Application.Features.Returns;
 // All mutations serialize on the original order, then the return. The order is read but never rewritten.
 public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockService locks, ICurrentUserService currentUser,
     IDateTimeProvider clock, AuditTrail audit, SalesReturnQueries queries, ReturnSources sources,
-    IDebtReturnPosting debtPosting, AgriSage.Application.Features.Permissions.IPermissionEvaluator? permissions = null) : ISalesReturnService
+    IDebtReturnPosting debtPosting,
+    AgriSage.Application.Features.Permissions.IPermissionEvaluator? permissions = null,
+    DeliveryProofUrls? proofUrls = null) : ISalesReturnService
 {
     public Task<ReturnableResponse> ReturnableAsync(Guid orderId, CancellationToken token) => queries.ReturnableAsync(orderId, null, token);
     public Task<PagedResult<SalesReturnListItem>> ListAsync(SalesReturnListRequest request, CancellationToken token) => queries.ListAsync(request, null, token);
@@ -51,9 +55,14 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
             return Task.CompletedTask;
         }, token);
 
-    // Staff change how the goods reach the store while REQUESTED or APPROVED (e.g. the Farmer brings them after all).
+    // Staff may update collection while REQUESTED or APPROVED; customer-created returns remain pickup-only.
     public Task<SalesReturnResponse> ChangeCollectionMethodAsync(Guid id, CollectionMethodRequest request, CancellationToken token) =>
-        MutateAsync(id, null, false, (r, _, actor) => ChangeCollectionCoreAsync(r, request, actor, false, token), token);
+        MutateAsync(id, null, false, async (r, _, actor) => {
+            var customerCreated = await context.FarmerProfiles.AnyAsync(f => f.Id == r.FarmerProfileId && f.UserId == r.RequestedBy, token);
+            if (customerCreated && request.CollectionMethod.Trim().ToUpperInvariant() != SalesReturn.StaffPickup)
+                throw new BusinessRuleException("Yêu cầu trả hàng của khách phải do nhân viên cửa hàng đến lấy.");
+            await ChangeCollectionCoreAsync(r, request, actor, false, token);
+        }, token);
 
     // Pickup steps on a return the caller has loaded (with its pickups) and locked (order → return). They do not save.
     // The exchange workflow reuses them for the return of an AT_HOME exchange (`exchange` marks its notifications).
@@ -131,10 +140,14 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
     internal async Task<SalesReturnResponse> CreateForAsync(CreateReturnRequest request, Guid? farmerId, CancellationToken token)
     {
         var actor = await ActorAsync(farmerId, false, null, token);
+        if (farmerId != null && string.IsNullOrWhiteSpace(request.EvidenceImageUrl))
+            throw new BusinessRuleException("Vui lòng gửi ảnh tình trạng hàng trả để cửa hàng xem trước khi duyệt.");
         var storeId = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockOrderAsync(request.OrderId, token);
         var order = await queries.OrderAsync(request.OrderId, storeId, farmerId, false, token);
+        if (farmerId != null && request.CollectionMethod.Trim().ToUpperInvariant() != SalesReturn.StaffPickup)
+            throw new BusinessRuleException("Yêu cầu trả hàng trên ứng dụng chỉ hỗ trợ nhân viên cửa hàng đến lấy. Nếu mang đến quầy, nhân viên sẽ lập phiếu trả từ đơn gốc.");
         // One exchange only: AfterSalesLock also blocks returns on the replacement order.
         if (AfterSalesLock.ReturnReason(await AfterSalesLock.LoadAsync(context, order.Id, token), false, false) is { } blocked)
             throw new BusinessRuleException(blocked);
@@ -155,7 +168,10 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         var salesReturn = new SalesReturn(order,
             await DocumentNumbers.NextAsync(context.SalesReturns.IgnoreQueryFilters().AsNoTracking().Where(r => r.StoreId == storeId)
                 .Select(r => r.ReturnNumber), DocumentNumbers.SalesReturn, BusinessCalendar.Today(clock.UtcNow), token),
-            actor, clock.UtcNow, Texts.Clean(request.ReasonSummary), Texts.Clean(request.Note));
+            actor, clock.UtcNow, Texts.Clean(request.ReasonSummary), Texts.Clean(request.Note),
+            string.IsNullOrWhiteSpace(request.EvidenceImageUrl) ? null
+                : (proofUrls ?? throw new InvalidOperationException("Return evidence storage is not configured."))
+                    .Accept(request.EvidenceImageUrl, "evidenceImageUrl"));
         if (request.CollectionMethod.Trim().ToUpperInvariant() == "STAFF_PICKUP")
         {
             var customerUser = await context.FarmerProfiles.AsNoTracking().Where(f => f.Id == order.FarmerProfileId)
@@ -212,18 +228,21 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         return Task.CompletedTask;
     }, token);
     public Task<SalesReturnResponse> InspectAsync(Guid id, Guid itemId, ReturnInspectionRequest request, CancellationToken token) =>
-        MutateAsync(id, null, false, (r, _, _) =>
+        MutateAsync(id, null, false, async (r, _, _) =>
         {
             RequireItem(r, itemId);
-            EnumText.TryParse<ReturnConditionStatus>(request.ConditionStatus, out var condition);
-            r.InspectItem(itemId, condition, Texts.Clean(request.InspectionNote));
-            return Task.CompletedTask;
+            var (condition, note) = ReturnInspectionPolicy.Resolve(request);
+            r.InspectItem(itemId, condition, note);
+            await AllocateAcceptedValuesAsync(r, token);
         }, token);
 
     public Task<SalesReturnResponse> CompleteInspectionAsync(Guid id, CancellationToken token) =>
         MutateAsync(id, null, true, (r, order, actor) => CompleteInspectionCoreAsync(r, order, actor, token), token);
 
-    internal async Task CompleteInspectionCoreAsync(SalesReturn r, Order order, Guid actor, CancellationToken token)
+    // `debtCap`: an exchange posts to the original debt only the value its replacement does not use (EXCHANGES.md,
+    // 2026-12-07); a plain return posts its whole value (null).
+    internal async Task CompleteInspectionCoreAsync(SalesReturn r, Order order, Guid actor, CancellationToken token,
+        decimal? debtCap = null)
     {
         if (r.Status != SalesReturnStatus.Received)
             throw new BusinessRuleException("Only a RECEIVED return can complete inspection.");
@@ -231,6 +250,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         var uninspected = items.Where(i => !i.IsInspected || i.RequiresCompensationReview)
             .ToDictionary(i => i.Id.ToString(), _ => new[] { "Inspect this line under the current policy; explicitly confirm store responsibility for unsellable goods." });
         if (uninspected.Count > 0) throw new BusinessRuleException("Every return line must be inspected.", uninspected);
+        await AllocateAcceptedValuesAsync(r, token);
         if (items.All(i => !i.IsAccepted))
         {
             r.CompleteInspection(actor, clock.UtcNow, 0m);
@@ -238,6 +258,33 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
                 newValues: new { r.TotalReturnAmount, r.TotalDebtAdjustment, r.TotalRefundAmount },
                 reason: "No inspected goods qualify for compensation.");
             return;
+        }
+        var originalSources = await sources.LoadAsync(order, token, r.Id);
+        var previousCosts = await (from previous in context.SalesReturns.AsNoTracking()
+            join line in context.SalesReturnItems.AsNoTracking() on previous.Id equals line.SalesReturnId
+            where previous.OrderId == r.OrderId && previous.Id != r.Id
+                && (previous.Status == SalesReturnStatus.Inspected || previous.Status == SalesReturnStatus.PartiallyResolved || previous.Status == SalesReturnStatus.Completed)
+                && (line.InventoryDisposition == InventoryDisposition.Restock || line.InventoryDisposition == InventoryDisposition.WriteOff)
+            select new { line.OriginalStockMovementItemId, line.DeliveryItemLotAllocationId,
+                line.ReturnedBaseQuantity, line.ReturnInventoryCostValue }).ToListAsync(token);
+        foreach (var group in items.Where(i => i.IsAccepted).GroupBy(i => (i.OriginalStockMovementItemId, i.DeliveryItemLotAllocationId)))
+        {
+            var source = originalSources.FirstOrDefault(s => s.MovementItemId == group.Key.OriginalStockMovementItemId
+                && s.AllocationId == group.Key.DeliveryItemLotAllocationId)
+                ?? throw new BusinessRuleException("The original return cost source is missing.");
+            var previous = previousCosts.Where(i => i.OriginalStockMovementItemId == group.Key.OriginalStockMovementItemId
+                && i.DeliveryItemLotAllocationId == group.Key.DeliveryItemLotAllocationId).ToList();
+            if (previous.Any(i => i.ReturnInventoryCostValue is null))
+                throw new BusinessRuleException("Historical returned cost requires manual reconciliation.");
+            var quantity = previous.Sum(i => i.ReturnedBaseQuantity);
+            var allocated = previous.Sum(i => i.ReturnInventoryCostValue!.Value);
+            foreach (var item in group.OrderBy(i => i.Id))
+            {
+                var cost = CostRounding.AllocateReturnedCost(source.TotalCost, source.Fulfilled, quantity, allocated, item.ReturnedBaseQuantity);
+                r.AllocateInventoryCost(item.Id, cost);
+                quantity += item.ReturnedBaseQuantity;
+                allocated += cost;
+            }
         }
         var restock = items.Where(i => i.InventoryDisposition == InventoryDisposition.Restock).ToList();
         if (restock.Any(i => i.OriginalCogsUnitCost is null)) throw new BusinessRuleException("The original cost is required to restock returned goods.");
@@ -255,16 +302,17 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
                 StockMovementType.ReturnIn, clock.UtcNow, actor, orderId: r.OrderId, salesReturnId: r.Id,
                 reasonCode: "SALES_RETURN", reason: r.ReasonSummary);
             foreach (var item in restock.OrderBy(i => i.InventoryLotId).ThenBy(i => i.Id))
-                movement.AddItem(item.InventoryLotId, lots[item.InventoryLotId].ReceiveStock(item.ReturnedBaseQuantity, item.OriginalCogsUnitCost!.Value));
+                movement.AddItem(item.InventoryLotId, lots[item.InventoryLotId].ReceiveReturnedStock(item.ReturnedBaseQuantity,
+                    item.OriginalCogsUnitCost!.Value, item.ConversionToBaseSnapshot, item.ReturnInventoryCostValue));
             movement.Post(actor, clock.UtcNow);
             context.StockMovements.Add(movement);
         }
-        var originalSources = await sources.LoadAsync(order, token, r.Id);
         // DebtReturnPosting is idempotent per return, so post the total once (also for multi-line exchanges).
         var sourceIds = items.Select(item => originalSources.SingleOrDefault(s => Matches(s, item.OrderItemId,
             item.DeliveryItemLotAllocationId, item.OriginalStockMovementItemId))?.MovementId).Distinct().ToList();
         var before = context.DebtTransactions.Local.Select(t => t.Id).ToHashSet();
-        var debt = await debtPosting.ApplyReturnAsync(r.OrderId, r.Id, r.TotalReturnAmount, actor,
+        var debt = await debtPosting.ApplyReturnAsync(r.OrderId, r.Id,
+            debtCap is { } cap ? Math.Min(Math.Max(0m, cap), r.TotalReturnAmount) : r.TotalReturnAmount, actor,
             sourceIds.Count == 1 ? sourceIds[0] : null, token);
         if (debt < 0 || debt > r.TotalReturnAmount) throw new BusinessRuleException("The debt posting returned an invalid adjustment amount.");
         var added = context.DebtTransactions.Local.FirstOrDefault(t => !before.Contains(t.Id) && t.SalesReturnId == r.Id);
@@ -278,6 +326,20 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
         r.FinishInspectionResolution(clock.UtcNow);
         audit.Record("RETURN_INSPECTION_COMPLETED", "SALES_RETURN", r.Id, r.StoreId,
             newValues: new { r.TotalReturnAmount, r.TotalDebtAdjustment, r.TotalRefundAmount, returnStockMovementId = movement?.Id });
+    }
+
+    internal async Task AllocateAcceptedValuesAsync(SalesReturn current, CancellationToken token)
+    {
+        // The caller holds the order lock, serializing compensation across returns and exchanges.
+        var settled = await (from r in context.SalesReturns.AsNoTracking()
+            join i in context.SalesReturnItems.AsNoTracking() on r.Id equals i.SalesReturnId
+            where r.OrderId == current.OrderId && r.Id != current.Id
+                && (r.Status == SalesReturnStatus.Inspected || r.Status == SalesReturnStatus.PartiallyResolved || r.Status == SalesReturnStatus.Completed)
+                && (i.InventoryDisposition == InventoryDisposition.Restock || i.InventoryDisposition == InventoryDisposition.WriteOff)
+            group i by i.OrderItemId into g
+            select new { Id = g.Key, Quantity = g.Sum(i => i.ReturnedBaseQuantity), Value = g.Sum(i => i.ReturnValue) })
+            .ToListAsync(token);
+        current.AllocateAcceptedValues(settled.ToDictionary(i => i.Id, i => (i.Quantity, i.Value)));
     }
 
     private async Task AddLinesAsync(SalesReturn r, Order order, IReadOnlyList<ReturnItemRequest> requests, CancellationToken token)

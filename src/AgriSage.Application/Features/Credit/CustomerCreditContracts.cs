@@ -1,5 +1,6 @@
 using AgriSage.Application.Features.Customers;
 using AgriSage.Application.Common.Models;
+using AgriSage.Domain.Features.Debt;
 
 namespace AgriSage.Application.Features.Credit;
 
@@ -14,10 +15,17 @@ public sealed record CreditLimitHistoryResponse(Guid Id, CustomerReference? OldC
     decimal OldCreditLimit, decimal NewCreditLimit, string Reason, Guid ChangedBy, DateTimeOffset ChangedAt);
 public sealed record CreditReservationResponse(Guid Id, Guid OrderId, string OrderNumber, decimal ReservedAmount,
     decimal ConsumedAmount, decimal ReleasedAmount, decimal RemainingAmount, string Status, DateTimeOffset CreatedAt);
-public sealed record CreditTierRequest(string Code, string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null);
-public sealed record UpdateCreditTierRequest(string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null);
+// A tier's own interest rates, percent a month (2026-12-18). A null rate uses the store's; 0 charges none.
+public sealed record CreditTierInterestRates(decimal? MonthlyInterestRate = null, decimal? OverdueMonthlyRate = null);
+public sealed record CreditTierRequest(string Code, string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null,
+    int InterestFreeMonths = CreditTerms.MinInterestFreeMonths, CreditTierInterestRates? InterestRates = null);
+// A client that omits InterestFreeMonths or InterestRates keeps the saved value.
+public sealed record UpdateCreditTierRequest(string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null,
+    int? InterestFreeMonths = null, CreditTierInterestRates? InterestRates = null);
+// MonthlyInterestRate / OverdueMonthlyRate: the tier's own rates, null when it uses the store's.
 public sealed record CreditTierResponse(Guid Id, string Code, string Name, string? Description, decimal DefaultCreditLimit,
-    int DefaultPaymentTermDays, bool IsActive, long ProfileCount, IReadOnlyList<CustomerReference> Groups);
+    int DefaultPaymentTermDays, bool IsActive, long ProfileCount, IReadOnlyList<CustomerReference> Groups, int InterestFreeMonths,
+    decimal? MonthlyInterestRate = null, decimal? OverdueMonthlyRate = null);
 
 public interface ICustomerCreditService
 {

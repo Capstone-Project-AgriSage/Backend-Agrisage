@@ -32,7 +32,7 @@ public sealed class OwnerOnlyDebtEndToEndTests(StaffHttpTests.StaffApiFactory fa
         using (var s = e.Scope())
         {
             entryId = (await s.ServiceProvider.GetRequiredService<AgriSageDbContext>().DebtEntries.AsNoTracking().SingleAsync(x => x.OrderId == order.Id, token)).Id;
-            paymentId = (await s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>().RecordAsync(new(e.FarmerId, 3_000_000, Reference: "e2e"), token)).Id;
+            paymentId = (await s.ServiceProvider.GetRequiredService<IBankDebtPaymentService>().RecordAsync(new(e.FarmerId, 3_000_000, Reference: "e2e", BankTransactionCode: "BANK-E2E"), token)).Id;
         }
         var staff = await OwnerOnlyDebtDatabaseTests.AddStaffAsync(e, OwnerOnlyDebtDatabaseTests.ByOverride);
         var before = await OwnerOnlyDebtDatabaseTests.SnapshotAsync(e, paymentId);
@@ -67,7 +67,7 @@ public sealed class OwnerOnlyDebtEndToEndTests(StaffHttpTests.StaffApiFactory fa
                 await context.SaveChangesAsync(token);
                 sessionId = session.Id;
             }
-            var client = app.CreateClient();
+            var client = app.CreateDefaultClient(new FinancialOperationKeyHandler());
             client.DefaultRequestHeaders.Authorization = new("Bearer",
                 app.Services.GetRequiredService<IAccessTokenService>().Issue(userId, role, sessionId, version).Value);
             return client;

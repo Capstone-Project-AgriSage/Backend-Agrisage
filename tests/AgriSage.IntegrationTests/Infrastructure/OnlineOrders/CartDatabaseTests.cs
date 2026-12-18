@@ -21,12 +21,19 @@ public class CartDatabaseTests
         new PriceResolver(data.Context), new RowLockService(data.Context), new NpgsqlErrorClassifier(), data.User,
         new DateTimeProvider());
 
+    private static async Task<OnlineOrderTestData.Priced> StockedProductAsync(OnlineOrderTestData data)
+    {
+        var product = await data.NewProductAsync();
+        await data.NewLotAsync(product.StoreProductId, $"CART-{product.Sku}", 1000, DateOnly.FromDateTime(DateTime.UtcNow).AddYears(2));
+        return product;
+    }
+
     [RealDbFact]
     public async Task Adding_the_same_pair_twice_adds_to_one_line_and_prices_come_from_the_list()
     {
         await using var session = await RealDb.Session.StartAsync();
         var data = await OnlineOrderTestData.PrepareAsync(session);
-        var product = await data.NewProductAsync();
+        var product = await StockedProductAsync(data);
         await data.ActAsNewFarmerAsync();
         var carts = Carts(data);
 
@@ -53,7 +60,7 @@ public class CartDatabaseTests
     {
         await using var session = await RealDb.Session.StartAsync();
         var data = await OnlineOrderTestData.PrepareAsync(session);
-        var product = await data.NewProductAsync();
+        var product = await StockedProductAsync(data);
         var farmer = await data.ActAsNewFarmerAsync();
         var carts = Carts(data);
         await carts.AddItemAsync(new(product.StoreProductId, product.BottleId, 2), Token);
@@ -73,7 +80,7 @@ public class CartDatabaseTests
     {
         await using var session = await RealDb.Session.StartAsync();
         var data = await OnlineOrderTestData.PrepareAsync(session);
-        var product = await data.NewProductAsync();
+        var product = await StockedProductAsync(data);
         await data.ActAsNewFarmerAsync();
         var carts = Carts(data);
 
@@ -89,8 +96,8 @@ public class CartDatabaseTests
     {
         await using var session = await RealDb.Session.StartAsync();
         var data = await OnlineOrderTestData.PrepareAsync(session);
-        var sold = await data.NewProductAsync();
-        var withdrawn = await data.NewProductAsync();
+        var sold = await StockedProductAsync(data);
+        var withdrawn = await StockedProductAsync(data);
         var farmer = await data.ActAsNewFarmerAsync();
         var carts = Carts(data);
         await carts.AddItemAsync(new(sold.StoreProductId, sold.BoxId, 1), Token);
@@ -122,7 +129,7 @@ public class CartDatabaseTests
     {
         await using var session = await RealDb.Session.StartAsync();
         var data = await OnlineOrderTestData.PrepareAsync(session);
-        var product = await data.NewProductAsync();
+        var product = await StockedProductAsync(data);
         var owner = await data.ActAsNewFarmerAsync();
         var carts = Carts(data);
         var cart = await carts.AddItemAsync(new(product.StoreProductId, product.BoxId, 1), Token);
@@ -151,6 +158,27 @@ public class CartDatabaseTests
         Assert.NotEqual(cart.Id, next.Id); // a new ACTIVE cart
         await carts.ClearAsync(Token);
         await carts.ClearAsync(Token); // nothing left to clear: still fine
+    }
+
+    [RealDbFact]
+    public async Task Cart_growth_checks_cumulative_quantities_across_packagings_before_saving()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var data = await OnlineOrderTestData.PrepareAsync(session);
+        var product = await data.NewProductAsync();
+        await data.NewLotAsync(product.StoreProductId, "CART-LIMIT", 7, DateOnly.FromDateTime(DateTime.UtcNow).AddYears(2));
+        await data.ActAsNewFarmerAsync();
+        var carts = Carts(data);
+        var cart = await carts.AddItemAsync(new(product.StoreProductId, product.BoxId, 1), Token);
+        Assert.Equal(1, Assert.Single(cart.Items).AvailableQuantity);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => carts.AddItemAsync(new(product.StoreProductId, product.BoxId, 1), Token));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => carts.AddItemAsync(new(product.StoreProductId, product.BottleId, 2), Token));
+        Assert.Single((await carts.GetAsync(Token)).Items);
+        cart = await carts.AddItemAsync(new(product.StoreProductId, product.BottleId, 1), Token);
+        Assert.All(cart.Items, i => Assert.Equal(OrderStockCheck.Enough, i.StockStatus));
+        var bottle = cart.Items.Single(i => i.ProductPackagingId == product.BottleId);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => carts.UpdateItemAsync(bottle.Id, new(2), Token));
+        Assert.Equal(1, (await carts.GetAsync(Token)).Items.Single(i => i.Id == bottle.Id).Quantity);
     }
 
     [RealDbFact]

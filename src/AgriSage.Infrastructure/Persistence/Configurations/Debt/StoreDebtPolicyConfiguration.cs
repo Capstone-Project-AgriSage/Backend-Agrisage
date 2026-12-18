@@ -25,17 +25,24 @@ internal sealed class StoreDebtPolicyConfiguration : EntityConfiguration<StoreDe
         builder.Property(policy => policy.OwnerReviewAfterRollovers).HasDbDefault(2);
         builder.Property(policy => policy.OnTimeSeasonsForLimitRaise).HasDbDefault(2);
         builder.Property(policy => policy.MaxTotalExtensionDays).HasDbDefault(365);
+        builder.Property(policy => policy.MonthlyInterestRate).HasPrecision(5, 2).HasDbDefault(1m);
+        builder.Property(policy => policy.OverdueMonthlyRate).HasPrecision(5, 2).HasDbDefault(1.5m);
+        builder.Property(policy => policy.OverdueCreditBlockDays).HasDbDefault(StoreDebtPolicy.DefaultOverdueCreditBlockDays);
         builder.Property(policy => policy.Version).HasDbDefault(0L);
 
         builder.HasReference<StoreDebtPolicy, Store>(policy => policy.StoreId);
         builder.HasIndex(policy => policy.StoreId, "ux_store_debt_policies_store_id")
             .HasDatabaseName("ux_store_debt_policies_store_id").IsUnique().HasFilter("deleted_at IS NULL");
 
+        builder.HasCheck("interest_rates", "monthly_interest_rate BETWEEN 0 AND 1.64 AND overdue_monthly_rate BETWEEN 0 AND 1.64");
+        builder.HasCheck("overdue_credit_block_days", "overdue_credit_block_days BETWEEN 0 AND 365");
         builder.HasCheck("default_grace_days", "default_grace_days BETWEEN 0 AND 365");
         builder.HasCheck("staff_rollover_limit", "staff_rollover_limit >= 0");
         builder.HasCheck("owner_review_after_rollovers", "owner_review_after_rollovers >= staff_rollover_limit");
         builder.HasCheck("on_time_seasons_for_limit_raise", "on_time_seasons_for_limit_raise >= 1");
         builder.HasCheck("max_credit_term_days", "max_credit_term_days IS NULL OR max_credit_term_days >= 1");
         builder.HasCheck("max_total_extension_days", "max_total_extension_days >= 1");
+        builder.HasCheck("max_extension_days_per_rollover", "max_extension_days_per_rollover IS NULL OR max_extension_days_per_rollover BETWEEN 1 AND 1095");
+        builder.HasCheck("credit_suspension_warning_days", "credit_suspension_warning_days IS NULL OR credit_suspension_warning_days BETWEEN 1 AND 365");
     }
 }

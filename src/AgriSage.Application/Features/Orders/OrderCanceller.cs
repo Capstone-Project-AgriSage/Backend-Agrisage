@@ -21,16 +21,27 @@ public sealed class OrderCanceller(
     IOrderPaymentCancellation paymentCancellation)
 {
     public async Task<IReadOnlyList<CancellationRefundInfo>> CancelAsync(
-        Order order, Guid actorId, DateTimeOffset at, string reason, CancellationToken cancellationToken)
+        Order order, Guid actorId, DateTimeOffset at, string reason, CancellationToken cancellationToken,
+        bool exchangeVoid = false)
     {
         // The replacement of an exchange holds exchange credit: it is never cancelled (EXCHANGES.md, exchange at home).
-        // A failed delivery is attempted again instead.
-        if (await context.SalesExchanges.AsNoTracking().AnyAsync(e => e.ReplacementOrderId == order.Id, cancellationToken))
+        // A failed delivery is attempted again instead. Only the exchange workflow voids it (`exchangeVoid`), when a one-trip
+        // exchange is cancelled, refused at the door or not paid in time: the exchange credit is given back as a noncash refund.
+        if (!exchangeVoid && await context.SalesExchanges.AsNoTracking().AnyAsync(e => e.ReplacementOrderId == order.Id, cancellationToken))
         {
             throw new AgriSage.Application.Common.Exceptions.BusinessRuleException(
                 "Đơn thay thế của đổi hàng không thể hủy; nếu giao không thành công, hãy giao lại.");
         }
 
+        var notes = await context.Deliveries.Include(d => d.Items).ThenInclude(i => i.LotAllocations)
+            .Include(d => d.Attempts).Where(d => d.OrderId == order.Id).ToListAsync(cancellationToken);
+        // Use the tracked state: physical receipt and cancellation may be steps of this same transaction.
+        if (notes.Any(d => d.IssueStockMovementId != null && d.StockReturnedAt == null
+            && d.Items.Any(i => i.PlannedBaseQuantity > i.DeliveredBaseQuantity + i.CancelledBaseQuantity)))
+            throw new AgriSage.Application.Common.Exceptions.BusinessRuleException("Receive undelivered goods from the driver before cancellation.");
+        foreach (var note in notes.Where(d => d.Status != AgriSage.Domain.Features.Deliveries.Enums.DeliveryStatus.Delivered
+            && d.Status != AgriSage.Domain.Features.Deliveries.Enums.DeliveryStatus.Cancelled))
+        { await locks.LockDeliveryAsync(note.Id, cancellationToken); note.Cancel(actorId, at, reason); }
         order.Cancel(actorId, at, reason);
         if (order.FarmerProfileId is { } farmer) await locks.LockFarmerProfileAsync(farmer, cancellationToken);
 
@@ -64,6 +75,8 @@ public sealed class OrderCanceller(
             lots[line.InventoryLotId].ReleaseReservation(line.RemainingQuantity, line.PackagingKind);
         }
 
-        reservation.Cancel(actorId, at, reason);
+        if (reservation.Items.Any(i => i.BaseQuantityConsumed > 0))
+            reservation.ReleaseRemaining(actorId, at, reason); // dispatch already consumed stock before a physical return
+        else reservation.Cancel(actorId, at, reason);
     }
 }

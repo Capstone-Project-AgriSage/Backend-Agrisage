@@ -4,6 +4,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Returns.Enums;
+using AgriSage.Domain.Features.Products.Entities;
+using AgriSage.Domain.Features.Inventory.Entities;
+using AgriSage.Domain.Features.Pricing.Entities;
 using AgriSage.Infrastructure.Persistence;
 using AgriSage.IntegrationTests.Infrastructure.Debt;
 using Microsoft.EntityFrameworkCore;
@@ -12,17 +15,185 @@ using static AgriSage.IntegrationTests.Api.EndToEndHost;
 
 namespace AgriSage.IntegrationTests.Api;
 
-// EXCHANGES.md "exchange at home" end to end: a delivery staff member collects the old goods (pickup attempts), the store
-// inspects and settles, and the replacement goes out as a delivery note. Money: a cheaper replacement is refunded in cash
-// by the driver (signature) or by bank transfer (screenshot); a dearer one waits for the Farmer's payment. Each Farmer
-// paid 4 bottles of 1.000.000 đ in full and exchanges 2 of them (credit 2.000.000 đ). Every call goes through HTTP.
+// EXCHANGES.md "exchange at home in one trip" (2026-12-07) end to end: approval creates the replacement DELIVERY order; the
+// driver brings the new goods and takes the old ones in the same visit, after a store staff member checked them on a video
+// call (named on the attempt). Money follows the original order (here paid in cash at the counter): a cheaper replacement
+// is refunded in cash at the door (signature) or by bank transfer (screenshot, recorded afterwards); a dearer one waits for
+// the Farmer's payment. Each Farmer paid 4 bottles of 1.000.000 đ and exchanges 2 of them (credit 2.000.000 đ).
+// The credit regression (counter exchange) checks the 2026-12-07 rule: exchange credit pays the replacement first.
 public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory factory)
     : IClassFixture<StaffHttpTests.StaffApiFactory>
 {
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
 
     [CreditDbFact]
-    public async Task A_cheaper_replacement_is_collected_settled_and_delivered_with_the_cash_signed_for()
+    public async Task Replacement_check_and_required_photo_precede_owner_review_and_approval()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var e = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, e);
+        var (owner, farmer, driver, _, _) = await ActorsAsync(host, e, token);
+        using (owner) using (farmer) using (driver)
+        {
+            var sold = await SoldAndPaidAsync(farmer, owner, e, token);
+            // Exchange-only farmers can upload the shared evidence even without the permission to create returns.
+            using (var scope = e.Scope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+                var roleId = await db.Roles.Where(r => r.Code == RoleCode.Farmer).Select(r => r.Id).SingleAsync(token);
+                var permissionId = await db.Permissions.Where(p => p.Code == "MY_RETURNS.CREATE").Select(p => p.Id).SingleAsync(token);
+                await db.RolePermissions.Where(r => r.RoleId == roleId && r.PermissionId == permissionId).ExecuteDeleteAsync(token);
+            }
+            var evidence = await ReturnEvidenceFixture.UploadAsync(farmer, token);
+            foreach (var (client, route) in new[] { (farmer, "/api/me/exchanges"), (owner, "/api/exchanges") })
+            {
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PostAsJsonAsync(route + "/check-replacements", new {
+                    orderId = sold.OrderId, replacements = new[] { new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 100_000_000L } }
+                }, token)).StatusCode);
+                Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(route + "/check-replacements", new {
+                    orderId = sold.OrderId, replacements = new[] { new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 1L } }
+                }, token)).StatusCode);
+            }
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/exchanges",
+                sold.Request(1, new { evidenceImageUrl = (string?)null }), token)).StatusCode);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync("/api/me/exchanges",
+                sold.Request(1, new { evidenceImageUrl = "https://untrusted.test/fake.png" }), token)).StatusCode);
+            var created = await OkAsync(await farmer.PostAsJsonAsync("/api/me/exchanges", sold.Request(1, new { evidenceImageUrl = evidence }), token), token);
+            var id = created.GetProperty("id").GetGuid();
+            var photo = created.GetProperty("return").GetProperty("evidenceImageUrl").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(photo));
+            var reviewed = await OkAsync(await owner.GetAsync($"/api/exchanges/{id}", token), token);
+            Assert.Equal(photo, reviewed.GetProperty("return").GetProperty("evidenceImageUrl").GetString());
+            var approved = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
+            Assert.Equal("APPROVED", approved.GetProperty("status").GetString());
+            Assert.Equal(photo, approved.GetProperty("return").GetProperty("evidenceImageUrl").GetString());
+        }
+    }
+
+    [CreditDbFact]
+    public async Task A_three_product_order_can_exchange_only_A_for_kept_product_B()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var e = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, e);
+        var (owner, farmer, driver, _, _) = await ActorsAsync(host, e, token);
+        using (owner) using (farmer) using (driver)
+        {
+            var a = await AddProductAsync(e, "PRODUCT-A", token);
+            var c = await AddProductAsync(e, "PRODUCT-C", token);
+            var products = new[] { a, new TestProduct(e.StoreProductId, e.PackagingId, e.LotId), c };
+            foreach (var p in products)
+                await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
+                    new { storeProductId = p.StoreProductId, productPackagingId = p.PackagingId, quantity = 1L }, token), token);
+            var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
+                new { source = "FARMER_MOBILE", settlementType = "FULL_PAYMENT", fulfillmentType = "PICKUP" }, token), token);
+            var orderId = order.GetProperty("id").GetGuid();
+            await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash",
+                new { paymentContext = "ORDER_PAYMENT", amount = 3_000_000m, orderId }, token), token);
+            var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);
+            var lines = confirmed.GetProperty("items").EnumerateArray().ToArray();
+            await OkAsync(await owner.PostAsJsonAsync($"/api/orders/{orderId}/pickup", new
+            {
+                items = lines.Select(i => new { orderItemId = i.GetProperty("id").GetGuid(), lots = new[] { new
+                { inventoryLotId = products.Single(p => p.StoreProductId == i.GetProperty("storeProductId").GetGuid()).LotId, baseQuantity = 1L } } }).ToArray()
+            }, token), token);
+            var exchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{orderId}/exchangeable", token), token);
+            var selected = exchangeable.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("storeProductId").GetGuid() == a.StoreProductId);
+            var selectedId = selected.GetProperty("orderItemId").GetGuid();
+            var created = await OkAsync(await farmer.PostAsJsonAsync("/api/me/exchanges", new
+            {
+                orderId, requestKey = Guid.NewGuid(), reason = "Chỉ đổi A, giữ B và C", evidenceImageUrl = await ReturnEvidenceFixture.UploadAsync(farmer, token),
+                items = new[] { new { orderItemId = selectedId, returnedBaseQuantity = 1L, reasonCode = "OTHER",
+                    originalStockMovementItemId = selected.GetProperty("sources")[0].GetProperty("originalStockMovementItemId").GetGuid() } },
+                replacements = new[] { new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 1L } }
+            }, token), token);
+            Assert.Equal(selectedId, Assert.Single(created.GetProperty("return").GetProperty("items").EnumerateArray()).GetProperty("orderItemId").GetGuid());
+            Assert.Equal(e.StoreProductId, Assert.Single(created.GetProperty("replacements").EnumerateArray()).GetProperty("storeProductId").GetGuid());
+            var after = await OkAsync(await owner.GetAsync($"/api/orders/{orderId}", token), token);
+            Assert.Equal(3, after.GetProperty("items").GetArrayLength());
+            Assert.All(after.GetProperty("items").EnumerateArray(), i => Assert.Equal(1L, i.GetProperty("fulfilledBaseQuantity").GetInt64()));
+        }
+    }
+
+    [CreditDbFact]
+    public async Task Farmer_and_staff_cannot_replace_returned_goods_with_the_same_product()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var e = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, e);
+        var (owner, farmer, driver, _, _) = await ActorsAsync(host, e, token);
+        using (owner) using (farmer) using (driver)
+        {
+            var sold = await SoldAndPaidAsync(farmer, owner, e, token);
+            foreach (var (client, route) in new[] { (farmer, "/api/me/exchanges"), (owner, "/api/exchanges") })
+            {
+                var body = (Dictionary<string, object?>)sold.Request(1, new { });
+                body["replacements"] = new[] { new { storeProductId = sold.OriginalProductId, productPackagingId = sold.OriginalPackagingId, quantity = 1L } };
+                var response = await client.PostAsJsonAsync(route, body, token);
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+                Assert.Contains("sản phẩm đang đem đổi", await response.Content.ReadAsStringAsync(token));
+            }
+        }
+    }
+
+    [CreditDbFact]
+    public async Task Credit_exchange_settlement_preserves_completed_returns_and_is_idempotent()
+    {
+        // Counter exchange of a credit order, unpaid or part-paid: 2 bottles back (2.000.000 đ) for 1 new (1.000.000 đ).
+        // 2026-12-07 rule: the exchange credit pays the replacement first; only the unused 1.000.000 đ reduces the debt.
+        // An exchange at home is one trip now; its credit cases are in ExchangeOneTripDatabaseTests.
+        var token = TestContext.Current.CancellationToken;
+        foreach (var paidAmount in new[] { 0m, 3_000_000m })
+        {
+            await using var e = await CreditTestDatabase.StartAsync(token);
+            await using var host = Start(factory, e);
+            var (owner, farmer, driver, _, _) = await ActorsAsync(host, e, token);
+            using (owner) using (farmer) using (driver)
+            {
+                var sold = await SoldAndPaidAsync(farmer, owner, e, token, paidAmount);
+                var created = await OkAsync(await farmer.PostAsJsonAsync("/api/me/exchanges", sold.Request(1, new { method = "IN_STORE" }), token), token);
+                var id = created.GetProperty("id").GetGuid();
+                await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
+                var received = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/receive", null, token), token);
+                foreach (var item in received.GetProperty("return").GetProperty("items").EnumerateArray())
+                    await OkAsync(await owner.PutAsJsonAsync($"/api/exchanges/{id}/items/{item.GetProperty("id").GetGuid()}/inspection",
+                        new { conditionStatus = "RESELLABLE" }, token), token);
+                var ready = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/complete-inspection", null, token), token);
+                var debtReduction = Math.Min(4_000_000m - paidAmount, 1_000_000m);
+                Assert.Equal(debtReduction, ready.GetProperty("return").GetProperty("totalDebtAdjustment").GetDecimal());
+                var expectedDifference = ready.GetProperty("difference").GetDecimal();
+                var completedBefore = ready.GetProperty("return").GetProperty("status").GetString() == "COMPLETED";
+                var completedAt = ready.GetProperty("return").GetProperty("completedAt").Clone();
+                var request = new { confirmedDifference = expectedDifference, settlementReference = "TEST-CREDIT-EXCHANGE",
+                    lots = new[] { new { replacementItemId = ready.GetProperty("replacements")[0].GetProperty("id").GetGuid(),
+                        inventoryLotId = e.LotId, baseQuantity = 1L } } };
+                var settled = await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete", request, token), token);
+                Assert.Equal("COMPLETED", settled.GetProperty("status").GetString());
+                Assert.Equal("COMPLETED", settled.GetProperty("return").GetProperty("status").GetString());
+                if (completedBefore)
+                    Assert.Equal(completedAt.GetString(), settled.GetProperty("return").GetProperty("completedAt").GetString());
+                Assert.Equal("COMPLETED", settled.GetProperty("replacement").GetProperty("orderStatus").GetString());
+                Assert.Equal(0m, settled.GetProperty("replacement").GetProperty("remainingToPay").GetDecimal());
+                var retried = await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete", request, token), token);
+                Assert.Equal(settled.GetProperty("replacementOrderId").GetGuid(), retried.GetProperty("replacementOrderId").GetGuid());
+                using var scope = e.Scope();
+                var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+                var returnId = sold.ReturnIdOf(settled);
+                Assert.Single(await db.DebtTransactions.AsNoTracking().Where(t => t.SalesReturnId == returnId).ToListAsync(token));
+                Assert.Equal(4_000_000m - paidAmount - debtReduction,
+                    await db.DebtAccounts.Where(a => a.Id == e.AccountId).Select(a => a.CurrentBalance).SingleAsync(token));
+                // The returned goods and replacement belong to different products.
+                Assert.Equal(999,
+                    await db.InventoryLotBalances.Where(b => b.InventoryLotId == e.LotId).Select(b => b.QuantityOnHand).SingleAsync(token));
+                Assert.Equal(998, await db.InventoryLotBalances.Where(b => b.InventoryLotId == sold.OriginalLotId).Select(b => b.QuantityOnHand).SingleAsync(token));
+                // No money goes back: the unused credit fits the outstanding debt in both cases.
+                Assert.False(await db.Refunds.AnyAsync(r => r.SalesReturnId == returnId && r.RefundMethod != RefundMethod.ExchangeCredit, token));
+            }
+        }
+    }
+
+    [CreditDbFact]
+    public async Task A_cheaper_replacement_is_exchanged_at_the_door_with_the_cash_signed_for()
     {
         var token = TestContext.Current.CancellationToken;
         await using var e = await CreditTestDatabase.StartAsync(token);
@@ -43,71 +214,64 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
             var id = created.GetProperty("id").GetGuid();
             Assert.Equal("AT_HOME", created.GetProperty("method").GetString());
             Assert.Equal("CASH_ON_DELIVERY", created.GetProperty("refundMethod").GetString());
-            Assert.Equal("STAFF_PICKUP", created.GetProperty("return").GetProperty("collection").GetProperty("method").GetString());
-            await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
+            Assert.True(created.GetProperty("settlement").GetProperty("oneTrip").GetBoolean());
+            Assert.Equal("CASH", created.GetProperty("settlement").GetProperty("originalSettlement").GetString());
+            Assert.Equal(-1_000_000m, created.GetProperty("difference").GetDecimal());
 
-            // Nobody has collected the goods: the store cannot receive them yet. A driver collects them with a photo.
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsync($"/api/exchanges/{id}/receive", null, token)).StatusCode);
-            var assigned = await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/assign-pickup",
-                new { storeMemberId = driverMemberId, scheduledAt = DateTimeOffset.UtcNow.AddHours(2), note = "Gọi trước" }, token), token);
-            var pickup = Assert.Single(assigned.GetProperty("return").GetProperty("collection").GetProperty("pickups").EnumerateArray());
-            var mine = Assert.Single((await OkAsync(await driver.GetAsync("/api/return-pickups", token), token)).GetProperty("items").EnumerateArray());
-            Assert.Equal("EXCHANGE", mine.GetProperty("kind").GetString());
-            await OkAsync(await driver.PostAsJsonAsync($"/api/return-pickups/{pickup.GetProperty("id").GetGuid()}/picked-up",
-                new { proofImageUrl = await UploadAsync(driver, token) }, token), token);
-            var settled = await InspectAndCompleteAsync(owner, id, -1_000_000m, new { confirmedDifference = -1_000_000m }, token);
-
-            // Settled: the replacement is a confirmed DELIVERY order to the pickup address; the cash refund waits for the driver.
-            var replacement = settled.GetProperty("replacement");
-            Assert.Equal("COMPLETED", settled.GetProperty("status").GetString());
+            // Approved: the replacement is a confirmed DELIVERY order to the address; nothing is collected separately.
+            var approved = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
+            var replacement = approved.GetProperty("replacement");
+            Assert.Equal("APPROVED", approved.GetProperty("status").GetString());
             Assert.Equal("DELIVERY", replacement.GetProperty("fulfillmentType").GetString());
             Assert.Equal("CONFIRMED", replacement.GetProperty("orderStatus").GetString());
             Assert.Equal(0m, replacement.GetProperty("remainingToPay").GetDecimal());
-            Assert.NotEqual("COMPLETED", settled.GetProperty("return").GetProperty("status").GetString());
+            Assert.Equal(1_000_000m, approved.GetProperty("settlement").GetProperty("cashAtDoor").GetDecimal());
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsync($"/api/exchanges/{id}/receive", null, token)).StatusCode);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync($"/api/exchanges/{id}/assign-pickup",
+                new { storeMemberId = driverMemberId }, token)).StatusCode);
             var replacementId = replacement.GetProperty("orderId").GetGuid();
             var order = await OkAsync(await owner.GetAsync($"/api/orders/{replacementId}", token), token);
             Assert.Equal("Ấp Thới Thuận", order.GetProperty("deliveryAddress").GetProperty("addressLine").GetString());
-            // The replacement holds exchange credit: it is never cancelled.
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync($"/api/orders/{replacementId}/cancel",
-                new { reason = "Thử hủy" }, token)).StatusCode);
 
-            // An ordinary delivery note carries the cash to hand over.
+            // The delivery note says which old goods to take back, the cash due and who may decide.
             var delivery = await DeliveryAsync(owner, driver, order, driverUserId, token);
             var deliveryId = delivery.GetProperty("id").GetGuid();
-            Assert.Equal(1_000_000m, delivery.GetProperty("cashRefund").GetProperty("amount").GetDecimal());
-            Assert.Equal("PENDING", delivery.GetProperty("cashRefund").GetProperty("status").GetString());
+            var exchange = delivery.GetProperty("exchange");
+            Assert.Equal(1_000_000m, exchange.GetProperty("cashAtDoor").GetDecimal());
+            Assert.Equal(2, Assert.Single(exchange.GetProperty("oldItems").EnumerateArray()).GetProperty("quantity").GetInt64());
+            var decider = exchange.GetProperty("deciders").EnumerateArray()
+                .Single(d => d.GetProperty("userId").GetGuid() == e.User.UserId!.Value).GetProperty("userId").GetGuid();
             var attempt = await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts", new { }, token), token);
             var allocation = delivery.GetProperty("items")[0].GetProperty("allocations")[0].GetProperty("id").GetGuid();
-            object Complete(bool handedOver, string? signature) => new
+            object Complete(Guid? decidedBy, bool handedOver, string? signature) => new
             {
                 items = new[] { new { allocationId = allocation, deliveredBaseQuantity = 1L } },
                 receiverName = "Nguyễn Văn Hùng", proofImageUrl = UploadAsync(driver, token).GetAwaiter().GetResult(),
-                cashHandedOver = handedOver, signatureImageUrl = signature,
+                cashHandedOver = handedOver, signatureImageUrl = signature, exchangeDecidedBy = decidedBy,
             };
             var url = $"/api/deliveries/{deliveryId}/attempts/{attempt.GetProperty("id").GetGuid()}/complete";
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await driver.PostAsJsonAsync(url, Complete(true, null), token)).StatusCode);
             Assert.Equal(HttpStatusCode.UnprocessableEntity,
-                (await driver.PostAsJsonAsync(url, Complete(false, await UploadAsync(driver, token)), token)).StatusCode);
+                (await driver.PostAsJsonAsync(url, Complete(null, true, await UploadAsync(driver, token)), token)).StatusCode);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await driver.PostAsJsonAsync(url, Complete(decider, true, null), token)).StatusCode);
             var signature = await UploadAsync(driver, token);
-            var delivered = await OkAsync(await driver.PostAsJsonAsync(url, Complete(true, signature), token), token);
+            var delivered = await OkAsync(await driver.PostAsJsonAsync(url, Complete(decider, true, signature), token), token);
             Assert.Equal("DELIVERED", delivered.GetProperty("status").GetString());
-            Assert.Equal("COMPLETED", delivered.GetProperty("cashRefund").GetProperty("status").GetString());
 
-            // The refund was signed for, the exchange's return is complete, and the stock moved only once each way.
-            var after = await OkAsync(await farmer.GetAsync($"/api/me/exchanges/{id}", token), token);
+            // Exchanged at the door: the return is complete, the cash refund signed for, the stock moved once each way.
+            var after = await OkAsync(await owner.GetAsync($"/api/exchanges/{id}", token), token);
+            Assert.Equal("COMPLETED", after.GetProperty("status").GetString());
             Assert.Equal("COMPLETED", after.GetProperty("return").GetProperty("status").GetString());
-            Assert.Equal("COMPLETED", after.GetProperty("replacement").GetProperty("orderStatus").GetString());
+            Assert.False(string.IsNullOrEmpty(after.GetProperty("settlement").GetProperty("doorDecidedByName").GetString()));
             using var s = e.Scope();
             var db = s.ServiceProvider.GetRequiredService<AgriSageDbContext>();
             var cash = await db.Refunds.AsNoTracking().SingleAsync(f => f.SalesReturnId == sold.ReturnIdOf(after)
                 && f.RefundMethod == RefundMethod.Cash, token);
-            Assert.Equal((RefundStatus.Completed, signature, delivery.GetProperty("deliveryNumber").GetString()),
-                (cash.Status, cash.ProofFileUrl, cash.ExternalReference));
-            // 1000 received − 4 sold + 2 restocked − 1 delivered.
-            Assert.Equal(997, await db.InventoryLotBalances.AsNoTracking().Where(b => b.InventoryLotId == e.LotId)
+            Assert.Equal((RefundStatus.Completed, 1_000_000m, signature), (cash.Status, cash.Amount, cash.ProofFileUrl));
+            // Replacement stock: 1000 received − 1 delivered; original stock: 1000 − 4 sold + 2 restocked.
+            Assert.Equal(999, await db.InventoryLotBalances.AsNoTracking().Where(b => b.InventoryLotId == e.LotId)
                 .Select(b => b.QuantityOnHand).SingleAsync(token));
-            var history = (await OkAsync(await owner.GetAsync($"/api/exchanges/{id}", token), token)).GetProperty("history");
-            Assert.Contains(history.EnumerateArray(), h => h.GetProperty("action").GetString() == "EXCHANGE_ASSIGN_PICKUP"
+            Assert.Equal(998, await db.InventoryLotBalances.Where(b => b.InventoryLotId == sold.OriginalLotId).Select(b => b.QuantityOnHand).SingleAsync(token));
+            Assert.Contains(after.GetProperty("history").EnumerateArray(), h => h.GetProperty("action").GetString() == "EXCHANGE_APPROVE"
                 && h.GetProperty("actorName").GetString() is { Length: > 0 });
             Assert.All((await OkAsync(await farmer.GetAsync($"/api/me/exchanges/{id}", token), token)).GetProperty("history").EnumerateArray(),
                 h => Assert.Equal(JsonValueKind.Null, h.GetProperty("actorName").ValueKind));
@@ -115,12 +279,12 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
     }
 
     [CreditDbFact]
-    public async Task A_bank_transfer_refund_needs_the_screenshot_and_keeps_the_bank_details_private()
+    public async Task A_bank_transfer_refund_is_recorded_after_the_door_and_keeps_the_bank_details_private()
     {
         var token = TestContext.Current.CancellationToken;
         await using var e = await CreditTestDatabase.StartAsync(token);
         await using var host = Start(factory, e);
-        var (owner, farmer, driver, driverMemberId, _) = await ActorsAsync(host, e, token);
+        var (owner, farmer, driver, _, driverUserId) = await ActorsAsync(host, e, token);
         using (owner) using (farmer) using (driver)
         {
             var sold = await SoldAndPaidAsync(farmer, owner, e, token);
@@ -133,24 +297,33 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
             var id = created.GetProperty("id").GetGuid();
             Assert.Equal("0123456789", created.GetProperty("refundBank").GetProperty("accountNumber").GetString());
             Assert.DoesNotContain("0123456789", await (await owner.GetAsync("/api/exchanges", token)).Content.ReadAsStringAsync(token));
-            await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
-            var pickup = (await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/assign-pickup",
-                new { storeMemberId = driverMemberId }, token), token)).GetProperty("return").GetProperty("collection")
-                .GetProperty("pickups")[0].GetProperty("id").GetGuid();
-            await OkAsync(await driver.PostAsJsonAsync($"/api/return-pickups/{pickup}/picked-up",
-                new { proofImageUrl = await UploadAsync(driver, token) }, token), token);
+            var approved = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
+            Assert.Equal(0m, approved.GetProperty("settlement").GetProperty("cashAtDoor").GetDecimal());
 
-            // The store transfers 1.000.000 đ and attaches the screenshot and its reference; without them nothing settles.
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await InspectThenCompleteAsync(owner, id,
-                new { confirmedDifference = -1_000_000m, settlementReference = "FT2612020001" }, token)).StatusCode);
+            // No cash travels with this delivery; the driver names who decided and hands the goods over.
+            var order = await OkAsync(await owner.GetAsync($"/api/orders/{approved.GetProperty("replacement").GetProperty("orderId").GetGuid()}", token), token);
+            var delivery = await DeliveryAsync(owner, driver, order, driverUserId, token);
+            var deliveryId = delivery.GetProperty("id").GetGuid();
+            Assert.Equal(0m, delivery.GetProperty("exchange").GetProperty("cashAtDoor").GetDecimal());
+            var attempt = await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts", new { }, token), token);
+            await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts/{attempt.GetProperty("id").GetGuid()}/complete", new
+            {
+                items = new[] { new { allocationId = delivery.GetProperty("items")[0].GetProperty("allocations")[0].GetProperty("id").GetGuid(), deliveredBaseQuantity = 1L } },
+                receiverName = "Nguyễn Văn Hùng", proofImageUrl = await UploadAsync(driver, token), exchangeDecidedBy = e.User.UserId!.Value,
+            }, token), token);
+
+            // Exchanged; the store still owes 1.000.000 đ by transfer and records it with the screenshot and its reference.
+            var done = await OkAsync(await owner.GetAsync($"/api/exchanges/{id}", token), token);
+            Assert.Equal("COMPLETED", done.GetProperty("status").GetString());
+            Assert.Equal(1_000_000m, done.GetProperty("settlement").GetProperty("transferDue").GetDecimal());
+            Assert.NotEqual("COMPLETED", done.GetProperty("return").GetProperty("status").GetString());
+            Assert.False((await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete-refund",
+                new { settlementReference = "FT2612080001" }, token)).IsSuccessStatusCode);
             var screenshot = await UploadAsync(owner, token);
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete",
-                new { confirmedDifference = -1_000_000m, refundProofUrl = screenshot }, token)).StatusCode);
-            var settled = await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete",
-                new { confirmedDifference = -1_000_000m, settlementReference = "FT2612020001", refundProofUrl = screenshot }, token), token);
+            var settled = await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete-refund",
+                new { refundProofUrl = screenshot }, token), token);
             Assert.Equal("COMPLETED", settled.GetProperty("return").GetProperty("status").GetString());
-            Assert.Equal("FT2612020001", settled.GetProperty("settlementReference").GetString());
-            Assert.Equal("CONFIRMED", settled.GetProperty("replacement").GetProperty("orderStatus").GetString());
+            Assert.Equal(0m, settled.GetProperty("settlement").GetProperty("transferDue").GetDecimal());
 
             using var s = e.Scope();
             var db = s.ServiceProvider.GetRequiredService<AgriSageDbContext>();
@@ -161,14 +334,6 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
             var values = await db.AuditLogs.AsNoTracking().Select(a => new { a.NewValues, a.OldValues }).ToListAsync(token);
             Assert.NotEmpty(values);
             Assert.DoesNotContain(values, v => (v.NewValues ?? "").Contains("0123456789") || (v.OldValues ?? "").Contains("0123456789"));
-            // No cash travels with this delivery.
-            var order = await OkAsync(await owner.GetAsync($"/api/orders/{settled.GetProperty("replacement").GetProperty("orderId").GetGuid()}", token), token);
-            var delivery = await OkAsync(await owner.PostAsJsonAsync("/api/deliveries", new
-            {
-                orderId = order.GetProperty("id").GetGuid(),
-                items = new[] { new { orderItemId = order.GetProperty("items")[0].GetProperty("id").GetGuid(), plannedQuantity = 1L } },
-            }, token), token);
-            Assert.Equal(JsonValueKind.Null, delivery.GetProperty("cashRefund").ValueKind);
         }
     }
 
@@ -182,7 +347,7 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
         using (owner) using (farmer) using (driver)
         {
             var sold = await SoldAndPaidAsync(farmer, owner, e, token);
-            // Requested in store (3 new bottles for 2 back), then the store collects them after all.
+            // Requested in store (3 new bottles for 2 back), then the store exchanges at home after all.
             var created = await OkAsync(await farmer.PostAsJsonAsync("/api/me/exchanges", sold.Request(3, new { }), token), token);
             var id = created.GetProperty("id").GetGuid();
             Assert.Equal("IN_STORE", created.GetProperty("method").GetString());
@@ -196,29 +361,20 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
                 pickupAddress = new { recipientName = "Nguyễn Văn Hùng", recipientPhone = "0918234567", addressLine = "Ấp 4", province = "Cần Thơ" },
             }, token), token);
             Assert.Equal("AT_HOME", switched.GetProperty("method").GetString());
-            Assert.Equal("Ấp 4", switched.GetProperty("return").GetProperty("collection").GetProperty("address")
-                .GetProperty("addressLine").GetString());
-            await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
-            var pickup = (await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/assign-pickup",
-                new { storeMemberId = driverMemberId }, token), token)).GetProperty("return").GetProperty("collection")
-                .GetProperty("pickups")[0].GetProperty("id").GetGuid();
-            await OkAsync(await driver.PostAsJsonAsync($"/api/return-pickups/{pickup}/picked-up",
-                new { proofImageUrl = await UploadAsync(driver, token) }, token), token);
-            // Picked up: the method is fixed.
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync($"/api/exchanges/{id}/method",
-                new { method = "IN_STORE" }, token)).StatusCode);
+            Assert.True(switched.GetProperty("settlement").GetProperty("oneTrip").GetBoolean());
 
-            var settled = await InspectAndCompleteAsync(owner, id, 1_000_000m, new { confirmedDifference = 1_000_000m }, token);
-            var replacement = settled.GetProperty("replacement");
+            // Approved: the replacement waits for the difference (3 days), and the method is fixed.
+            var approved = await OkAsync(await owner.PostAsync($"/api/exchanges/{id}/approve", null, token), token);
+            var replacement = approved.GetProperty("replacement");
             var replacementId = replacement.GetProperty("orderId").GetGuid();
             Assert.Equal("PENDING_CONFIRMATION", replacement.GetProperty("orderStatus").GetString());
             Assert.Equal(1_000_000m, replacement.GetProperty("remainingToPay").GetDecimal());
-            Assert.Equal(replacement.GetProperty("orderNumber").GetString(), settled.GetProperty("settlementReference").GetString());
+            Assert.NotEqual(JsonValueKind.Null, approved.GetProperty("settlement").GetProperty("paymentDueAt").ValueKind);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync($"/api/exchanges/{id}/method",
+                new { method = "IN_STORE" }, token)).StatusCode);
             // The Farmer sees the same amount left to pay on the order (what payOS would charge) and is notified.
             var payments = await OkAsync(await farmer.GetAsync($"/api/me/orders/{replacementId}/payments", token), token);
             Assert.Equal(1_000_000m, payments.GetProperty("remainingToPay").GetDecimal());
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await farmer.PostAsJsonAsync($"/api/me/orders/{replacementId}/cancel",
-                new { reason = "Không muốn trả thêm" }, token)).StatusCode);
             Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsync($"/api/orders/{replacementId}/confirm", null, token)).StatusCode);
 
             // Paid (here recorded by staff, as the payOS webhook would): the order is confirmed and can be delivered.
@@ -252,7 +408,8 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
                 originalStockMovementItemId = item.GetProperty("sources")[0].GetProperty("originalStockMovementItemId").GetGuid(),
             };
             var returned = await OkAsync(await farmer.PostAsJsonAsync("/api/me/returns",
-                new { orderId = sold.OrderId, reasonSummary = "Chai bị móp", items = new[] { line }, collectionMethod = "STORE_DROP_OFF" }, token), token);
+                new { evidenceImageUrl = await ReturnEvidenceFixture.UploadAsync(farmer, token), orderId = sold.OrderId, reasonSummary = "Chai bị móp", items = new[] { line }, collectionMethod = "STAFF_PICKUP",
+                    pickupAddress = new { recipientName = "Khách kiểm thử", recipientPhone = "0912345678", addressLine = "Ấp 4", province = "Cần Thơ" } }, token), token);
             var returnNumber = returned.GetProperty("returnNumber").GetString()!;
 
             // A return: no exchange any more, but the other 3 bottles can still be returned.
@@ -306,6 +463,25 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
                 i => Assert.Equal(0, i.GetProperty("returnableBaseQuantity").GetInt64()));
             var replacementExchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{replacementId}/exchangeable", token), token);
             Assert.Contains("Mỗi đơn chỉ được đổi hàng một lần", replacementExchangeable.GetProperty("exchangeBlockedReason").GetString());
+            // The replacement remains in ordinary order history, but never in return/exchange pickers.
+            var allOrders = await OkAsync(await owner.GetAsync("/api/orders?status=COMPLETED&pageSize=100", token), token);
+            Assert.Contains(allOrders.GetProperty("items").EnumerateArray(), o => o.GetProperty("id").GetGuid() == replacementId);
+            var pickerOrders = await OkAsync(await owner.GetAsync("/api/orders?status=COMPLETED&pageSize=100&excludeExchangeReplacements=true", token), token);
+            Assert.DoesNotContain(pickerOrders.GetProperty("items").EnumerateArray(), o => o.GetProperty("id").GetGuid() == replacementId);
+            Assert.Contains(pickerOrders.GetProperty("items").EnumerateArray(), o => o.GetProperty("id").GetGuid() == sold.OrderId);
+            Assert.Equal(allOrders.GetProperty("totalCount").GetInt64() - 1, pickerOrders.GetProperty("totalCount").GetInt64());
+            foreach (var (actor, prefix) in new[] { (farmer, "/api/me"), (owner, "/api") })
+            {
+                var rejectedExchange = await actor.PostAsJsonAsync(prefix + "/exchanges", sold.Request(1, new { orderId = replacementId }), token);
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, rejectedExchange.StatusCode);
+                Assert.Contains("Mỗi đơn chỉ được đổi hàng một lần", await rejectedExchange.Content.ReadAsStringAsync(token));
+                var rejectedReturn = await actor.PostAsJsonAsync(prefix + "/returns", sold.Request(1, new {
+                    orderId = replacementId, collectionMethod = "STAFF_PICKUP",
+                    pickupAddress = new { recipientName = "Khách kiểm thử", recipientPhone = "0912345678", addressLine = "Ấp 3", province = "Cần Thơ" }
+                }), token);
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, rejectedReturn.StatusCode);
+                Assert.Contains("Mỗi đơn chỉ được đổi hàng một lần", await rejectedReturn.Content.ReadAsStringAsync(token));
+            }
         }
     }
 
@@ -323,42 +499,69 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
         return (owner, farmer, driver, memberId, driverUserId);
     }
 
-    private sealed record Sold(Guid OrderId, Func<long, object, object> Request)
+    private sealed record Sold(Guid OrderId, Guid OriginalProductId, Guid OriginalPackagingId, Guid OriginalLotId, Func<long, object, object> Request)
     {
         public Guid ReturnIdOf(JsonElement exchange) => exchange.GetProperty("return").GetProperty("id").GetGuid();
     }
 
-    // 4 bottles at 1.000.000 đ, paid in cash and handed over at the counter; the request returns 2 of them for `newBottles`.
-    private static async Task<Sold> SoldAndPaidAsync(HttpClient farmer, HttpClient owner, CreditTestDatabase e, CancellationToken token)
+    // 4 bottles at 1.000.000 đ, optionally part-paid in cash, then handed over; the request returns 2 for `newBottles`.
+    private static async Task<Sold> SoldAndPaidAsync(HttpClient farmer, HttpClient owner, CreditTestDatabase e, CancellationToken token,
+        decimal paidAmount = 4_000_000m)
     {
+        var original = await AddProductAsync(e, "ORIGINAL", token);
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
-            new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 4L }, token), token);
+            new { storeProductId = original.StoreProductId, productPackagingId = original.PackagingId, quantity = 4L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
-            new { source = "FARMER_MOBILE", settlementType = "FULL_PAYMENT", fulfillmentType = "PICKUP" }, token), token);
+            new
+            {
+                source = "FARMER_MOBILE", settlementType = paidAmount == 4_000_000m ? "FULL_PAYMENT" : "CREDIT", fulfillmentType = "PICKUP",
+                creditPlan = paidAmount == 4_000_000m ? null : await EndOfMonthPlanAsync(farmer, null, token),
+            }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
-        await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash",
-            new { paymentContext = "ORDER_PAYMENT", amount = 4_000_000m, orderId }, token), token);
+        if (paidAmount > 0)
+            await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash",
+                new { paymentContext = "ORDER_PAYMENT", amount = paidAmount, orderId }, token), token);
         var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);
         var orderItemId = confirmed.GetProperty("items")[0].GetProperty("id").GetGuid();
         await OkAsync(await owner.PostAsJsonAsync($"/api/orders/{orderId}/pickup", new
         {
-            items = new[] { new { orderItemId, lots = new[] { new { inventoryLotId = e.LotId, baseQuantity = 4L } } } },
+            items = new[] { new { orderItemId, lots = new[] { new { inventoryLotId = original.LotId, baseQuantity = 4L } } } },
         }, token), token);
         var exchangeable = await OkAsync(await farmer.GetAsync($"/api/me/orders/{orderId}/exchangeable", token), token);
         var source = exchangeable.GetProperty("items")[0].GetProperty("sources")[0].GetProperty("originalStockMovementItemId").GetGuid();
-        return new Sold(orderId, (newBottles, extra) =>
+        var evidence = await ReturnEvidenceFixture.UploadAsync(farmer, token);
+        return new Sold(orderId, original.StoreProductId, original.PackagingId, original.LotId, (newBottles, extra) =>
         {
             var body = new Dictionary<string, object?>
             {
                 ["orderId"] = orderId,
                 ["requestKey"] = Guid.NewGuid(),
                 ["reason"] = "Chai bị móp",
+                ["evidenceImageUrl"] = evidence,
                 ["items"] = new[] { new { orderItemId, returnedBaseQuantity = 2L, reasonCode = "DAMAGED_PRODUCT", originalStockMovementItemId = source } },
                 ["replacements"] = new[] { new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = newBottles } },
             };
             foreach (var p in extra.GetType().GetProperties()) body[p.Name] = p.GetValue(extra);
             return body;
         });
+    }
+
+    private sealed record TestProduct(Guid StoreProductId, Guid PackagingId, Guid LotId);
+    private static async Task<TestProduct> AddProductAsync(CreditTestDatabase e, string sku, CancellationToken token)
+    {
+        using var scope = e.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        var existing = await db.StoreProducts.Include(p => p.Product).SingleAsync(p => p.Id == e.StoreProductId, token);
+        var unit = await db.ProductPackagings.Where(p => p.Id == e.PackagingId).Select(p => p.UnitId).SingleAsync(token);
+        var priceList = await db.PriceListItems.Where(p => p.StoreProductId == e.StoreProductId).Select(p => p.PriceListId).FirstAsync(token);
+        var product = new Product(existing.Product.CategoryId, sku, sku);
+        var pack = product.AddPackaging(unit, 1, true, true, true, "ACTIVE", "Bottle");
+        var storeProduct = new StoreProduct(e.StoreId, product.Id);
+        var lot = new InventoryLot(storeProduct.Id, sku + "-LOT", null, new DateOnly(2027, 12, 31));
+        lot.ReceiveStock(1000, 100_000);
+        db.AddRange(product, storeProduct, lot, new PriceListItem(priceList, storeProduct, pack, 1_000_000m));
+        await db.SaveChangesAsync(token);
+        return new(storeProduct.Id, pack.Id, lot.Id);
     }
 
     // Receive the collected goods, inspect them as resellable, finish the inspection (checking the difference), then settle.

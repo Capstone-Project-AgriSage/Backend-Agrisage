@@ -1,4 +1,5 @@
 using AgriSage.Application.Common.Models;
+using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Features.Debt;
 
 namespace AgriSage.Application.Features.Orders;
@@ -20,9 +21,13 @@ public sealed record OrderItemRequest(
     Guid ProductPackagingId,
     long Quantity,
     decimal? UnitPrice = null,
-    string? OverrideReason = null);
+    string? OverrideReason = null, OrderDiscountRequest? Discount = null);
+
+public sealed record OrderDiscountRequest(string Type, decimal Value, string Reason);
 
 // CustomerType: REGISTERED / WALK_IN. A walk-in name is optional (blank → "Khách lẻ").
+// CreditPlan: required for CREDIT, null otherwise. OverdueCreditReason: store owner only, for CREDIT; lets this order through
+// although the customer has debt overdue past the store's limit (recorded on the order).
 public sealed record CreateCounterOrderRequest(
     string CustomerType,
     string SettlementType,
@@ -33,7 +38,9 @@ public sealed record CreateCounterOrderRequest(
     string? CustomerPhone = null,
     Guid? AddressId = null,
     DeliveryAddressRequest? DeliveryAddress = null,
-    string? Note = null);
+    string? Note = null,
+    CreditPlanChoice? CreditPlan = null,
+    string? OverdueCreditReason = null);
 
 // Only while PENDING_CONFIRMATION. Null note = unchanged, blank note = cleared. At most one of the two addresses.
 public sealed record UpdateOrderRequest(
@@ -49,6 +56,8 @@ public sealed record OverrideOrderItemPriceRequest(decimal UnitPrice, string Rea
 // Search: order number, customer name or phone.
 public sealed record OrderListRequest : PaginationRequest
 {
+    public bool ExcludeExchangeReplacements { get; init; }
+
     public string? Status { get; init; }
 
     public string? CustomerType { get; init; }
@@ -130,7 +139,8 @@ public sealed record OrderResponse(
     long Version,
     IReadOnlyList<OrderItemResponse> Items,
     DebtSeasonReference? OriginSeason = null,
-    DateOnly? ExpectedDueDate = null);
+    DateOnly? ExpectedDueDate = null,
+    OrderCreditPlanResponse? CreditPlan = null);
 
 public sealed record OrderListProduct(string ProductName, string PackagingName, long Quantity);
 public sealed record OrderListItem(

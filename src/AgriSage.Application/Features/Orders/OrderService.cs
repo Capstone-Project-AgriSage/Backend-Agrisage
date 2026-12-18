@@ -31,7 +31,7 @@ public sealed class OrderService(
             new OrderDraft(
                 OrderSource.Counter, customerType, settlementType, fulfillmentType, request.Items, request.FarmerProfileId,
                 request.CustomerName, request.CustomerPhone, request.AddressId, request.DeliveryAddress, request.Note,
-                AllowPriceOverride: true),
+                AllowPriceOverride: true, CreditPlan: request.CreditPlan, OverdueCreditReason: request.OverdueCreditReason),
             cancellationToken);
 
         context.Orders.Add(order);
@@ -47,6 +47,8 @@ public sealed class OrderService(
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
         var query = context.Orders.AsNoTracking().Where(o => o.StoreId == storeId);
+        if (request.ExcludeExchangeReplacements)
+            query = query.Where(o => !context.SalesExchanges.Any(e => e.StoreId == storeId && e.ReplacementOrderId == o.Id));
 
         if (EnumText.TryParse<OrderStatus>(request.Status, out var status))
         {
@@ -204,6 +206,8 @@ public sealed class OrderService(
         var item = FindItem(order, itemId);
         var actor = currentUser.UserId ?? throw new AuthenticationFailedException("Authentication is required.");
         var previous = item.UnitPrice;
+        if (currentUser.Role == "SALES_STAFF" && request.UnitPrice != item.SuggestedUnitPrice)
+            throw new BusinessRuleException("Nhân viên không được sửa trực tiếp giá bán. Hãy sử dụng giảm giá trong giới hạn cho phép.");
 
         // The suggested price itself is not an override.
         order.OverrideItemPrice(

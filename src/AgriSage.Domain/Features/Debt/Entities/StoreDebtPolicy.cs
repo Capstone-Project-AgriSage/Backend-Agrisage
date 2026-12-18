@@ -47,13 +47,48 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
     // with a reason.
     public int MaxTotalExtensionDays { get; private set; }
 
+    public int? MaxExtensionDaysPerRollover { get; private set; }
+
+    // Warning only: the owner still decides whether to suspend credit (CS-10).
+    public int? CreditSuspensionWarningDays { get; private set; }
+
     // F3.20: the day debt reminders started for this store (T0). Null = not started: the reminder job sends nothing.
     // Set once and never changed, so reminder milestones before it are never sent late. Not part of Update.
     public DateOnly? RemindersStartDate { get; private set; }
 
+    // Percent per month on unpaid principal, offered to new credit purchases only; an accepted purchase keeps its own copy.
+    public decimal MonthlyInterestRate { get; private set; } = 1m;
+
+    // Replaces MonthlyInterestRate on the part that is past its due date.
+    public decimal OverdueMonthlyRate { get; private set; } = 1.5m;
+
+    // New credit is refused while an undisputed debt is more than this many days past its due date (2026-12-18, default 7).
+    // 0 refuses it from the first overdue day. The owner may still allow one order, with a reason.
+    public int OverdueCreditBlockDays { get; private set; } = DefaultOverdueCreditBlockDays;
+
+    public const int DefaultOverdueCreditBlockDays = 7;
+
     public long Version { get; private set; }
 
+    public void UpdateInterestRates(decimal monthlyInterestRate, decimal overdueMonthlyRate)
+    {
+        if (!CreditTerms.IsRate(monthlyInterestRate) || !CreditTerms.IsRate(overdueMonthlyRate))
+            throw new DomainException($"Interest rates must be between 0 and {CreditTerms.MaxMonthlyRate} percent a month.");
+        MonthlyInterestRate = monthlyInterestRate;
+        OverdueMonthlyRate = overdueMonthlyRate;
+    }
+
     // Returns false (and changes nothing) when reminders already started; the first date stays.
+    public void UpdateOverdueCreditBlockDays(int days)
+    {
+        if (days is < 0 or > DebtLimits.MaxTermDays)
+            throw new DomainException($"The overdue days before credit is refused must be between 0 and {DebtLimits.MaxTermDays}.");
+        OverdueCreditBlockDays = days;
+    }
+
+    // The last due date that still allows new credit today: a debt due before it blocks.
+    public DateOnly OverdueBlockingBefore(DateOnly today) => today.AddDays(-OverdueCreditBlockDays);
+
     public bool StartReminders(DateOnly startDate)
     {
         if (RemindersStartDate is not null) return false;
@@ -62,7 +97,8 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
     }
 
     public void Update(int defaultGraceDays, DebtReminderOffsets reminderOffsets, int staffRolloverLimit,
-        int ownerReviewAfterRollovers, int onTimeSeasonsForLimitRaise, int? maxCreditTermDays, int maxTotalExtensionDays)
+        int ownerReviewAfterRollovers, int onTimeSeasonsForLimitRaise, int? maxCreditTermDays, int maxTotalExtensionDays,
+        int? maxExtensionDaysPerRollover = null, int? creditSuspensionWarningDays = null)
     {
         if (defaultGraceDays is < 0 or > CropSeason.MaxGraceDays)
             throw new DomainException($"Default grace days must be between 0 and {CropSeason.MaxGraceDays}.");
@@ -83,6 +119,13 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
         if (maxTotalExtensionDays < 1)
             throw new DomainException("The total extension limit must be at least one day.");
 
+        if (maxExtensionDaysPerRollover is < 1 or > DebtLimits.MaxHorizonDays)
+            throw new DomainException("The per-rollover extension limit must be between 1 and 1095 days.");
+        if (creditSuspensionWarningDays is < 1 or > DebtLimits.MaxTermDays)
+            throw new DomainException("The credit suspension warning must be between 1 and 365 days.");
+
+        MaxExtensionDaysPerRollover = maxExtensionDaysPerRollover;
+        CreditSuspensionWarningDays = creditSuspensionWarningDays;
         DefaultGraceDays = defaultGraceDays;
         ReminderOffsets = reminderOffsets;
         StaffRolloverLimit = staffRolloverLimit;
@@ -93,6 +136,9 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
     }
 
     public bool StaffMayRollOver(int rolloverCount) => rolloverCount < StaffRolloverLimit;
+
+    public bool ExceedsRolloverExtension(DateOnly currentDueDate, DateOnly newDueDate) =>
+        MaxExtensionDaysPerRollover is { } days && newDueDate.DayNumber - currentDueDate.DayNumber > days;
 
     public bool ExceedsTotalExtension(DateOnly originalDueDate, DateOnly newDueDate) =>
         newDueDate.DayNumber - originalDueDate.DayNumber > MaxTotalExtensionDays;

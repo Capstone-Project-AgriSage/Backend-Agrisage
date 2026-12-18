@@ -12,7 +12,11 @@ public sealed record CheckoutRequest(
     string FulfillmentType,
     Guid? AddressId = null,
     DeliveryAddressRequest? DeliveryAddress = null,
-    string? Note = null);
+    string? Note = null,
+    IReadOnlyList<Guid>? CartItemIds = null,
+    AgriSage.Application.Features.Credit.CreditPlanChoice? CreditPlan = null);
+
+// CartItemIds: null keeps legacy checkout of the entire cart; otherwise only these active line ids are purchased.
 
 // Status: enum text. FromDate/ToDate: Vietnam days on createdAt.
 public sealed record MyOrderListRequest : PaginationRequest

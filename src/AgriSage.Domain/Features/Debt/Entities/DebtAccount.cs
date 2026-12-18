@@ -60,7 +60,8 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         Guid? deliveryId = null,
         Guid? deliveryAttemptId = null,
         Guid? originCropSeasonId = null,
-        string? dueBasis = null)
+        string? dueBasis = null,
+        DebtEntryPlan? plan = null)
     {
         if (sourceType is not (DebtEntrySourceType.Delivery or DebtEntrySourceType.Pickup))
         {
@@ -80,11 +81,60 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             deliveryAttemptId,
             sourceStockMovementId,
             originCropSeasonId,
-            dueBasis);
+            dueBasis,
+            plan);
 
         var transaction = Post(DebtTransactionType.CreditSale, entry.OriginalAmount, entry.Id, occurredAt, createdBy);
 
         return new DebtPosting(entry, transaction);
+    }
+
+    // Posts the interest of the days up to `today`. Give every open entry of the account and the paid entries of the same
+    // purchases: the payments of one purchase share their monthly interest. Must run before anything changes a principal, a due date or a dispute. Running it again
+    // for the same day adds nothing.
+    public IReadOnlyList<DebtTransaction> AccrueInterest(IReadOnlyCollection<DebtEntry> entries, DateOnly today, DateTimeOffset occurredAt)
+    {
+        var posted = new List<DebtTransaction>();
+        var open = entries.Where(e => e.PlanType is not null && e.InterestAccruedThrough < today
+            && e.Status is not (DebtEntryStatus.Paid or DebtEntryStatus.Cancelled)).ToList();
+        foreach (var entry in open) EnsureOwns(entry);
+        foreach (var purchase in open.GroupBy(e => (e.SourceStockMovementId, e.DeliveryAttemptId, e.InterestAccruedThrough)))
+        {
+            var counted = purchase.Where(e => e.Status != DebtEntryStatus.Disputed).OrderBy(e => e.DueDate).ThenBy(e => e.InstallmentNumber).ToList();
+            if (counted.Count > 0)
+            {
+                var first = counted[0];
+                var paid = entries.Where(e => e.PlanType is not null && e.Status == DebtEntryStatus.Paid
+                    && e.SourceStockMovementId == purchase.Key.SourceStockMovementId && e.DeliveryAttemptId == purchase.Key.DeliveryAttemptId);
+                var sharing = counted.Concat(paid).ToList();
+                var accrued = CreditInterest.Accrue(first.Terms!, first.ReceivedOn!.Value,
+                    sharing.Select(e => new InstallmentBalance(e.InstallmentNumber, e.DueDate, e.PrincipalOutstanding, e.DeferredInterest,
+                        e.InterestEndsOn)).ToList(),
+                    purchase.Key.InterestAccruedThrough!.Value, today);
+                foreach (var entry in sharing) entry.DeferInterest(accrued.Deferred[entry.InstallmentNumber]);
+                foreach (var month in accrued.Months)
+                {
+                    // Paid with the next payment that falls due in or after that month, as the schedule shows it.
+                    var entry = counted.First(e => e.PrincipalOutstanding > 0 && e.DueDate >= month.BeganOn);
+                    entry.AddInterest(month.Amount);
+                    posted.Add(Post(DebtTransactionType.Interest, month.Amount, entry.Id, occurredAt, null,
+                        note: $"Lãi tháng {month.Month}", split: new(0, month.Amount, 0)));
+                }
+
+                foreach (var late in accrued.Overdue)
+                {
+                    var entry = counted.Single(e => e.InstallmentNumber == late.Number);
+                    var added = entry.AddOverdueInterest(late.Amount);
+                    if (added > 0)
+                        posted.Add(Post(DebtTransactionType.OverdueInterest, added, entry.Id, occurredAt, null,
+                            note: $"Lãi quá hạn {late.Days} ngày", split: new(0, 0, added)));
+                }
+            }
+
+            foreach (var entry in purchase) entry.AccruedTo(today);
+        }
+
+        return posted;
     }
 
     // Increasing a Farmer's receivable is done with a new MANUAL_ADJUSTMENT entry (ADJUSTMENT_IN).
@@ -142,7 +192,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         }
 
         EnsureCanPost(-allocation.AllocatedAmount);
-        entry.ApplyPayment(allocation.AllocatedAmount);
+        var split = entry.ApplyPayment(allocation.AllocatedAmount);
 
         return Post(
             DebtTransactionType.Payment,
@@ -150,7 +200,8 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             entry.Id,
             occurredAt,
             createdBy,
-            paymentAllocationId: allocation.Id);
+            paymentAllocationId: allocation.Id,
+            split: Negative(split));
     }
 
     public DebtTransaction AdjustEntry(
@@ -164,7 +215,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         EnsureOwns(entry);
         EnsureCanPost(-decreaseAmount);
 
-        var action = entry.Adjust(decreaseAmount, reason, createdBy, reasonCode);
+        var (action, split) = entry.Adjust(decreaseAmount, reason, createdBy, reasonCode);
 
         return Post(
             DebtTransactionType.AdjustmentOut,
@@ -172,7 +223,8 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             entry.Id,
             occurredAt,
             createdBy,
-            debtEntryActionId: action.Id);
+            debtEntryActionId: action.Id,
+            split: Negative(split));
     }
 
     public DebtTransaction ApplyReturn(DebtEntry entry, decimal amount, Guid salesReturnId,
@@ -182,7 +234,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         Guard.PositiveMoney(amount);
         if (salesReturnId == Guid.Empty) throw new DomainException("A return posting requires a sales return.");
         EnsureCanPost(-amount);
-        entry.ApplyPayment(amount);
+        entry.ApplyReturn(amount);
         return Post(DebtTransactionType.Return, -amount, entry.Id, occurredAt, createdBy, salesReturnId: salesReturnId);
     }
 
@@ -192,7 +244,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         EnsureOwns(entry);
         EnsureCanPost(-entry.OutstandingAmount);
 
-        var action = entry.Cancel(reason, createdBy, reasonCode);
+        var (action, split) = entry.Cancel(reason, createdBy, reasonCode);
 
         return Post(
             DebtTransactionType.AdjustmentOut,
@@ -200,7 +252,8 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             entry.Id,
             occurredAt,
             createdBy,
-            debtEntryActionId: action.Id);
+            debtEntryActionId: action.Id,
+            split: Negative(split));
     }
 
     // Accounts are kept for history; never deleted.
@@ -229,6 +282,8 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         }
     }
 
+    private static DebtSplit Negative(DebtSplit split) => new(-split.Principal, -split.Interest, -split.OverdueInterest);
+
     private DebtTransaction Post(
         DebtTransactionType transactionType,
         decimal amountDelta,
@@ -238,7 +293,8 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         Guid? paymentAllocationId = null,
         Guid? debtEntryActionId = null,
         string? note = null,
-        Guid? salesReturnId = null)
+        Guid? salesReturnId = null,
+        DebtSplit split = default)
     {
         EnsureCanPost(amountDelta);
 
@@ -258,6 +314,8 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             paymentAllocationId,
             debtEntryActionId,
             note,
-            salesReturnId);
+            salesReturnId,
+            split.Interest,
+            split.OverdueInterest);
     }
 }

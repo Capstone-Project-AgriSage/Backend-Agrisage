@@ -24,9 +24,24 @@ public class InventoryReportExportTests
         Assert.Equal(120, sheet.Cell(4, 13).GetValue<decimal>());
         Assert.Equal("Mã sản phẩm", sheet.Cell(3, 1).GetString());
         Assert.Equal("Giá trị cuối kỳ (đ)", sheet.Cell(3, 13).GetString());
-        Assert.Equal("#,##0.00", sheet.Cell(4, 13).Style.NumberFormat.Format);
+        Assert.Equal(VietnameseSpreadsheetStyle.MoneyFormat, sheet.Cell(4, 13).Style.NumberFormat.Format);
         Assert.Equal(120, sheet.Cell(5, 13).GetValue<decimal>());
         Assert.NotNull(book.Worksheet("Hướng dẫn"));
+    }
+
+    [Theory]
+    [InlineData(-0.49, "0 đ")]
+    [InlineData(0.49, "0 đ")]
+    [InlineData(-1, "-1 đ")]
+    [InlineData(1, "1 đ")]
+    public void Currency_cells_preserve_raw_cost_and_never_show_negative_zero(double value, string expected)
+    {
+        using var book = new XLWorkbook();
+        var cell = book.AddWorksheet("Money").Cell(1,1);
+        cell.Value = value;
+        cell.Style.NumberFormat.Format = VietnameseSpreadsheetStyle.MoneyFormat;
+        Assert.Equal(value,cell.GetDouble());
+        Assert.Equal(expected,cell.GetFormattedString(System.Globalization.CultureInfo.GetCultureInfo("vi-VN")));
     }
 
     [Fact]

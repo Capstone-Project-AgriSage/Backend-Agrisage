@@ -1,5 +1,19 @@
 # Flow L1 — Counter Sale, Pay Now (owner: Lead)
 
+## POS discounts (2026-12-10)
+
+POS replaces direct price editing with optional line `discount { type: PERCENT | AMOUNT, value, reason }`.
+AMOUNT is the discount per selling unit; quantity multiplies the resulting unit price. A reason is mandatory.
+The server resolves the original price and computes the discount (truncate to two monetary decimals).
+Discounts must be positive and leave a positive selling price. SALES_STAFF cannot submit a direct changed
+`unitPrice` through creation, preview, line-add or the existing price endpoint. Staff discounts cannot exceed
+the active store's ceiling; owner/admin discounts may exceed the staff ceiling. Discount and direct price
+fields cannot be combined. Farmer checkout cannot submit discounts. Original price, applied price, actor
+and reason continue to be recorded in the order item's price snapshot and audit.
+`GET /api/counter-sales/discount-policy` returns `{ staffMaxDiscountPercent, updatedAt }` for operators.
+`PUT` accepts `{ staffMaxDiscountPercent, expectedUpdatedAt }`; only STORE_OWNER may update it,
+even if another role has a delegated permission. The update is audited and rejects stale configuration.
+
 Version 2.0 — 2026-10-03. Conventions, shared shapes (`OrderResponse`, `PaymentResponse`, `DeliveryAddressRequest`),
 interfaces and ownership rules: [README.md](README.md). Sources: `DATABASE_DESIGN.md` §18–19, §30–37, §7.2–7.4,
 §XVI-A, §XVIII, §35.3–35.4, §35.7, §35.18; `BUSINESS_RULES.md` rules 6–21, 25.
@@ -150,7 +164,7 @@ step, by reading the group tables directly (L3 only builds the screens that fill
 
 `OrderListRequest` (query): `status`, `customerType`, `settlementType`, `fulfillmentType`, `source`,
 `farmerProfileId`, `fromDate`, `toDate` (Vietnam days, on `createdAt`), `search` (order number, customer
-name or phone), `page`, `pageSize`. Sorted newest first.
+name or phone), `page`, `pageSize`. Sorted newest first. Optional `excludeExchangeReplacements=true` excludes orders created as exchange replacements before counting/pagination; return/exchange pickers use it, while the ordinary order list keeps these orders visible.
 
 `UpdateOrderRequest`: `{ addressId?, deliveryAddress?, note? }` — only while `PENDING_CONFIRMATION`.
 
@@ -159,8 +173,8 @@ Rules:
   farmer without an account who needs group prices or credit is first created with L2's `POST /api/customers`
   (store-managed account, decision B-D1).
 - WALK_IN: `farmerProfileId` must be null, `customerName` is optional (blank → "Khách lẻ"), `customerPhone` optional
-  (normalized, 422 when not a Vietnamese mobile number), `settlementType` must be FULL_PAYMENT (CREDIT → 422); price list
-  = the walk-in default price list.
+  (normalized, 422 when not a Vietnamese mobile number), `settlementType` must be FULL_PAYMENT (CREDIT → 422),
+  `fulfillmentType` must be PICKUP (DELIVERY → 422, decision 2026-12-10); price list = the walk-in default price list.
 - CREDIT: REGISTERED only; the ACTIVE credit profile is checked at confirmation (F1.4), not here.
 - DELIVERY needs exactly one of `addressId` (one of the Farmer's addresses, copied as a snapshot) or
   `deliveryAddress` (400 when both or none; a walk-in order or another user's address → 422). PICKUP must carry neither
@@ -288,8 +302,9 @@ used by the cash endpoint, the payOS webhook and sync (F2.4) and F1.7.
    confirmed an order is a commitment and is not checked again (pickup and delivery go ahead).
 2. `IOrderSettlementGuard.EnsureCanConfirmAsync` (README §4.4): payment / credit check, credit reservation and the
    credit term for CREDIT orders. A failure → 422 and nothing is saved.
-3. FEFO allocation per line over eligible lots (decision D6: ACTIVE, not expired, available > 0; earliest expiry
-   first, no-expiry lots last, then oldest lot). Lock the chosen lot balances in id order.
+3. Allocate per line over eligible lots (ACTIVE, not expired, available > 0), using the stock selection
+   policy below: near-expiry FEFO, then existing loose stock, then package-opening suggestions.
+   Whole-package lines retain FEFO; equal expiry uses FIFO. Lock the chosen lot balances in id order.
 4. `InventoryLot.Reserve` per lot; create the reservation header (one active per order) and its items.
 5. `order.Confirm(...)` with the credit term; one `SaveChangesAsync`; commit.
 - Not enough available stock for any line → 422 listing the lines; nothing is reserved (no partial
@@ -462,6 +477,23 @@ For the most frequent case: a customer at the counter pays cash and takes the go
 | POST | `/api/counter-sales/preview` | `CounterSaleRequest` (`lots` ignored) | `200 CounterSalePreviewResponse` (nothing saved) |
 | POST | `/api/counter-sales` | `CounterSaleRequest` (`lots` required) | `201 CounterSaleResponse` |
 
+### POS product detail with availability (2026-12-14)
+
+`GET /api/counter-sales/products/{id}` (`Operate`, `COUNTER_SALES.PREVIEW`) returns
+`{ product: PublicProductResponse, stock: [{ productPackagingId, availableQuantity, hasUnconfirmedLots }] }`.
+One POS request supplies product metadata, walk-in packaging prices and fresh stock. The public catalog
+contract remains unchanged (its existing packaging availability stays available to farmers). No separate `INVENTORY.READ` permission is required.
+The endpoint exposes counts only, never lot identifiers, costs or audit information.
+
+`availableQuantity` is a whole number in that packaging, computed on the server using the same
+FEFO allocation and physical whole/loose rules as checkout preview. Only the active store's ACTIVE,
+unexpired lots with unreserved stock participate. Each packaging is an independent alternative;
+unsubmitted cart quantities are not reserved or deducted. Automatic package opening for loose sales
+is included, consistently with the current preview/confirmation policy. `hasUnconfirmedLots` signals eligible lots
+whose required physical packaging cannot yet be allocated. Empty stock is zero; product not found or
+not sellable in the active store is 404. The read uses one snapshot and does not reserve or mutate stock.
+Checkout/preview revalidates availability; this display is not a reservation.
+
 `CounterSaleRequest`:
 
 ```json
@@ -583,3 +615,14 @@ Rules:
 | C-D9 | payOS amounts are whole VND; VND price lists and price overrides should use whole numbers |
 | F-D3 | `POST /api/counter-sales` is the only composite endpoint (README §7) |
 | F-D5 | Reports are Manage-only and owned by the flow whose data they read |
+
+### Stock selection policy (2026-12-11)
+
+For loose sales, exclude expired, blocked, quarantined and otherwise unsellable lots.
+Prioritize eligible lots expiring within 30 days (inclusive) in FEFO order, even when staff
+must confirm opening a package. Next use existing loose stock in FEFO order across the
+remaining lots; only propose opening additional packages in FEFO order if loose stock is
+insufficient. Equal expiry dates fall back to lot creation time (FIFO), then lot ID.
+Whole-package sales retain FEFO. Preserve reserved stock and whole packages requested in
+the same cart. Preview, confirmation and opening suggestions use the same policy;
+opening still requires staff confirmation and never happens silently during allocation.

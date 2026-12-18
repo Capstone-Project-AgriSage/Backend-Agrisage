@@ -162,7 +162,7 @@ public sealed class DelegatedCustomerPermissionDatabaseTests
             await Assert.ThrowsAsync<ForbiddenException>(() => env.Configure(new PermissionOverride(code, true)));
         env.As(env.Sale);
         var payment = await env.Bank.RecordAsync(new(env.Farmer.Id, 100), Token);
-        var confirmed = await env.Bank.RecordAsync(new(env.Farmer.Id, 100), Token);
+        var confirmed = await env.Bank.RecordAsync(new(env.Farmer.Id, 100, BankTransactionCode: "BANK-" + Tag()), Token);
         db.ChangeTracker.Clear();
         // Only this test's entries: the shared database may be written by other tests at the same time.
         Task<int> LedgerAsync() => db.DebtTransactions.AsNoTracking().CountAsync(t => t.DebtEntryId == entry.Id || t.DebtEntryId == cancelled.Id, Token);

@@ -1,4 +1,6 @@
 using AgriSage.Domain.Common;
+using AgriSage.Domain.Common.Exceptions;
+using AgriSage.Domain.Features.Debt;
 
 namespace AgriSage.Domain.Features.Credit.Entities;
 
@@ -15,11 +17,12 @@ public sealed class CreditTier : SoftDeletableEntity
         string name,
         decimal defaultCreditLimit,
         int defaultPaymentTermDays,
-        string? description = null)
+        string? description = null,
+        int interestFreeMonths = CreditTerms.MinInterestFreeMonths)
     {
         StoreId = storeId;
         Code = Guard.NotNullOrWhiteSpace(code);
-        Update(name, description, defaultCreditLimit, defaultPaymentTermDays);
+        Update(name, description, defaultCreditLimit, defaultPaymentTermDays, interestFreeMonths);
         IsActive = true;
     }
 
@@ -36,14 +39,35 @@ public sealed class CreditTier : SoftDeletableEntity
 
     public int DefaultPaymentTermDays { get; private set; }
 
+    // First months of an instalment or season-end purchase without interest (Thường 1, Thân thiết 2, VIP 3).
+    public int InterestFreeMonths { get; private set; }
+
+    // The tier's own rates in percent a month (2026-12-18); null uses the store's. 0 means no interest of that kind, so the
+    // owner can sell to a tier without interest. Copied onto each purchase when its terms are accepted.
+    public decimal? MonthlyInterestRate { get; private set; }
+
+    public decimal? OverdueMonthlyRate { get; private set; }
+
     public bool IsActive { get; private set; }
 
-    public void Update(string name, string? description, decimal defaultCreditLimit, int defaultPaymentTermDays)
+    public void SetInterestRates(decimal? monthlyInterestRate, decimal? overdueMonthlyRate)
     {
+        if (monthlyInterestRate is { } m && !CreditTerms.IsRate(m) || overdueMonthlyRate is { } o && !CreditTerms.IsRate(o))
+            throw new DomainException($"Interest rates must be between 0 and {CreditTerms.MaxMonthlyRate} percent a month.");
+        MonthlyInterestRate = monthlyInterestRate;
+        OverdueMonthlyRate = overdueMonthlyRate;
+    }
+
+    public void Update(string name, string? description, decimal defaultCreditLimit, int defaultPaymentTermDays,
+        int interestFreeMonths)
+    {
+        if (!CreditTerms.IsInterestFreeMonths(interestFreeMonths))
+            throw new DomainException($"Interest-free months must be between {CreditTerms.MinInterestFreeMonths} and {CreditTerms.MaxInterestFreeMonths}.");
         Name = Guard.NotNullOrWhiteSpace(name);
         Description = description;
         DefaultCreditLimit = Guard.NonNegativeMoney(defaultCreditLimit);
         DefaultPaymentTermDays = (int)Guard.NotNegative(defaultPaymentTermDays);
+        InterestFreeMonths = interestFreeMonths;
     }
 
     public void Activate() => IsActive = true;

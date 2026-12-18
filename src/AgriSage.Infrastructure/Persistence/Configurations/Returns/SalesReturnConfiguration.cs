@@ -22,6 +22,7 @@ internal sealed class SalesReturnConfiguration : EntityConfiguration<SalesReturn
         builder.Property(salesReturn => salesReturn.TotalRefundAmount).IsMoney().HasDbDefault(0m);
         builder.Property(salesReturn => salesReturn.TotalDebtAdjustment).IsMoney().HasDbDefault(0m);
         builder.Property(salesReturn => salesReturn.Note).HasMaxLength(1000);
+        builder.Property(salesReturn => salesReturn.EvidenceImageUrl).HasMaxLength(SalesReturnPickup.MaxProofUrlLength);
         builder.Property(r => r.CollectionMethod).HasMaxLength(30).HasDbDefault("STORE_DROP_OFF");
         builder.Property(r => r.PickupRecipientName).HasMaxLength(150);
         builder.Property(r => r.PickupRecipientPhone).HasMaxLength(20);

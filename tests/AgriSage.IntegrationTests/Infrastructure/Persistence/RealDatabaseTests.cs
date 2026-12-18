@@ -243,7 +243,8 @@ public class RealDatabaseTests
         var violation = await RealDb.ExpectViolationAsync(() =>
             context.Database.ExecuteSqlAsync($"DELETE FROM categories WHERE id = {category.Id}", Token));
 
-        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, violation.SqlState);
+        // PostgreSQL 19 distinguishes RESTRICT from the general FK violation; both must name the expected FK.
+        Assert.Contains(violation.SqlState, new[] { PostgresErrorCodes.ForeignKeyViolation, PostgresErrorCodes.RestrictViolation });
         Assert.Equal("fk_products_category_id", violation.ConstraintName);
     }
 

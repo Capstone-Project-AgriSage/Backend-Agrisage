@@ -33,14 +33,14 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
             var itemSources = rows.Where(s => s.OrderItemId == i.Id).OrderBy(s => s.LotId).ThenBy(s => s.MovementItemId).ToList();
             var left = itemSources.Where(s => s.Fulfilled - s.Returned > 0).ToList();
             anyLeft |= available > 0 && left.Count > 0;
-            // A source past its 30-day window offers nothing (store policy, FLOW_4 §6).
+            // A source past its 7-day window offers nothing (store policy, FLOW_4 §6).
             var open = left.Where(s => ReturnPolicy.IsOpen(s.ReceivedAt, now)).Sum(s => s.Fulfilled - s.Returned);
             return new ReturnableOrderItem(i.Id, i.ProductSkuSnapshot, i.ProductNameSnapshot,
                 i.FulfilledBaseQuantity, used, Math.Min(available, open), i.UnitPrice, i.ConversionToBaseSnapshot,
                 itemSources.Select(s => new ReturnableSource(s.DeliveryItemId, s.AllocationId, s.MovementItemId, s.LotId, s.LotNumber, s.ExpiryDate,
                     s.Fulfilled, s.Returned, ReturnPolicy.IsOpen(s.ReceivedAt, now) ? Math.Min(available, Math.Max(0, s.Fulfilled - s.Returned)) : 0,
                     i.UnitPrice, i.ConversionToBaseSnapshot, s.Cost, ReturnPolicy.Deadline(s.ReceivedAt))).ToList(),
-                left.Count == 0 ? null : left.Max(s => ReturnPolicy.Deadline(s.ReceivedAt)));
+                left.Count == 0 ? null : left.Max(s => ReturnPolicy.Deadline(s.ReceivedAt)), i.StoreProductId);
         }).OrderBy(i => i.Sku).ThenBy(i => i.OrderItemId).ToList();
         var closed = anyLeft && items.All(i => i.ReturnableBaseQuantity == 0);
         var state = await AfterSalesLock.LoadAsync(context, order.Id, token);
@@ -63,7 +63,10 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
         var storeId = await ActiveStore.GetIdAsync(context, token);
         var query = from r in context.SalesReturns.AsNoTracking()
                     join o in context.Orders.IgnoreQueryFilters().AsNoTracking() on r.OrderId equals o.Id
-                    where r.DeletedAt == null && r.StoreId == storeId && !context.SalesExchanges.Any(e => e.SalesReturnId == r.Id)
+                    where r.DeletedAt == null && r.StoreId == storeId && (!context.SalesExchanges.Any(e => e.SalesReturnId == r.Id)
+                        || request.IncludeExchangeRefunds && context.SalesExchanges.Any(e => e.SalesReturnId == r.Id
+                            && e.Method == AgriSage.Domain.Features.Exchanges.Entities.ExchangeMethod.InStore
+                            && e.Status == AgriSage.Domain.Features.Exchanges.Entities.ExchangeStatus.Completed && e.Difference < 0))
                     select new { Return = r, o.OrderNumber, o.CustomerNameSnapshot };
         if (farmerId is { } own) query = query.Where(x => x.Return.FarmerProfileId == own);
         if (request.FarmerProfileId is { } farmer) query = query.Where(x => x.Return.FarmerProfileId == farmer);
@@ -92,7 +95,9 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
                 x.CustomerNameSnapshot,
                 x.Return.Status,
                 x.Return.TotalReturnAmount,
-                x.Return.TotalRefundAmount,
+                TotalRefundAmount = x.Return.TotalRefundAmount - (request.IncludeExchangeRefunds
+                    ? context.Refunds.Where(f => f.SalesReturnId == x.Return.Id && f.RefundMethod == RefundMethod.ExchangeCredit
+                        && f.Status == RefundStatus.Completed).Sum(f => (decimal?)f.Amount) ?? 0m : 0m),
                 x.Return.RequestedAt,
                 x.Return.CollectionMethod,
                 // The latest attempt says where the pickup stands (FLOW_4 §6 pickup attempts).
@@ -162,6 +167,6 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
                 i.OriginalStockMovementItemId, i.InventoryLotId, i.ReturnedBaseQuantity, i.SellingUnitPriceSnapshot,
                 i.ConversionToBaseSnapshot, i.ReturnValue, i.OriginalCogsUnitCost, i.ReturnInventoryCostValue, i.ReasonCode,
                 EnumText.Format(i.ConditionStatus), EnumText.Format(i.InventoryDisposition), i.InspectionNote,
-                i.ReturnStockMovementId, i.DebtAdjustmentTransactionId)).ToList(), refunds.Select(RefundResponse.From).ToList(), collection);
+                i.ReturnStockMovementId, i.DebtAdjustmentTransactionId)).ToList(), refunds.Select(RefundResponse.From).ToList(), collection, header.EvidenceImageUrl);
     }
 }

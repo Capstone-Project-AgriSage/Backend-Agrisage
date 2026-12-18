@@ -27,7 +27,7 @@ public sealed class CreditDebtValidatorTests
     {
         var error = Assert.Single(new CustomerCreditLimitRequestValidator().Validate(new CustomerCreditLimitRequest(5_000_000_000m, "Typo")).Errors);
         Assert.Equal("CreditLimit", error.PropertyName);
-        Assert.Equal("The credit limit must be between 0 and 500,000,000 VND, with at most two decimals.", error.ErrorMessage);
+        Assert.Equal("The credit limit must be between 0 and 500,000,000 VND, in whole dong.", error.ErrorMessage);
     }
     [Theory]
     [InlineData(-1, false)] [InlineData(0, true)] [InlineData(1.001, false)] [InlineData(20000000, true)]
@@ -64,4 +64,13 @@ public sealed class CreditDebtValidatorTests
         Assert.False(v.Validate(new DebtCollectionRequest { FromDate = new(2025, 1, 1), ToDate = new(2026, 10, 3) }).IsValid);
         Assert.True(v.Validate(new DebtCollectionRequest { FromDate = new(2026, 10, 1), ToDate = new(2026, 10, 4), GroupBy = "METHOD" }).IsValid);
     }
+    [Fact]
+    public void New_bank_receipts_need_an_explicit_bank_transaction_code_not_just_reference_text()
+    {
+        var validator = new BankDebtPaymentRequestValidator();
+        Assert.False(validator.Validate(new BankDebtPaymentRequest(Guid.NewGuid(), 100m, Reference: "some transfer text")).IsValid);
+        Assert.False(validator.Validate(new BankDebtPaymentRequest(Guid.NewGuid(), 100m, BankTransactionCode: "   ")).IsValid);
+        Assert.True(validator.Validate(new BankDebtPaymentRequest(Guid.NewGuid(), 100m, BankTransactionCode: "BANK-001")).IsValid);
+    }
+
 }

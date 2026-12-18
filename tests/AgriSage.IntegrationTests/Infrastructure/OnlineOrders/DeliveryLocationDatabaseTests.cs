@@ -74,13 +74,28 @@ public class DeliveryLocationDatabaseTests
             new OrderConfirmer(Context, Locks, new StubOrderSettlementGuard(), Data.User, _clock, Audit), OrderQueries, _clock,
             _errors, Audit);
 
-        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit, new OrderPrepaymentLedger(Context));
+        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit, new OrderPrepaymentLedger(Context), new FulfillmentPostingService(Context, Locks,
+            new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
+            new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit)));
 
         public DeliveryAttemptService Attempts => new(Context, Access, Queries, new DeliveryProofUrls(new FakeStorage()),
             new FulfillmentPostingService(Context, Locks, new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
                 new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit)),
             Locks, _clock, Audit,
-            new AgriSage.Application.Features.Exchanges.ExchangeCashHandover(Context, Locks, Audit, new DeliveryProofUrls(new FakeStorage())));
+            new AgriSage.Application.Features.Exchanges.ExchangeCashHandover(Context, Locks, Audit, new DeliveryProofUrls(new FakeStorage())),
+            OneTrip());
+
+        // One-trip exchange step of the attempt (unused by these deliveries, which carry no exchange).
+        private AgriSage.Application.Features.Exchanges.ExchangeOneTrip OneTrip()
+        {
+            var sources = new AgriSage.Application.Features.Returns.ReturnSources(Context);
+            var queries = new AgriSage.Application.Features.Returns.SalesReturnQueries(Context, sources, _clock);
+            var returns = new AgriSage.Application.Features.Returns.SalesReturnService(Context, Locks, Data.User, _clock, Audit, queries, sources,
+                new AgriSage.Application.Features.Debt.DebtReturnPosting(Context, Locks, _clock, Audit));
+            var canceller = new OrderCanceller(Context, Locks, new StubOrderSettlementGuard(),
+                new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit));
+            return new(Context, Locks, _clock, Audit, queries, returns, canceller, new DeliveryProofUrls(new FakeStorage()));
+        }
 
         public DeliveryLocationService Locations => new(Context, Access, Queries, new CurrentFarmer(Context, Data.User), _clock);
     }
@@ -95,15 +110,17 @@ public class DeliveryLocationDatabaseTests
         var product = await data.NewProductAsync();
         var driver = await data.NewMemberAsync(RoleCode.DeliveryStaff);
         await data.NewLotAsync(product.StoreProductId, $"T-{OnlineOrderTestData.Tag()}", 60, Today.AddDays(60));
-        var farmer = forFarmer ? await data.ActAsNewFarmerAsync() : null;
+        // Walk-in buyers cannot order delivery, so the order always belongs to a Farmer; forFarmer only decides whether
+        // the test later reads it as that Farmer.
+        var farmer = await data.ActAsNewFarmerAsync();
         data.ActAsStaff();
         var env = new Env(data);
 
         var address = new DeliveryAddressRequest("Nguyen Van A", "0901234567", "Ap 3", "Can Tho",
             Latitude: FarmLatitude, Longitude: FarmLongitude);
         var order = await env.Orders.CreateAsync(
-            new CreateCounterOrderRequest(farmer is null ? "WALK_IN" : "REGISTERED", "FULL_PAYMENT", "DELIVERY",
-                [new OrderItemRequest(product.StoreProductId, product.BoxId, 2)], farmer?.ProfileId, DeliveryAddress: address),
+            new CreateCounterOrderRequest("REGISTERED", "FULL_PAYMENT", "DELIVERY",
+                [new OrderItemRequest(product.StoreProductId, product.BoxId, 2)], farmer.ProfileId, DeliveryAddress: address),
             Token);
         order = await env.Confirmation.ConfirmAsync(order.Id, Token);
         await TestOrderPayments.PayInFullAsync(data.Context, order.Id, Token);
@@ -111,7 +128,7 @@ public class DeliveryLocationDatabaseTests
         await env.Deliveries.AssignAsync(delivery.Id, new(driver.UserId), Token);
         delivery = await env.Deliveries.DispatchAsync(delivery.Id, Token);
 
-        if (farmer is not null)
+        if (forFarmer)
         {
             env.Data.ActAs(farmer.UserId, "FARMER");
         }

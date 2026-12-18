@@ -49,6 +49,16 @@ public static class DiagnosisResultPolicy
                 .Select(s => s.Label).FirstOrDefault()
             : null;
 
+    // A general model's judgement of a photo it was asked to check first (D21, D22).
+    public const string PhotoNotAPlant = "NOT_A_PLANT";
+    public const string PhotoNotThisCrop = "NOT_THIS_CROP";
+
+    // A crop model with fixed classes always names one of its own classes, whatever the photo shows. A photo a general
+    // model judged to show no plant, or another plant, is therefore not sent to it: the result is "not recognised" (D22).
+    // Any other judgement, or none (the check could not be made), lets the photo through.
+    public static bool KeepsFromCropModel(string? photoCheck) =>
+        photoCheck is PhotoNotAPlant or PhotoNotThisCrop;
+
     public static bool CanRetry(DiagnosisCaseStatus status, DateTimeOffset submittedAt, DateTimeOffset now) =>
         status == DiagnosisCaseStatus.Failed
         || (status == DiagnosisCaseStatus.Submitted && now - submittedAt >= StuckSubmittedAfter);

@@ -145,7 +145,9 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
         var code = request.Code.Trim();
         if (await context.CreditTiers.IgnoreQueryFilters().AnyAsync(t => t.StoreId == store && t.Code.ToLower() == code.ToLower(), token))
             throw new ConflictException("Credit tier code already exists.");
-        var tier = new CreditTier(store, code, request.Name.Trim(), request.DefaultCreditLimit, request.DefaultPaymentTermDays, Texts.Clean(request.Description));
+        var tier = new CreditTier(store, code, request.Name.Trim(), request.DefaultCreditLimit, request.DefaultPaymentTermDays, Texts.Clean(request.Description),
+            request.InterestFreeMonths);
+        tier.SetInterestRates(request.InterestRates?.MonthlyInterestRate, request.InterestRates?.OverdueMonthlyRate);
         context.CreditTiers.Add(tier);
         audit.Record("CREDIT_TIER_CREATED", "CREDIT_TIER", tier.Id, store, newValues: Snapshot(tier));
         await SaveAsync(token);
@@ -156,7 +158,9 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
     public Task<CreditTierResponse> UpdateTierAsync(Guid id, UpdateCreditTierRequest request, CancellationToken token) =>
         MutateTierAsync(id, (tier, _) =>
         {
-            tier.Update(request.Name.Trim(), Texts.Clean(request.Description), request.DefaultCreditLimit, request.DefaultPaymentTermDays);
+            tier.Update(request.Name.Trim(), Texts.Clean(request.Description), request.DefaultCreditLimit, request.DefaultPaymentTermDays,
+                request.InterestFreeMonths ?? tier.InterestFreeMonths);
+            if (request.InterestRates is { } rates) tier.SetInterestRates(rates.MonthlyInterestRate, rates.OverdueMonthlyRate);
             return Task.CompletedTask;
         }, "CREDIT_TIERS.UPDATE", token);
 
@@ -213,7 +217,8 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
         var groups = await context.CustomerGroups.AsNoTracking().Where(g => g.DefaultCreditTierId != null && ids.Contains(g.DefaultCreditTierId.Value))
             .Select(g => new { Tier = g.DefaultCreditTierId!.Value, Reference = new CustomerReference(g.Id, g.Code, g.Name) }).ToListAsync(token);
         return tiers.Select(t => new CreditTierResponse(t.Id, t.Code, t.Name, t.Description, t.DefaultCreditLimit,
-            t.DefaultPaymentTermDays, t.IsActive, counts.GetValueOrDefault(t.Id), groups.Where(g => g.Tier == t.Id).Select(g => g.Reference).ToList())).ToList();
+            t.DefaultPaymentTermDays, t.IsActive, counts.GetValueOrDefault(t.Id), groups.Where(g => g.Tier == t.Id).Select(g => g.Reference).ToList(),
+            t.InterestFreeMonths, t.MonthlyInterestRate, t.OverdueMonthlyRate)).ToList();
     }
 
     private async Task SaveAsync(CancellationToken token)
@@ -222,5 +227,5 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
         catch (DbUpdateException e) when (databaseErrors.IsUniqueViolation(e))
         { throw new ConflictException("Credit tier or customer credit profile already exists."); }
     }
-    private static object Snapshot(CreditTier t) => new { t.Code, t.Name, t.DefaultCreditLimit, t.DefaultPaymentTermDays, t.IsActive };
+    private static object Snapshot(CreditTier t) => new { t.Code, t.Name, t.DefaultCreditLimit, t.DefaultPaymentTermDays, t.InterestFreeMonths, t.MonthlyInterestRate, t.OverdueMonthlyRate, t.IsActive };
 }

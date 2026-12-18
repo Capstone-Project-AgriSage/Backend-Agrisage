@@ -78,6 +78,8 @@ public class RefundHttpTests(StaffHttpTests.StaffApiFactory factory) : IClassFix
     }
     private sealed class Stub : IRefundService
     {
+        public Task<IReadOnlyList<ReturnRefundPayment>> ListReturnPaymentsAsync(Guid id, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<ReturnRefundPayment>>([]);
         private static RefundResponse Response(string source = "SALES_RETURN") => new(Id, "RF-test", source, source == "SALES_RETURN" ? Id : null,
             source == "ORDER" ? Id : null, Id, "CASH", 100, "PENDING", null, null, Id, DateTimeOffset.UtcNow, null, null, null, null, null, null);
         public Task<RefundResponse> CreateReturnAsync(Guid id, RefundRequest request, CancellationToken token) => Task.FromResult(Response());

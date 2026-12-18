@@ -16,7 +16,7 @@ public sealed class CreditDebtHttpTests(StaffHttpTests.StaffApiFactory factory) 
     private static readonly string Id = Guid.NewGuid().ToString();
     private HttpClient Client(string? role)
     {
-        var c = factory.CreateClient();
+        var c = factory.CreateDefaultClient(new FinancialOperationKeyHandler());
         if (role != null) c.DefaultRequestHeaders.Authorization = new("Bearer", factory.Services.GetRequiredService<IAccessTokenService>().Issue(Guid.NewGuid(), role).Value);
         return c;
     }

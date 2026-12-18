@@ -8,6 +8,19 @@ public class DiagnosisResultPolicyTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 21, 3, 0, 0, TimeSpan.Zero);
 
+    // D22: only a photo of no plant or of another plant is kept from a crop model; anything else, or no check, goes through.
+    [Theory]
+    [InlineData("NOT_A_PLANT", true)]
+    [InlineData("NOT_THIS_CROP", true)]
+    [InlineData("OK", false)]
+    [InlineData("BLURRED", false)]
+    [InlineData("TOO_FAR", false)]
+    [InlineData(null, false)]
+    public void Only_a_photo_of_no_plant_or_another_plant_is_kept_from_a_crop_model(string? photoCheck, bool keptOut)
+    {
+        Assert.Equal(keptOut, DiagnosisResultPolicy.KeepsFromCropModel(photoCheck));
+    }
+
     [Theory]
     [InlineData(DiagnosisCaseStatus.AiCompleted, true, DiagnosisCertainty.Confident)]
     [InlineData(DiagnosisCaseStatus.AiCompleted, false, DiagnosisCertainty.Uncertain)]

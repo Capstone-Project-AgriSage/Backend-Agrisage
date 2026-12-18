@@ -17,7 +17,7 @@ public class PaymentValidatorTests
     public void An_order_payment_needs_an_order_and_a_positive_money_amount()
     {
         Assert.True(Valid(OrderPayment()));
-        Assert.True(Valid(OrderPayment(0.5m)));
+        Assert.False(Valid(OrderPayment(0.5m)));
         Assert.True(Valid(OrderPayment() with { PaymentContext = "order_payment" }));
         Assert.False(Valid(OrderPayment(0m)));
         Assert.False(Valid(OrderPayment(-1m)));

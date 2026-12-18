@@ -16,7 +16,7 @@ public sealed record CounterSaleItemRequest(
     long Quantity,
     decimal? UnitPrice = null,
     string? OverrideReason = null,
-    IReadOnlyList<CounterSaleLotRequest>? Lots = null);
+    IReadOnlyList<CounterSaleLotRequest>? Lots = null, OrderDiscountRequest? Discount = null);
 
 public sealed record CounterSaleRequest(
     string CustomerType,
@@ -85,6 +85,8 @@ public sealed class CounterSaleRequestValidator : AbstractValidator<CounterSaleR
             item.RuleFor(i => i.Quantity).InclusiveBetween(1, OrderItemRequestValidator.MaxQuantity);
             item.RuleFor(i => i.UnitPrice!.Value).MustBeMoney().When(i => i.UnitPrice is not null).OverridePropertyName("UnitPrice");
             item.RuleFor(i => i.OverrideReason).MaximumLength(500);
+            item.RuleFor(i => i.Discount!).SetValidator(new OrderDiscountRequestValidator()).When(i => i.Discount is not null);
+            item.RuleFor(i => i).Must(i => i.Discount is null || (!i.UnitPrice.HasValue && string.IsNullOrWhiteSpace(i.OverrideReason)));
             item.RuleFor(i => i.Lots)
                 .Must(lots => lots is null || lots.Select(l => l.InventoryLotId).Distinct().Count() == lots.Count)
                 .WithMessage("Each lot may appear only once per line.");

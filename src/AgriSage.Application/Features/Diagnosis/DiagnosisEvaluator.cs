@@ -9,7 +9,8 @@ namespace AgriSage.Application.Features.Diagnosis;
 // One labelled photo through the same model, candidates and policy as a real case of that crop, without creating a case or
 // writing anything (AI_DIAGNOSIS.md D1, D21). It is how the policy thresholds of a general model are chosen: run a folder of
 // photos whose answer is known and compare what the Farmer would have been shown.
-public sealed class DiagnosisEvaluator(IAgriSageDbContext context, IAiDiagnosisClient client, IDateTimeProvider clock)
+public sealed class DiagnosisEvaluator(
+    IAgriSageDbContext context, IAiDiagnosisClient client, IDateTimeProvider clock, IAiPhotoCheck? photoCheck = null)
 {
     // What the Farmer would read for this photo. Error is set (and the rest empty) when no result would be shown:
     // NO_ACTIVE_MODEL, CROP_NOT_SUPPORTED_BY_MODEL, AI_SERVICE_UNAVAILABLE, CLASS_NOT_FOR_CROP.
@@ -44,14 +45,18 @@ public sealed class DiagnosisEvaluator(IAgriSageDbContext context, IAiDiagnosisC
             return Failed(model.Version, "CROP_NOT_SUPPORTED_BY_MODEL");
         }
 
+        var cropName = CropCatalog.Find(cropType)?.Name ?? cropType;
         AiPredictionResult result;
         try
         {
+            // The same photo check as a real case (D22).
+            var keptOut = await CropModelPhotoGate.KeepOutAsync(
+                photoCheck, model, candidates, photo, contentType, cropType, cropName, "EVAL " + fileName, cancellationToken);
             using var stream = new MemoryStream(photo, writable: false);
-            result = await client.PredictAsync(
+            result = keptOut ?? await client.PredictAsync(
                 new AiPredictionRequest(
                     stream, fileName, contentType, DiagnosisAiRunner.RequestedTopK, "EVAL " + fileName, model.Framework, cropType,
-                    CropCatalog.Find(cropType)?.Name ?? cropType, candidates, farmerNote),
+                    cropName, candidates, farmerNote),
                 cancellationToken);
         }
         catch (AiServiceUnavailableException)

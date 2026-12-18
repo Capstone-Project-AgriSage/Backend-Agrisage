@@ -82,6 +82,8 @@ public sealed record StoreProductListRequest : PaginationRequest
 
 public sealed record UnitListRequest : PaginationRequest;
 
+public sealed record CreateUnitRequest(string Name, string? Symbol);
+
 // Public catalog (no sign-in): only active, sellable products of the store.
 public sealed record CatalogProductListRequest : PaginationRequest
 {

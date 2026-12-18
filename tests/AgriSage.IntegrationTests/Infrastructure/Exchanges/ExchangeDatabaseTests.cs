@@ -44,7 +44,8 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
         var clock = new Clock(); var locks = new RowLockService(db); var audit = new AuditTrail(db, user, clock);
         var sources = new ReturnSources(db); var queries = new SalesReturnQueries(db, sources, clock);
         var permissions = new PermissionEvaluator(db, user);
-        var returns = new SalesReturnService(db, locks, user, clock, audit, queries, sources, new DebtReturnPosting(db, locks, clock, audit), permissions);
+        var returns = new SalesReturnService(db, locks, user, clock, audit, queries, sources, new DebtReturnPosting(db, locks, clock, audit), permissions,
+            AgriSage.IntegrationTests.Api.ReturnEvidenceFixture.ProofUrls());
         var ledger = new OrderPrepaymentLedger(db); var eligibility = new CreditEligibilityService(db, clock);
         return (new ExchangeService(db, locks, user, clock, audit, queries, returns,
             new OrderBuilder(db, new PriceResolver(db), user, clock, audit, eligibility),
@@ -52,7 +53,11 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             new FulfillmentPostingService(db, locks, new FulfillmentFinancialPosting(db, locks, ledger, audit),
                 new OrderPaymentCancellation(db, locks, new FakePaymentGateway(), clock, audit)),
             new PaymentAllocator(clock, new CreditReservationAdjuster(db, locks, clock), new DebtRepaymentPosting(db, locks, clock)), permissions,
-            new AgriSage.Application.Features.Deliveries.DeliveryProofUrls(new AgriSage.IntegrationTests.Api.FilesHttpTests.FakeStorage()), ledger), returns);
+            new AgriSage.Application.Features.Deliveries.DeliveryProofUrls(new AgriSage.IntegrationTests.Api.FilesHttpTests.FakeStorage()), ledger,
+            eligibility, new ExchangeOneTrip(db, locks, clock, audit, queries, returns,
+                new OrderCanceller(db, locks, new OrderSettlementGuard(db, locks, ledger, eligibility, clock),
+                    new OrderPaymentCancellation(db, locks, new FakePaymentGateway(), clock, audit)),
+                new AgriSage.Application.Features.Deliveries.DeliveryProofUrls(new AgriSage.IntegrationTests.Api.FilesHttpTests.FakeStorage()))), returns);
     }
     [RealDbFact]
     public async Task Isolated_postgres_verifies_cash_equal_refund_debt_restock_writeoff_ownership_retry_and_failure_atomicity()
@@ -127,7 +132,7 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             await setup.SaveChangesAsync(Token);
             var request = new CreateExchangeRequest(order.Id, Guid.NewGuid(), "Exchange reason",
                 [new(item.Id, 1, "OTHER", OriginalStockMovementItemId: saleLine.Id), new(item.Id, 1, "OTHER", OriginalStockMovementItemId: saleLine.Id)],
-                [new(newSp.Id, newPack.Id, 1)]);
+                [new(newSp.Id, newPack.Id, 1)], EvidenceImageUrl: AgriSage.IntegrationTests.Api.ReturnEvidenceFixture.Url);
             if (scenario == 1)
             {
                 var rejected = await Run(s => s.CreateAsync(request with { RequestKey = Guid.NewGuid() }, false, Token));
@@ -184,13 +189,15 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.FinishInspectionAsync(created.Id, Token)));
             foreach (var line in created.Return.Items) await Run(s => s.InspectAsync(created.Id, line.Id, new(damaged ? "STORE_FAULT" : "RESELLABLE", "Store accepts responsibility."), Token));
             var inspected = await Run(s => s.FinishInspectionAsync(created.Id, Token));
-            Assert.Equal(unpaid, inspected.Return.TotalDebtAdjustment); Assert.Equal(200m - unpaid, inspected.Return.TotalRefundAmount);
-            Assert.Equal(price - (200m - unpaid), inspected.Difference);
+            // 2026-12-07: the exchange credit pays the replacement first; only the value it does not use reduces the debt.
+            var debtAdjustment = Math.Min(unpaid, Math.Max(0m, 200m - price));
+            Assert.Equal(debtAdjustment, inspected.Return.TotalDebtAdjustment); Assert.Equal(200m - debtAdjustment, inspected.Return.TotalRefundAmount);
+            Assert.Equal(price - (200m - debtAdjustment), inspected.Difference);
             var unsettledTotals = await Run(s => s.ListAsync(new() { OrderId = order.Id, Status = "READY_TO_COMPLETE" }, false, Token));
             Assert.Equal(1, unsettledTotals.TotalCount);
             Assert.Equal(new ExchangeSummaryResponse(0m, 0m, 0m), unsettledTotals.Summary);
             var replacementLine = Assert.Single(inspected.Replacements);
-            var completion = new CompleteExchangeRequest(inspected.Difference!.Value, "RECEIPT-" + scenario, [new(replacementLine.Id, newLot.Id, 1)]);
+            var completion = new CompleteExchangeRequest(inspected.Difference!.Value, Lots: [new(replacementLine.Id, newLot.Id, 1)]);
             await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.CompleteAsync(created.Id, completion with { ConfirmedDifference = 999m }, Token)));
             await Assert.ThrowsAsync<BusinessRuleException>(() => Run(s => s.CompleteAsync(created.Id, completion with { Lots = [new(replacementLine.Id, oldLot.Id, 1)] }, Token)));
             Assert.Equal("READY_TO_COMPLETE", (await Detail(created.Id)).Status);
@@ -208,6 +215,7 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             }
             var finished = await Run(s => s.CompleteAsync(created.Id, completion, Token));
             Assert.Equal("COMPLETED", finished.Status); Assert.NotNull(finished.ReplacementOrderId);
+            Assert.Equal(finished.ReplacementOrderNumber, finished.SettlementReference);
             session.CurrentUser.UserId = admin.Id; session.CurrentUser.Role = "ADMIN";
             Assert.NotNull((await Run(s => s.ExchangeableAsync(order.Id, false, Token))).ExchangeBlockedReason);
             // A completed exchange consumes the only exchange opportunity, including on the new order.
@@ -249,19 +257,20 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             Assert.Equal(1, await verify.Orders.CountAsync(o => o.Id == finished.ReplacementOrderId, Token));
             Assert.Equal(Math.Max(0, inspected.Difference.Value), await verify.Payments.Where(p => p.OrderId == finished.ReplacementOrderId && p.PaymentMethod == PaymentMethod.Cash).SumAsync(p => p.Amount, Token));
             Assert.Equal(Math.Max(0, -inspected.Difference.Value), await verify.Refunds.Where(f => f.SalesReturnId == created.Return.Id && f.RefundMethod == AgriSage.Domain.Features.Returns.Enums.RefundMethod.Cash).SumAsync(f => f.Amount, Token));
-            if (account != null) Assert.Equal(0m, (await verify.DebtAccounts.SingleAsync(a => a.Id == account.Id, Token)).CurrentBalance);
+            if (account != null) Assert.Equal(unpaid - debtAdjustment, (await verify.DebtAccounts.SingleAsync(a => a.Id == account.Id, Token)).CurrentBalance);
         }
         var allExchanges = await Run(s => s.ListAsync(new() { Page = 2, PageSize = 1 }, false, Token));
         Assert.Single(allExchanges.Items);
         Assert.Equal(8, allExchanges.TotalCount); // Four completed, two rejected and two cancelled.
         Assert.Equal(8, allExchanges.TotalPages);
-        Assert.Equal(new ExchangeSummaryResponse(100m, 50m, 50m), allExchanges.Summary);
+        // Scenario 4 (debt 150, return 200, new 100): the debt drops by 100 and no cash moves.
+        Assert.Equal(new ExchangeSummaryResponse(50m, 50m, 0m), allExchanges.Summary);
         var completedExchanges = await Run(s => s.ListAsync(new() { Status = "COMPLETED", PageSize = 1 }, false, Token));
         Assert.Equal(4, completedExchanges.TotalCount);
         Assert.Equal(allExchanges.Summary, completedExchanges.Summary);
         var unpaidExchange = await Run(s => s.ListAsync(new() { Search = "OD-EX-4" }, false, Token));
         Assert.Equal(1, unpaidExchange.TotalCount);
-        Assert.Equal(new ExchangeSummaryResponse(50m, 0m, 50m), unpaidExchange.Summary);
+        Assert.Equal(new ExchangeSummaryResponse(0m, 0m, 0m), unpaidExchange.Summary);
         var cancelledExchanges = await Run(s => s.ListAsync(new() { Status = "CANCELLED" }, false, Token));
         Assert.Equal(new ExchangeSummaryResponse(0m, 0m, 0m), cancelledExchanges.Summary);
         var emptyExchanges = await Run(s => s.ListAsync(new() { Status = "REQUESTED" }, false, Token));
@@ -274,11 +283,11 @@ public class ExchangeDatabaseTests(ITestOutputHelper output)
             var clock = new Clock(); var scope = new ReportScope(reports, session.CurrentUser, new PermissionEvaluator(reports, session.CurrentUser));
             var service = new OperationalReportService(reports, scope, clock);
             var totals = (await service.PaymentsAsync(new() { FromDate = today, ToDate = today }, Token)).Totals;
-            Assert.Equal(750m, totals.ReceivedAmount); // 650 original cash + 100 additional cash, no exchange offsets.
+            Assert.Equal(700m, totals.ReceivedAmount); // 650 original cash + 50 additional cash, no exchange offsets.
             Assert.Equal(50m, totals.RefundedAmount);
-            Assert.Equal(700m, totals.NetReceivedAmount);
+            Assert.Equal(650m, totals.NetReceivedAmount);
             Assert.Equal(50m, (await service.RefundsAsync(new() { FromDate = today, ToDate = today }, Token)).Totals.RefundedAmount);
-            Assert.Equal(750m, (await new CounterSalesTodayService(reports, scope, clock).GetAsync(Token)).ReceivedAmount);
+            Assert.Equal(700m, (await new CounterSalesTodayService(reports, scope, clock).GetAsync(Token)).ReceivedAmount);
         }
         output.WriteLine("All four exchange settlement cases passed; isolated schema and fixtures roll back on disposal.");
     }

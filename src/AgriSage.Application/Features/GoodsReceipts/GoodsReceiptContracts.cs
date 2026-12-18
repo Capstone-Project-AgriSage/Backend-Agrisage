@@ -12,7 +12,7 @@ public sealed record GoodsReceiptItemRequest(
     string? SupplierLotNumber = null,
     DateOnly? ManufacturingDate = null,
     DateOnly? ExpiryDate = null,
-    string? Note = null);
+    string? Note = null, long RejectedQuantity = 0, string? QualityNote = null);
 
 public sealed record UpdateGoodsReceiptItemRequest(
     long ReceivedQuantity,
@@ -20,7 +20,7 @@ public sealed record UpdateGoodsReceiptItemRequest(
     string? SupplierLotNumber = null,
     DateOnly? ManufacturingDate = null,
     DateOnly? ExpiryDate = null,
-    string? Note = null);
+    string? Note = null, long RejectedQuantity = 0, string? QualityNote = null);
 
 // ReceivedAt defaults to now. The receipt number is generated (GR-yyyyMMdd-NNNN) and the receiver is the caller.
 public sealed record CreateGoodsReceiptRequest(
@@ -80,7 +80,10 @@ public sealed record GoodsReceiptItemResponse(
     Guid? InventoryLotId,
     string? Note,
     long ReturnedBaseQuantity = 0, string BaseUnit = "", string UnitCode = "",
-    AgriSage.Application.Features.Inventory.StockDisplayPackaging? DisplayPackaging = null);
+    AgriSage.Application.Features.Inventory.StockDisplayPackaging? DisplayPackaging = null,
+    long RejectedQuantity = 0, long AcceptedQuantity = 0, string? QualityNote = null,
+    long ReturnedRejectedQuantity = 0, long ReplacementRequestedQuantity = 0, long PendingRejectedQuantity = 0,
+    long ReplacementAllocatedBaseQuantity = 0);
 
 public sealed record PlannedReceiptItem(Guid StoreProductId, Guid ProductId, Guid ProductPackagingId,
     string ProductName, string Sku, string PurchaseUnit, string BaseUnit, long RemainingBaseQuantity,
@@ -113,7 +116,8 @@ public sealed record GoodsReceiptResponse(
     string? RejectionReason = null,
     IReadOnlyList<ApprovalEvent>? ApprovalHistory = null,
     Guid? CreatedBy = null,
-    IReadOnlyList<PlannedReceiptItem>? PlannedItems = null);
+    IReadOnlyList<PlannedReceiptItem>? PlannedItems = null,
+    Guid? ReplacementReturnId = null, Guid? OriginalReceiptId = null, string? OriginalReceiptNumber = null);
 
 public sealed record GoodsReceiptListItem(
     Guid Id,
@@ -124,10 +128,14 @@ public sealed record GoodsReceiptListItem(
     DateTimeOffset ReceivedAt,
     string Status,
     decimal TotalAmount,
-    int ItemCount);
+    int ItemCount,
+    IReadOnlyList<ReceiptPendingQuantity>? PendingRejected = null,
+    string? ReplacementStatus = null,
+    IReadOnlyList<ReceiptPendingQuantity>? ReplacementRemaining = null);
 
 public interface IGoodsReceiptService
 {
+    Task<GoodsReceiptResponse> CreateReplacementAsync(Guid returnId, CreateReplacementReceiptRequest request, CancellationToken token);
     Task<GoodsReceiptResponse> CreateAsync(CreateGoodsReceiptRequest request, CancellationToken cancellationToken);
 
     Task<GoodsReceiptResponse> GetAsync(Guid id, CancellationToken cancellationToken);

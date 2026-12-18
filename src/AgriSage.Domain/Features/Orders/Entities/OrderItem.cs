@@ -136,7 +136,7 @@ public sealed class OrderItem : SoftDeletableChildEntity
         RefreshStatus();
     }
 
-    // Exact: quantity × a 2-decimal price needs no rounding.
+    // Exact: quantity × a whole-dong price needs no rounding.
     private void RecalculateLineTotal() => LineTotalAmount = Quantity * UnitPrice;
 
     private void RefreshStatus()

@@ -9,8 +9,8 @@ public class RefundValidationTests
     {
         var validator = new RefundRequestValidator();
         foreach (var method in new[] { "CASH", "bank_transfer", "OTHER_EXTERNAL" })
-            Assert.True(validator.Validate(new RefundRequest(method, 100.01m)).IsValid);
-        foreach (var amount in new[] { 0m, -1m, 1.001m, 10000000000000000m })
+            Assert.True(validator.Validate(new RefundRequest(method, 100m)).IsValid);
+        foreach (var amount in new[] { 0m, -1m, 1.001m, 100.01m, 10000000000000000m })
             Assert.False(validator.Validate(new RefundRequest("CASH", amount)).IsValid);
         Assert.False(validator.Validate(new RefundRequest("PAYOS", 100)).IsValid);
         Assert.False(validator.Validate(new RefundRequest("CASH", 100, Guid.Empty)).IsValid);

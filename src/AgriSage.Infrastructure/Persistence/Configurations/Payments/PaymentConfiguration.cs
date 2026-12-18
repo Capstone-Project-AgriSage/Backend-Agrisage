@@ -23,6 +23,9 @@ internal sealed class PaymentConfiguration : EntityConfiguration<Payment>
         builder.Property(payment => payment.Provider).HasMaxLength(30);
         builder.Property(payment => payment.ProviderPaymentLinkId).HasMaxLength(150);
         builder.Property(payment => payment.ProviderTransactionId).HasMaxLength(150);
+        builder.Property(payment => payment.BankTransactionCode).HasMaxLength(150);
+        builder.HasIndex(payment => new { payment.StoreId, payment.BankTransactionCode }).IsUnique()
+            .HasFilter("bank_transaction_code IS NOT NULL");
         builder.Property(payment => payment.CheckoutUrl).HasMaxLength(1500);
         builder.Property(payment => payment.ProviderMetadata).IsJson();
         builder.Property(payment => payment.ConfirmationSource).HasMaxLength(30);

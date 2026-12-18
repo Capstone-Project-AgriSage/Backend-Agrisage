@@ -4,6 +4,12 @@ using AgriSage.Domain.Features.Debt.Enums;
 
 namespace AgriSage.Domain.Features.Debt.Entities;
 
+// The accepted plan of one payment of a purchase: the terms, its number and the day the goods were received.
+public sealed record DebtEntryPlan(CreditTerms Terms, int InstallmentNumber, DateOnly ReceivedOn);
+
+// How an amount splits over what is owed.
+public readonly record struct DebtSplit(decimal Principal, decimal Interest, decimal OverdueInterest);
+
 // One concrete receivable obligation; aggregate root for its Actions. Created only by DebtAccount.
 // Amount-changing operations (payment, ADJUST, CANCEL) are internal so they always go through DebtAccount,
 // which posts the matching Debt Transaction (database design §35.6).
@@ -28,7 +34,8 @@ public sealed class DebtEntry : SoftDeletableEntity
         Guid? deliveryAttemptId = null,
         Guid? sourceStockMovementId = null,
         Guid? originCropSeasonId = null,
-        string? dueBasis = null)
+        string? dueBasis = null,
+        DebtEntryPlan? plan = null)
     {
         Guard.NonNegativeMoney(fulfillmentValue);
         Guard.NonNegativeMoney(prepaymentAppliedAmount);
@@ -66,6 +73,20 @@ public sealed class DebtEntry : SoftDeletableEntity
         DueBasis = string.IsNullOrWhiteSpace(dueBasis) ? null : dueBasis;
         CreatedBy = createdBy;
         Status = DebtEntryStatus.Open;
+        if (plan is null) return;
+        if (plan.InstallmentNumber < 1 || plan.InstallmentNumber > plan.Terms.Installments)
+        {
+            throw new DomainException("The instalment number is out of range.");
+        }
+
+        PlanType = plan.Terms.Plan;
+        InstallmentNumber = plan.InstallmentNumber;
+        InstallmentCount = plan.Terms.Installments;
+        InterestFreeMonths = plan.Terms.InterestFreeMonths;
+        MonthlyInterestRate = plan.Terms.MonthlyRate;
+        OverdueMonthlyRate = plan.Terms.OverdueMonthlyRate;
+        ReceivedOn = plan.ReceivedOn;
+        InterestAccruedThrough = plan.ReceivedOn;
     }
 
     public Guid DebtAccountId { get; private set; }
@@ -88,7 +109,52 @@ public sealed class DebtEntry : SoftDeletableEntity
 
     public decimal OriginalAmount { get; private set; }
 
+    // Everything still owed: principal, in-term interest and overdue interest.
     public decimal OutstandingAmount { get; private set; }
+
+    public decimal InterestOutstanding { get; private set; }
+
+    public decimal OverdueInterestOutstanding { get; private set; }
+
+    public decimal PrincipalOutstanding => OutstandingAmount - InterestOutstanding - OverdueInterestOutstanding;
+
+    // All interest ever added, paid or not.
+    public decimal InterestAmount { get; private set; }
+
+    public decimal OverdueInterestAmount { get; private set; }
+
+    // Overdue interest before rounding. Each posting rounds this running total, so daily runs add up to the exact money.
+    public decimal OverdueInterestExact { get; private set; }
+
+    // Monthly interest this payment's principal has earned but that is charged evenly in later months. Not owed yet.
+    public decimal DeferredInterest { get; private set; }
+
+    // The accepted terms, copied so that later policy changes never touch this debt. Null for debts without a plan (made
+    // before the plans existed, manual debts): those never gain interest.
+    public CreditPlanType? PlanType { get; private set; }
+
+    public int InstallmentNumber { get; private set; } = 1;
+
+    public int InstallmentCount { get; private set; } = 1;
+
+    public int? InterestFreeMonths { get; private set; }
+
+    public decimal? MonthlyInterestRate { get; private set; }
+
+    public decimal? OverdueMonthlyRate { get; private set; }
+
+    public DateOnly? ReceivedOn { get; private set; }
+
+    // This payment earns no monthly interest after this day, its due date before the owner moved it later without interest for
+    // the added months (2026-12-18). Null: it earns until its due date.
+    public DateOnly? InterestEndsOn { get; private set; }
+
+    // The last day whose interest is posted; accruing again for it adds nothing.
+    public DateOnly? InterestAccruedThrough { get; private set; }
+
+    public CreditTerms? Terms => PlanType is { } plan
+        ? CreditTerms.Restore(plan, InstallmentCount, InterestFreeMonths!.Value, MonthlyInterestRate!.Value, OverdueMonthlyRate!.Value)
+        : null;
 
     public DateOnly DueDate { get; private set; }
 
@@ -173,6 +239,11 @@ public sealed class DebtEntry : SoftDeletableEntity
             throw new DomainException($"Debt entry '{EntryNumber}' has nothing left to extend.");
         }
 
+        if (PlanType is not (null or CreditPlanType.SeasonEnd))
+        {
+            throw new DomainException($"Debt entry '{EntryNumber}' is not paid at the season end; only the owner can change its due date.");
+        }
+
         Guard.NotEmpty(newCropSeasonId);
         if (newCropSeasonId == CollectionCropSeasonId)
         {
@@ -199,43 +270,123 @@ public sealed class DebtEntry : SoftDeletableEntity
         return action;
     }
 
-    internal void ApplyPayment(decimal amount)
+    // A hardship reschedule of an instalment purchase (2026-12-18): this unpaid payment moves later by whole months. The
+    // caller moves every unpaid payment of the purchase together and decides about interest (StopInterestAfter).
+    public DebtEntryAction Reschedule(int months, DebtReasonCode reasonCode, string reason, Guid createdBy)
     {
         EnsureNotClosed();
-        EnsureWithinOutstanding(amount);
+        if (PlanType != CreditPlanType.Installments)
+            throw new DomainException($"Debt entry '{EntryNumber}' is not an instalment; only instalment purchases are rescheduled.");
+        if (Status == DebtEntryStatus.Disputed)
+            throw new DomainException($"Debt entry '{EntryNumber}' is disputed; resolve the dispute before rescheduling it.");
+        if (OutstandingAmount == 0) throw new DomainException($"Debt entry '{EntryNumber}' has nothing left to reschedule.");
+        if (months is < 1 or > 3) throw new DomainException("A reschedule moves the payments by 1 to 3 months.");
+        if (!DebtReasonCodes.AllowsRollover(reasonCode))
+            throw new DomainException($"Reason code {reasonCode} cannot justify a reschedule.");
+        var oldDueDate = DueDate;
+        DueDate = DueDate.AddMonths(months);
+        return AddAction(DebtEntryActionType.ChangeDueDate, reason, createdBy, oldDueDate: oldDueDate, newDueDate: DueDate,
+            reasonCode: reasonCode);
+    }
+
+    // This payment earns no monthly interest after this day (its due date before a reschedule without interest); an earlier
+    // end already set stays.
+    public void StopInterestAfter(DateOnly day)
+    {
+        if (InterestEndsOn is null || day < InterestEndsOn) InterestEndsOn = day;
+    }
+
+    // Moves the accrual day; a disputed debt is moved without interest, so the disputed days never cost anything.
+    internal void AccruedTo(DateOnly today) => InterestAccruedThrough = today;
+
+    internal void DeferInterest(decimal amount) => DeferredInterest = amount;
+
+    internal void AddInterest(decimal amount)
+    {
+        Guard.PositiveMoney(amount);
+        InterestAmount += amount;
+        InterestOutstanding += amount;
+        OutstandingAmount += amount;
+    }
+
+    // Returns the whole dong the running total grew by; 0 while it has not reached the next dong.
+    internal decimal AddOverdueInterest(decimal exact)
+    {
+        OverdueInterestExact += decimal.Round(exact, 6, MidpointRounding.AwayFromZero);
+        var added = CostRounding.RoundMoney(OverdueInterestExact) - OverdueInterestAmount;
+        OverdueInterestAmount += added;
+        OverdueInterestOutstanding += added;
+        OutstandingAmount += added;
+        return added;
+    }
+
+    // Interest first, then principal.
+    private DebtSplit Settle(decimal amount)
+    {
+        var interest = Math.Min(amount, InterestOutstanding);
+        var overdue = Math.Min(amount - interest, OverdueInterestOutstanding);
+        InterestOutstanding -= interest;
+        OverdueInterestOutstanding -= overdue;
+        OutstandingAmount -= amount;
+        return new(amount - interest - overdue, interest, overdue);
+    }
+
+    // Returned goods take off principal only: interest that already arose stays owed.
+    internal void ApplyReturn(decimal amount)
+    {
+        EnsureNotClosed();
+        Guard.PositiveMoney(amount);
+        if (amount > PrincipalOutstanding)
+        {
+            throw new DomainException($"Amount {amount} exceeds the unpaid principal {PrincipalOutstanding}.");
+        }
 
         OutstandingAmount -= amount;
-
-        // A dispute stays open until KEEP / ADJUST / CANCEL, even while payments arrive.
         if (Status != DebtEntryStatus.Disputed)
         {
             RefreshStatus();
         }
     }
 
+    internal DebtSplit ApplyPayment(decimal amount)
+    {
+        EnsureNotClosed();
+        EnsureWithinOutstanding(amount);
+
+        var split = Settle(amount);
+
+        // A dispute stays open until KEEP / ADJUST / CANCEL, even while payments arrive.
+        if (Status != DebtEntryStatus.Disputed)
+        {
+            RefreshStatus();
+        }
+
+        return split;
+    }
+
     // ADJUST only decreases the outstanding amount; returns the action the Debt Transaction references.
-    internal DebtEntryAction Adjust(decimal decreaseAmount, string reason, Guid createdBy, DebtReasonCode? reasonCode = null)
+    internal (DebtEntryAction Action, DebtSplit Split) Adjust(decimal decreaseAmount, string reason, Guid createdBy, DebtReasonCode? reasonCode = null)
     {
         EnsureNotClosed();
         EnsureReductionCode(reasonCode);
         EnsureWithinOutstanding(decreaseAmount);
 
         var previous = OutstandingAmount;
-        OutstandingAmount -= decreaseAmount;
+        var split = Settle(decreaseAmount);
         Status = OutstandingAmount > 0 ? DebtEntryStatus.Adjusted : DebtEntryStatus.Paid;
 
-        return AddAction(
+        return (AddAction(
             DebtEntryActionType.Adjust,
             reason,
             createdBy,
             previousOutstanding: previous,
             adjustment: -decreaseAmount,
             resultingOutstanding: OutstandingAmount,
-            reasonCode: reasonCode);
+            reasonCode: reasonCode), split);
     }
 
     // CANCEL removes the whole remaining receivable.
-    internal DebtEntryAction Cancel(string reason, Guid createdBy, DebtReasonCode? reasonCode = null)
+    internal (DebtEntryAction Action, DebtSplit Split) Cancel(string reason, Guid createdBy, DebtReasonCode? reasonCode = null)
     {
         EnsureNotClosed();
         EnsureReductionCode(reasonCode);
@@ -246,17 +397,17 @@ public sealed class DebtEntry : SoftDeletableEntity
         }
 
         var previous = OutstandingAmount;
-        OutstandingAmount = 0;
+        var split = Settle(previous);
         Status = DebtEntryStatus.Cancelled;
 
-        return AddAction(
+        return (AddAction(
             DebtEntryActionType.Cancel,
             reason,
             createdBy,
             previousOutstanding: previous,
             adjustment: -previous,
             resultingOutstanding: 0,
-            reasonCode: reasonCode);
+            reasonCode: reasonCode), split);
     }
 
     // Debt entries are never deleted; they are paid, adjusted or cancelled.
@@ -343,6 +494,6 @@ public sealed class DebtEntry : SoftDeletableEntity
 
     private void RefreshStatus() =>
         Status = OutstandingAmount == 0 ? DebtEntryStatus.Paid
-            : OutstandingAmount < OriginalAmount ? DebtEntryStatus.PartiallyPaid
+            : OutstandingAmount < OriginalAmount + InterestAmount + OverdueInterestAmount ? DebtEntryStatus.PartiallyPaid
             : DebtEntryStatus.Open;
 }

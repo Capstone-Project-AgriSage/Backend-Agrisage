@@ -48,6 +48,8 @@ Persisted sales invoices, PDF downloads and email delivery: [INVOICES.md](INVOIC
 
 Articles and contact requests: [CONTENT_CONTACT.md](CONTENT_CONTACT.md) (2026-11-12 extension).
 
+Store information (view/update the active store's name, address, phone, email, tax code): [STORE.md](STORE.md) (2026-12-07 extension).
+
 | Topic | Rule |
 |---|---|
 | Base path | `/api/...`, plural kebab-case nouns: `/api/orders`, `/api/deliveries` |

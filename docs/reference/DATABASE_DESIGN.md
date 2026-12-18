@@ -291,6 +291,10 @@ Maximum one active default address per user.
 
 ## 5. `stores`
 
+POS discount extension (2026-12-10): `staff_max_discount_percent numeric(5,2) NOT NULL DEFAULT 5`,
+CHECK between 0 and 100. Only STORE_OWNER may configure this ceiling. Staff discounts are calculated
+from the server-resolved listed price; the original listed price is never modified.
+
 ```text
 stores
 ------
@@ -1025,6 +1029,10 @@ store_product_id                uuid NOT NULL FK store_products.id
 product_packaging_id            uuid NOT NULL FK product_packagings.id
 
 received_quantity               bigint NOT NULL
+rejected_quantity               bigint NOT NULL DEFAULT 0
+quality_note                    varchar(500) NULL
+returned_rejected_quantity      bigint NOT NULL DEFAULT 0
+replacement_requested_quantity  bigint NOT NULL DEFAULT 0
 
 conversion_to_base_snapshot     bigint NOT NULL
 base_quantity                   bigint NOT NULL
@@ -1051,6 +1059,9 @@ Constraints:
 
 ```text
 received_quantity > 0
+rejected_quantity >= 0 AND rejected_quantity <= received_quantity
+returned_rejected_quantity >= 0 AND returned_rejected_quantity <= rejected_quantity
+replacement_requested_quantity >= 0 AND replacement_requested_quantity <= returned_rejected_quantity
 conversion_to_base_snapshot > 0
 purchase_unit_cost >= 0
 base_unit_cost >= 0
@@ -1062,8 +1073,12 @@ Calculations:
 ```text
 base_quantity
 =
-received_quantity × conversion_to_base_snapshot
+(received_quantity - rejected_quantity) × conversion_to_base_snapshot
 ```
+
+`received_quantity` is physical delivery; `rejected_quantity` is kept separately for pending supplier
+handling. Accepted quantity is their difference. Only accepted goods contribute stock, plan progress,
+and `line_total_amount = accepted_quantity × purchase_unit_cost`. Existing rows default to zero rejected.
 
 ```text
 base_unit_cost
@@ -2033,6 +2048,14 @@ This prevents stale Cart prices from becoming historical transaction prices.
 ---
 
 ## 34. `orders`
+
+2026-12-09 sales/fulfillment revision (user acceptance criteria): `settlement_type` also accepts `COD`, only with `fulfillment_type = DELIVERY`. COD never uses customer credit or creates a Debt Entry. WALK_IN may use FULL_PAYMENT or COD. `status` additionally accepts `OUT_FOR_DELIVERY` for goods handed to the driver. Existing statuses and stored rows are retained. See `api-flows/SALES_FULFILLMENT.md` and migration `20261209145951_SalesFulfillmentCod`.
+
+The same revision adds nullable `deliveries.issue_stock_movement_id` (FK stock_movements, NoAction) and `deliveries.stock_returned_at`. Null issue marker on an already-dispatched historical note means legacy completion-time posting. New handovers issue once at dispatch; actual delivered quantities control debt and revenue recognition. Returning undelivered stock requires explicit physical receipt and a RETURN_IN movement at its original issued cost.
+
+Two custody tables extend the current 98-table model to 100 tables. `cod_collections`: UUID id; required store_id, delivery_id, delivery_attempt_id, driver_member_id, payment_id, collected_by FKs (Restrict); collected_at; amount numeric(18,2) > 0; remitted_amount numeric(18,2) default 0, between 0 and amount; standard created/updated/soft-delete audit columns. payment_id and delivery_attempt_id each have a unique index. Operational index: (store_id, driver_member_id, collected_at). `cod_remittances`: UUID id; required collection_id FK cod_collections and received_by FK users (Restrict); received_at; amount numeric(18,2) > 0; note varchar(1000); standard audit columns. These are immutable financial history: deletion is refused by the Domain. Remitting money does not add a Payment or Debt Transaction.
+
+Debt fulfillment idempotency now uses unique delivery_attempt_id when present; unique source_stock_movement_id remains for records without an attempt. This permits several successful partial attempts against one physical dispatch movement without posting stock again. No old Debt Entry is rewritten. The migration must be preceded by the read-only checks in `docs/verification/sales-fulfillment-cod-preflight.sql` on a restored backup.
 
 
 Represents online Farmer orders and Store counter orders.
@@ -3046,6 +3069,7 @@ description                 varchar(500) NULL
 
 default_credit_limit        numeric(18,2) NOT NULL DEFAULT 0
 default_payment_term_days   integer NOT NULL DEFAULT 0
+interest_free_months        integer NOT NULL DEFAULT 1   -- 2026-12-15 (migration CreditInterestPolicy)
 
 is_active                   boolean NOT NULL DEFAULT true
 
@@ -3071,6 +3095,7 @@ UNIQUE(store_id, code)
 
 default_credit_limit >= 0
 default_payment_term_days >= 0
+interest_free_months BETWEEN 1 AND 3
 ```
 
 Credit Tier provides defaults.
@@ -6353,9 +6378,12 @@ Unit-cost fields stored as numeric(20,6) (base_unit_cost, average_unit_cost,
 unit_cost_snapshot) are rounding results of a division and use
 MidpointRounding.AwayFromZero to 6 decimal places.
 
-Money fields stored as numeric(18,2) are never rounded by Backend.
-Any input unit price/cost with more than 2 decimal places is rejected
-at the Domain boundary instead of being rounded.
+Updated 2026-12-14 by the explicit whole-VND audit request: new/changed
+monetary inputs must be whole dong and are rejected rather than rounded.
+Computed transaction values round once to one dong, midpoint away from zero.
+numeric(18,2) is retained for legacy storage and capacity; the WholeDongWriteSafety
+write trigger rejects new/changed fractions and leaves unchanged history intact.
+Internal costs retain numeric(20,6). Percentages retain their own two decimals.
 
 This keeps quantity × unit_price = line_total exact for every money field.
 ```
@@ -6544,13 +6572,19 @@ from the Order Item.
 
 return_value
 =
-round2(returned_base_quantity × unit_price ÷ conversion_to_base_snapshot)
+round0(cumulative accepted base quantity × unit_price ÷ conversion_to_base_snapshot)
+minus previously allocated compensation; allocate by order item across FEFO lots
+and settled accepted returns under the order lock (2026-12-14).
 using MidpointRounding.AwayFromZero, multiplying before dividing.
 This is the only computed money amount that is rounded (exception to
 coding rule #61); returning a whole packaging reproduces its price.
 
-return_inventory_cost_value = returned_base_quantity × original_cogs_unit_cost
-when original_cogs_unit_cost is known.
+At creation, return_inventory_cost_value is the unit-cost snapshot estimate.
+At inspection posting, allocate the immutable source TotalCostSnapshot cumulatively across accepted returns:
+round(source_total_cost × cumulative_accepted_quantity / source_quantity, 6) − previously_allocated_cost.
+The last return takes the exact remainder. Both RESTOCK and WRITE_OFF consume source cost capacity;
+only RESTOCK increases inventory. Keep original_cogs_unit_cost as the six-decimal audit snapshot.
+Missing or inconsistent historical source cost requires manual reconciliation, never silent rounding.
 ```
 
 ## 35.11 Return inspection, settlement and refunds (tables 52, 53, 54)
@@ -6564,7 +6598,7 @@ PENDING_INSPECTION           → NONE
 Only RESTOCK lines may be linked to a RETURN_IN stock movement.
 
 Team decision 2026-12-06: on inspection, refused lines have return_value = 0 and
-return_inventory_cost_value = 0; accepted lines retain the snapshot-derived values.
+return_inventory_cost_value = 0; accepted lines receive the cumulative source-cost allocation above.
 The condition enum remains varchar(30); migration ReturnInspectionCompensationPolicy expands its CHECK only,
 without recalculating posted records.
 An all-refused inspection closes as REJECTED without stock/debt/refund postings.
@@ -6916,6 +6950,15 @@ store_debt_policies (new, one row per Store, created on the first save; the defa
   store_id FK stores (RESTRICT), default_grace_days DEFAULT 30, reminder_offsets jsonb {"n2":-7,"n4":14,"n5":30},
   staff_rollover_limit DEFAULT 1, owner_review_after_rollovers DEFAULT 2, on_time_seasons_for_limit_raise DEFAULT 2,
   max_credit_term_days NULL (off), max_total_extension_days DEFAULT 365,
+  max_extension_days_per_rollover integer NULL (1..1095, NULL = no per-rollover cap),
+  credit_suspension_warning_days integer NULL (1..365, NULL = no additional owner-warning threshold),
+  -- 2026-12-09 user-approved extension, migration DebtPolicyExtensionAndWarning:
+  -- legacy rows retain NULL; both settings are versioned and audited. The warning never auto-suspends credit.
+  CHECK max_extension_days_per_rollover IS NULL OR max_extension_days_per_rollover BETWEEN 1 AND 1095;
+        credit_suspension_warning_days IS NULL OR credit_suspension_warning_days BETWEEN 1 AND 365.
+  monthly_interest_rate numeric(5,2) NOT NULL DEFAULT 1, overdue_monthly_rate numeric(5,2) NOT NULL DEFAULT 1.5,
+  -- credit policy approved by the mentor on 2026-12-15, migration CreditInterestPolicy: percent per month, CHECK both BETWEEN 0 AND 1.64
+  -- (below 20 % a year, Article 468 of the 2015 Civil Code). Settings only: no existing debt gains interest.
   reminders_start_date date NULL  (migration DebtReminderStartDate: NULL = reminders not started, the job sends nothing;
   set once to today in Vietnam time by POST /api/debt-reminders/initialize and never changed),
   version, soft delete columns.
@@ -6948,8 +6991,32 @@ MY_CROP_SEASONS.READ; and nine existing codes (DEBT.ADJUST, DEBT.CANCEL, DEBT.MA
 BANK_PAYMENTS.REJECT, CREDIT.SUSPEND, CREDIT.BLOCK, CREDIT.ACTIVATE) become is_delegable = false: only ADMIN and STORE_OWNER
 may use them, the service checks the role again, and the migration revokes the grants of everyone else (data only).
 
-Never automatic: the system does not lock or limit a customer's credit because of overdue debt; overdue debt still counts
-against the credit limit. No fee, interest or penalty (BUSINESS_RULES 24).
+Credit plans and interest (policy approved by the mentor on 2026-12-15, migration CreditPlanLedger):
+orders: credit_plan varchar(20) NULL CHECK IN ('END_OF_MONTH','INSTALLMENTS','SEASON_END'), credit_installments, credit_interest_free_months
+  integer NULL, credit_monthly_rate, credit_overdue_monthly_rate numeric(5,2) NULL, credit_terms_accepted_at timestamptz NULL,
+  credit_terms_accepted_by uuid NULL FK users.  CHECK credit_plan IS NULL OR (settlement_type = 'CREDIT' and all the others set).
+debt_entries: one row per payment of the plan. plan_type varchar(20) NULL (NULL = debt without interest), installment_number,
+  installment_count integer NOT NULL DEFAULT 1, interest_free_months, monthly_interest_rate, overdue_monthly_rate, received_on,
+  interest_accrued_through NULL (all set when plan_type is), interest_amount, interest_outstanding, overdue_interest_amount,
+  overdue_interest_outstanding numeric(18,2) NOT NULL DEFAULT 0, overdue_interest_exact numeric(20,6) (before rounding),
+  deferred_interest numeric(20,6) NOT NULL DEFAULT 0 (monthly interest earned but charged in a later month; not owed).
+  outstanding_amount = principal + interest + overdue interest still owed; the principal part is BETWEEN 0 AND original_amount.
+  The unique indexes on delivery_attempt_id and source_stock_movement_id now include installment_number.
+debt_transactions: interest_delta, overdue_interest_delta numeric(18,2) NOT NULL DEFAULT 0 (parts of amount_delta; the rest is
+  principal); transaction_type also allows 'INTEREST', 'OVERDUE_INTEREST'.
+
+The credit status is never changed automatically. Overdue, undisputed debt refuses new credit (BUSINESS_RULES 24 and 71).
+
+Credit plan review (2026-12-18, migration CreditPlanReview, additive only):
+store_debt_policies: overdue_credit_block_days integer NOT NULL DEFAULT 7, CHECK BETWEEN 0 AND 365 (new credit is refused
+  only when a debt is overdue for more than this many days).
+orders: overdue_credit_allowed_by uuid NULL FK users (NO ACTION), overdue_credit_allowed_at timestamptz NULL,
+  overdue_credit_reason varchar(1000) NULL. CHECK all three NULL, or settlement_type = 'CREDIT' and all three set
+  (the store owner let this order through despite overdue debt).
+debt_entries: interest_ends_on date NULL (this payment earns no monthly interest after this day: its due date before the
+  instalments were moved later without interest for the added months).
+credit_tiers: monthly_interest_rate, overdue_monthly_rate numeric(5,2) NULL, CHECK each NULL or BETWEEN 0 AND 1.64
+  (NULL = the store's rate, 0 = no interest).
 ```
 
 ## 35.22 Sales report revenue from SALE movements (tables 26, 27, 34, 35, 57, 58) — no schema change
@@ -6960,13 +7027,15 @@ sales report reads the POSTED SALE stock movements of a period (Vietnam days on 
 not the orders. stock_movement_items name a lot, not an order item, so the value of a sale
 is computed per (stock movement, order, store product):
 
-  fulfilled value = round2( base units that left x sum(order line totals of that product)
+  fulfilled value = round0( base units that left x sum(order line totals of that product)
                             / sum(order line base quantities of that product) )
 
 which is the order line's own price per base unit when the order sells the product in one
 packaging, and the weighted average per base unit when it sells it in several. Multiplying
 before dividing keeps a fully handed-over order equal to its total; across several partial
-movements the rounding of each movement can differ from the total by cents.
+movements the rounding of each movement can differ from the total by dong; historical
+product-weighted attribution remains the existing report policy and requires
+separate reconciliation when multiple selling packagings share a product.
 
 cost of goods = sum(total_cost_snapshot) of the movement items, rounded per line.
 return value  = return_value of the lines of sales returns COMPLETED in the period.
@@ -6993,7 +7062,7 @@ refund per payment records what staff hand back.
 
 Refundable amount of the order = paid (sum of active ORDER allocations of PAID payments)
   - max(prepayment consumed, value of what was fulfilled), never below 0, where the
-    fulfilled value = sum over order items of round2(fulfilled_base_quantity x unit_price /
+    fulfilled value = sum over order items of round0(fulfilled_base_quantity x unit_price /
     conversion_to_base_snapshot). Consumption is posted with the debt (F3.4), so the
     fulfilled value keeps the amount right before and after it exists (afterwards they
     agree). The newest payments give back first. Idempotent: a second call finds nothing.
@@ -7287,6 +7356,13 @@ refund_method = 'BANK_TRANSFER'. Existing rows stay IN_STORE. AT_HOME keeps its 
 return (sales_returns collection columns, sales_return_pickups), its delivery on the replacement order (orders,
 deliveries) and its money on payments / refunds; no other table changes. Bank details are personal data: returned only
 in exchange detail to the owning Farmer and staff with EXCHANGES.READ, never logged.
+One-trip exchange and settlement by the original payment (2026-12-07, api-flows/EXCHANGES.md), migration
+`ExchangeOneTrip`, appends to sales_exchanges: `one_trip` boolean NOT NULL DEFAULT false; `original_settlement`
+varchar(20) NULL (CHECK IN ('CREDIT','ONLINE','CASH')); `payment_due_at` / `payment_reminded_at` timestamptz NULL;
+`door_decided_by` uuid NULL FK users (NoAction); `door_failure_reason` varchar(1000) NULL; `door_proof_url` varchar(1000)
+NULL. CHECKs: one_trip ⇒ method = 'AT_HOME'; door_failure_reason / door_proof_url set only on a REJECTED one-trip exchange
+with door_decided_by; the completion CHECK lets a not-yet-completed one-trip exchange hold replacement_order_id. Existing
+rows stay two-trip with original_settlement NULL (earlier rules). No other table changes.
 
 ## Automatic debt SMS extension (2026-11-25)
 
@@ -7298,3 +7374,27 @@ manual `debt_follow_ups` history. It has the standard id and audit/soft-delete c
 `available_at` for pending, undeleted rows supports the worker. The worker cancels a reminder if its debt group is
 paid or disputed, refreshes the amount before dispatch, and retries gateway
 failures with bounded exponential delay. Migration `DebtSmsOutbox` adds only this table.
+
+
+## Financial write operation replay — 2026-12-08 remediation
+
+`financial_write_operations`: UUID primary key; store_id and actor_id restricted foreign keys; operation varchar(32), request_key UUID, request_hash varchar(64), result_id UUID, optional related_result_id UUID, recorded_at timestamptz. Unique (store_id, operation, request_key). Immutable operation markers commit with the owning financial transaction. Result UUID is polymorphic (Payment or DebtEntry); historical rows are not backfilled or changed.
+
+Bank transfer remediation: payments.bank_transaction_code nullable varchar(150), normalized trimmed uppercase for new explicit bank codes; unique (store_id, bank_transaction_code) WHERE bank_transaction_code IS NOT NULL. Legacy free-text reference is untouched; rejected receipts retain codes.
+
+
+## Currency write safety and Local correction — 2026-12-14
+
+The current user acceptance criteria supersede the earlier two-decimal transaction input rule.
+`20261214153000_WholeDongWriteSafety` adds write guards only; it does not alter numeric types,
+rewrite snapshots, round history or delete records. Money columns are numeric(18,2), plus
+advisory estimated_amount numeric(14,2); internal numeric(20,6), ratios and coordinates are excluded.
+Existing fractional monetary values may receive unrelated metadata/status updates, but a new
+or changed monetary value must be whole VND. This is prospective enforcement, not a claim that
+all legacy rows comply with the new policy.
+
+The Local COD repair scripts under `scripts/currency/` are narrowly scoped to the confirmed
+DL-20261210-0025 receipt (actual cash 1,200,000 VND, confirmed by the user). They validate exact
+original values, hold row locks, append four before/after audit entries, preserve transaction IDs,
+and provide a guarded rollback. They refuse any database except `currency_current_local`.
+Dev/Supabase deployment and data correction require a separate explicit approval.

@@ -1128,29 +1128,18 @@ Controller → AI HTTP Client
 
 # 61. Deterministic Rounding for Money and Unit Costs
 
-Extends #50 (Money Uses `decimal`).
+Updated by the explicit currency audit request on 2026-12-14; extends #50.
 
-```text
-Unit-cost fields (numeric(20,6): base_unit_cost, average_unit_cost,
-unit_cost_snapshot, ...) are rounding results of a division.
-Round with MidpointRounding.AwayFromZero to 6 decimal places.
+- Backend uses `decimal`. New or changed transaction inputs must be whole VND; reject fractions and amounts outside numeric(18,2) capacity via `CostRounding.IsMoney` / `Guard.Money`. Do not silently round user input.
+- Computed monetary amounts use `CostRounding.RoundMoney`: one dong, midpoint away from zero. Percentages use `RoundPercent` (two decimals), never the money helper.
+- Keep numeric(20,6) for internal costs. A receipt stores its exact line total as inventory value and its six-decimal base cost as a snapshot. Issues multiply the unrounded total-cost/quantity ratio, then round once to six decimals; the final issue consumes the remainder.
+- Return compensation is allocated as differences of cumulative rounded values per order item across FEFO splits and already settled accepted returns. Order locks serialize the allocation. Do not independently round every lot up.
+- Returned inventory cost is allocated cumulatively from the immutable source total cost, including accepted write-offs in the source capacity. Persist six decimals and pass the exact allocation into RETURN_IN; never reconstruct its total by multiplying a rounded unit-cost snapshot. Missing/inconsistent historical cost blocks posting for manual reconciliation.
+- Percentage discounts truncate the discount to a whole dong so the configured maximum percentage cannot be exceeded. Fixed-amount discounts require whole dong.
+- The PostgreSQL `WholeDongWriteSafety` trigger guards new/changed monetary values while preserving unchanged historical amounts and six-decimal costs. numeric(18,2) is retained deliberately: changing it to numeric(18,0) would silently round incoming SQL values before a check can reject them.
+- Historical fractions are audited individually. Posted records require an explicit traced correction, backup, dry-run, reconciliation and rollback; no blanket rounding or deletion.
+- UI/PDF/Excel formatting is display only. Preserve raw API costs, sum raw values before formatting, display unavailable/non-finite data as unavailable and never parse formatted costs into financial requests.
 
-Money fields (numeric(18,2)) are never rounded by Backend.
-Reject any unit price/cost input with more than 2 decimal places
-instead of rounding it, so quantity × unit_price stays exact.
-```
-
-Domain implements this once, in `AgriSage.Domain.Common`: `CostRounding.RoundUnitCost`
-for the division, and `Guard.Money` / `Guard.UnitCost` / `Guard.NonNegativeMoney` /
-`Guard.PositiveMoney` to reject out-of-precision input. Reuse these instead of calling
-`Math.Round` directly in a feature.
-
-Single exception: a Sales Return line's `return_value` is money computed by division
-(`returned_base_quantity × unit_price ÷ conversion`). It is rounded to 2 decimals with
-AwayFromZero, multiplying before dividing, through `CostRounding.RoundMoney`
-(database design §35.10).
-
----
 
 # 62. Aggregate Root Owns Child Entity Mutation
 

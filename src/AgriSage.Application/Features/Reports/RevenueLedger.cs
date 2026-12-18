@@ -36,14 +36,12 @@ internal sealed class RevenueLedger(IAgriSageDbContext db)
             .GroupBy(i => new { i.OrderId, i.StoreProductId })
             .Select(g => new { g.Key.OrderId, ProductId = g.Key.StoreProductId,
                 Value = g.Sum(i => i.LineTotalAmount), Quantity = g.Sum(i => i.BaseQuantity) });
-        var movements = from m in db.StockMovements.AsNoTracking()
-            join i in db.StockMovementItems.AsNoTracking() on m.Id equals i.StockMovementId
-            join lot in db.InventoryLots.AsNoTracking() on i.InventoryLotId equals lot.Id
-            where m.StoreId == store && m.MovementType == StockMovementType.Sale && m.Status == StockMovementStatus.Posted
-                && m.OrderId != null && m.PostedAt >= start && m.PostedAt < end
-            group i by new { m.Id, OrderId = m.OrderId!.Value, At = m.PostedAt!.Value, ProductId = lot.StoreProductId } into g
-            select new { g.Key.OrderId, g.Key.At, g.Key.ProductId, Quantity = -g.Sum(i => i.QuantityDeltaBase), Cost = g.Sum(i => i.TotalCostSnapshot) };
-        // PostgreSQL numeric round(value, 2) is midpoint-away-from-zero, matching CostRounding.RoundMoney.
+        var movements = from m in RecognizedSales.Query(db, store)
+            join lot in db.InventoryLots.AsNoTracking() on m.InventoryLotId equals lot.Id
+            where m.At >= start && m.At < end
+            group m by new { m.PostingId, m.OrderId, m.At, ProductId = lot.StoreProductId } into g
+            select new { g.Key.OrderId, g.Key.At, g.Key.ProductId, Quantity = g.Sum(i => i.Quantity), Cost = g.Sum(i => i.Cost) };
+        // PostgreSQL numeric round(value, 0) is midpoint-away-from-zero, matching CostRounding.RoundMoney.
         var sales = from m in movements
             join price in prices on new { m.OrderId, m.ProductId } equals new { price.OrderId, price.ProductId }
             join o in orders on m.OrderId equals o.Id
@@ -51,8 +49,8 @@ internal sealed class RevenueLedger(IAgriSageDbContext db)
             select new Entry { At = m.At, OrderId = o.Id, ProductId = m.ProductId, CategoryId = p.Product.CategoryId,
                 StaffId = o.CreatedBy, CustomerId = o.FarmerProfileId, GroupId = o.CustomerGroupIdSnapshot,
                 Source = o.Source, Settlement = o.SettlementType, IsSale = true,
-                Value = price.Quantity > 0 ? Math.Round(m.Quantity * price.Value / price.Quantity, 2) : 0m,
-                Cost = Math.Round(m.Cost, 2), Returned = 0m };
+                Value = price.Quantity > 0 ? Math.Round(m.Quantity * price.Value / price.Quantity, 0) : 0m,
+                Cost = Math.Round(m.Cost, 0), Returned = 0m };
         var returns = from r in db.SalesReturns.AsNoTracking()
             join i in db.SalesReturnItems.AsNoTracking() on r.Id equals i.SalesReturnId
             join lot in db.InventoryLots.AsNoTracking() on i.InventoryLotId equals lot.Id

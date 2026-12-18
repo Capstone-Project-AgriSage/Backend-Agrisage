@@ -43,11 +43,13 @@ public class SalesReturnDatabaseTests
         Guid OrderItem, Guid Lot, Guid SaleItem, Guid Sale, Guid? Allocation, string Tag)
     {
         public ReturnItemRequest Line(long quantity) => new(OrderItem, quantity, "OTHER", Allocation, Allocation is null ? SaleItem : null);
+        public CreateReturnRequest CustomerRequest(long quantity) => new(Order, [Line(quantity)], CollectionMethod: "STAFF_PICKUP",
+            PickupAddress: new("Khách kiểm thử", "0901234567", "Ấp kiểm thử", "Cần Thơ"), EvidenceImageUrl: Api.ReturnEvidenceFixture.Url);
         private (SalesReturnService Staff, MySalesReturnService My) Services(AgriSageDbContext db, IDebtReturnPosting? debt)
         {
             var clock = new Clock(); var source = new ReturnSources(db); var queries = new SalesReturnQueries(db, source, clock);
             var service = new SalesReturnService(db, new RowLockService(db), Session.CurrentUser, clock,
-                new AuditTrail(db, Session.CurrentUser, clock), queries, source, debt ?? new StubDebtReturnPosting());
+                new AuditTrail(db, Session.CurrentUser, clock), queries, source, debt ?? new StubDebtReturnPosting(), proofUrls: Api.ReturnEvidenceFixture.ProofUrls());
             return (service, new(db, Session.CurrentUser, service, queries));
         }
         public async Task<T> Run<T>(Func<SalesReturnService, Task<T>> call, IDebtReturnPosting? debt = null)
@@ -70,7 +72,7 @@ public class SalesReturnDatabaseTests
         }
     }
     private static async Task<Env> Prepare(RealDb.Session session, bool delivery = false, bool fulfilled = true, decimal price = 1000m, long packages = 10, bool splitPickup = false, Env? customer = null,
-        DateTimeOffset? receivedAt = null)
+        DateTimeOffset? receivedAt = null, decimal? exactStockValue = null, long initialQuantity = 100)
     {
         await using var db = session.NewContext(); var tag = Guid.NewGuid().ToString("N")[..10]; var now = receivedAt ?? DateTimeOffset.UtcNow;
         async Task<User> Actor(RoleCode code)
@@ -88,7 +90,7 @@ public class SalesReturnDatabaseTests
         var category = new Category($"C-{tag}", "Test"); var unit = new Unit($"U-{tag}", "Test"); var product = new Product(category.Id, $"P-{tag}", "Test return product");
         var packUnit = new Unit($"PACK-{tag}", "Pack"); db.Units.Add(packUnit);
         product.AddPackaging(unit.Id, 1, true, true, true, "ACTIVE"); var packaging = product.AddPackaging(packUnit.Id, 3, false, true, true, "ACTIVE", packagingName: "Pack 3");
-        var sp = new StoreProduct(store.Id, product.Id); var lot = new InventoryLot(sp.Id, "ORIGINAL"); lot.ReceiveStock(100, 10m);
+        var sp = new StoreProduct(store.Id, product.Id); var lot = new InventoryLot(sp.Id, "ORIGINAL"); lot.ReceiveStock(initialQuantity, exactStockValue is { } value ? AgriSage.Domain.Common.CostRounding.RoundUnitCost(value / initialQuantity) : 10m, exactStockValue);
         var address = new DeliveryAddress("Tester", "0900000000", "Address", "Province");
         var order = new Order(store.Id, $"OD-{tag}", OrderSource.Counter, CustomerType.Registered, staff.Id, "Tester",
             SettlementType.FullPayment, delivery ? FulfillmentType.Delivery : FulfillmentType.Pickup, farmer.Id, deliveryAddress: delivery ? address : null);
@@ -121,6 +123,35 @@ public class SalesReturnDatabaseTests
         return new(session, staff.Id, user.Id, farmer.Id, order.Id, item.Id, lot.Id, saleItem?.Id ?? Guid.NewGuid(), sale.Id, allocationId, tag);
     }
     [RealDbFact]
+    public Task Six_separate_returns_restore_exact_sale_cost_and_post_identical_stock_values() => VerifyExactReturnCost(false);
+
+    [RealDbFact]
+    public Task Delivery_returns_restore_the_original_sale_total_instead_of_rounded_unit_cost() => VerifyExactReturnCost(true);
+
+    private static async Task VerifyExactReturnCost(bool delivery)
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session, delivery: delivery, packages: 6, exactStockValue: 100m, initialQuantity: 18);
+        decimal total = 0m;
+        for (var n = 0; n < 6; n++)
+        {
+            var request = await env.Create(env.Line(3));
+            await env.Inspect(request.Id);
+            await env.Run(s => s.CompleteInspectionAsync(request.Id, Token));
+            await using var check = session.NewContext();
+            var line = await check.SalesReturnItems.AsNoTracking().SingleAsync(i => i.SalesReturnId == request.Id, Token);
+            var posting = await check.StockMovementItems.AsNoTracking().SingleAsync(i => i.StockMovementId == line.ReturnStockMovementId, Token);
+            Assert.Equal(line.ReturnInventoryCostValue, posting.TotalCostSnapshot);
+            total += posting.TotalCostSnapshot;
+        }
+        await using var db = session.NewContext();
+        var balance = await db.InventoryLotBalances.AsNoTracking().SingleAsync(b => b.InventoryLotId == env.Lot, Token);
+        Assert.Equal(100m, total);
+        Assert.Equal(100m, balance.TotalCostValue);
+        Assert.Equal(18, balance.QuantityOnHand);
+    }
+
+    [RealDbFact]
     public async Task Farmer_order_filter_intersects_ownership_before_pagination()
     {
         await using var session = await RealDb.Session.StartAsync();
@@ -150,7 +181,7 @@ public class SalesReturnDatabaseTests
             db.AddRange(address, driver, member); await db.SaveChangesAsync(Token);
             addressId = address.Id; driverId = member.Id;
         }
-        var request = new CreateReturnRequest(env.Order, [env.Line(3)], CollectionMethod: "STAFF_PICKUP", PickupAddressId: addressId);
+        var request = new CreateReturnRequest(env.Order, [env.Line(3)], CollectionMethod: "STAFF_PICKUP", PickupAddressId: addressId, EvidenceImageUrl: Api.ReturnEvidenceFixture.Url);
         await Assert.ThrowsAsync<BusinessRuleException>(() => other.My(s => s.CreateAsync(request with { OrderId = other.Order, Items = [other.Line(3)] }, Token)));
         var r = await env.My(s => s.CreateAsync(request, Token));
         Assert.Equal("Original farm", r.Collection!.Address!.AddressLine); Assert.Null(r.Collection.AssignedTo);
@@ -190,26 +221,26 @@ public class SalesReturnDatabaseTests
         Assert.Equal(0, (await env.Run(s => s.ReturnableAsync(env.Order, Token))).Items[0].ReturnableBaseQuantity);
     }
 
-    // Store policy (2026-12-03): goods come back within 30 days of receipt, counted in Vietnam days; past that the source
+    // Store policy (2026-12-08): goods come back within 7 days of receipt, counted in Vietnam days; past that the source
     // offers nothing, the order says why, and a request is refused for staff and Farmers alike.
     [RealDbFact]
-    public async Task Goods_received_more_than_30_days_ago_cannot_be_returned_but_29_days_still_can()
+    public async Task Goods_received_8_days_ago_cannot_be_returned_but_7_days_still_can()
     {
         await using var session = await RealDb.Session.StartAsync();
-        var old = await Prepare(session, receivedAt: DateTimeOffset.UtcNow.AddDays(-31));
+        var old = await Prepare(session, receivedAt: DateTimeOffset.UtcNow.AddDays(-8));
         var closed = await old.Run(s => s.ReturnableAsync(old.Order, Token)); var item = Assert.Single(closed.Items);
         Assert.Equal(0, item.ReturnableBaseQuantity); Assert.Equal(0, Assert.Single(item.Sources).ReturnableBaseQuantity);
-        Assert.Equal(ReturnPolicy.WindowClosedReason, closed.ReturnBlockedReason); Assert.Equal(30, closed.ReturnWindowDays);
+        Assert.Equal(ReturnPolicy.WindowClosedReason, closed.ReturnBlockedReason); Assert.Equal(7, closed.ReturnWindowDays);
         Assert.Equal(BusinessCalendar.Today(DateTimeOffset.UtcNow).AddDays(-1), item.ReturnDeadline);
         var refused = await Assert.ThrowsAsync<BusinessRuleException>(() => old.Create(old.Line(3)));
         Assert.Contains("return window", refused.Message);
-        await Assert.ThrowsAsync<BusinessRuleException>(() => old.My(s => s.CreateAsync(new(old.Order, [old.Line(3)]), Token)));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => old.My(s => s.CreateAsync(old.CustomerRequest(3), Token)));
 
-        var recent = await Prepare(session, delivery: true, receivedAt: DateTimeOffset.UtcNow.AddDays(-29));
+        var recent = await Prepare(session, delivery: true, receivedAt: DateTimeOffset.UtcNow.AddDays(-7));
         var open = await recent.My(s => s.ReturnableAsync(recent.Order, Token));
         Assert.Null(open.ReturnBlockedReason); Assert.Equal(30, Assert.Single(open.Items).ReturnableBaseQuantity);
-        Assert.Equal(BusinessCalendar.Today(DateTimeOffset.UtcNow).AddDays(1), open.Items[0].ReturnDeadline);
-        Assert.Equal("REQUESTED", (await recent.My(s => s.CreateAsync(new(recent.Order, [recent.Line(3)]), Token))).Status);
+        Assert.Equal(BusinessCalendar.Today(DateTimeOffset.UtcNow), open.Items[0].ReturnDeadline);
+        Assert.Equal("REQUESTED", (await recent.My(s => s.CreateAsync(recent.CustomerRequest(3), Token))).Status);
     }
 
     [RealDbFact]
@@ -333,19 +364,44 @@ public class SalesReturnDatabaseTests
         Assert.Equal("PARTIALLY_RESOLVED", (await env.Run(s => s.CompleteInspectionAsync(r.Id, Token))).Status);
     }
     [RealDbFact]
+    public async Task Expired_goods_confirmed_as_store_fault_are_compensated_without_restock()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        var created = await env.Create(env.Line(3));
+        await env.Run(s => s.ApproveAsync(created.Id, Token));
+        await env.Run(s => s.ReceiveAsync(created.Id, Token));
+        var inspected = await env.Run(s => s.InspectAsync(created.Id, created.Items[0].Id,
+            new("EXPIRED", "Đã kiểm tra: cửa hàng giao hàng hết hạn.", StoreResponsible: true), Token));
+        Assert.Equal("STORE_FAULT", inspected.Items[0].ConditionStatus);
+        Assert.Equal("WRITE_OFF", inspected.Items[0].InventoryDisposition);
+        Assert.True(inspected.Items[0].ReturnValue > 0);
+    }
+
+    [RealDbFact]
+    public async Task Customer_cannot_request_counter_dropoff_but_staff_can_record_a_counter_return()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)], EvidenceImageUrl: Api.ReturnEvidenceFixture.Url), Token)));
+        var recorded = await env.Run(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token));
+        Assert.Equal("STORE_DROP_OFF", recorded.Collection!.Method);
+    }
+
+    [RealDbFact]
     public async Task Farmer_can_only_see_request_and_cancel_own_requested_returns()
     {
         await using var session = await RealDb.Session.StartAsync(); var own = await Prepare(session); var other = await Prepare(session);
-        var r = await own.My(s => s.CreateAsync(new(own.Order, [own.Line(3)]), Token));
+        var r = await own.My(s => s.CreateAsync(own.CustomerRequest(3), Token));
         Assert.Equal(own.FarmerUser, r.RequestedBy); Assert.Equal(own.Farmer, r.FarmerProfileId);
         Assert.Equal(r.Id, (await own.My(s => s.GetAsync(r.Id, Token))).Id);
         Assert.Contains((await own.My(s => s.ListAsync(new(), Token))).Items, i => i.Id == r.Id);
         await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.GetAsync(r.Id, Token)));
         await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.CancelAsync(r.Id, new("Wrong owner"), Token)));
         await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.ReturnableAsync(own.Order, Token)));
-        await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.CreateAsync(new(own.Order, [own.Line(1)]), Token)));
+        await Assert.ThrowsAsync<NotFoundException>(() => other.My(s => s.CreateAsync(own.CustomerRequest(1), Token)));
         var cancelled = await own.My(s => s.CancelAsync(r.Id, new("No longer needed"), Token)); Assert.Equal("CANCELLED", cancelled.Status);
-        var next = await own.My(s => s.CreateAsync(new(own.Order, [own.Line(3)]), Token)); await own.Run(s => s.ApproveAsync(next.Id, Token));
+        var next = await own.My(s => s.CreateAsync(own.CustomerRequest(3), Token)); await own.Run(s => s.ApproveAsync(next.Id, Token));
         await Assert.ThrowsAsync<BusinessRuleException>(() => own.My(s => s.CancelAsync(next.Id, new("Too late"), Token)));
     }
     [RealDbFact]
@@ -358,8 +414,10 @@ public class SalesReturnDatabaseTests
         Assert.All(farmerReturnable.Sources, source => Assert.Null(source.OriginalCogsUnitCost));
         Assert.Equal(staffReturnable.ReturnableBaseQuantity, farmerReturnable.ReturnableBaseQuantity);
 
-        var requested = await env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token));
+        var requested = await env.My(s => s.CreateAsync(env.CustomerRequest(3), Token));
         Assert.All(requested.Items, i => { Assert.Null(i.OriginalCogsUnitCost); Assert.Null(i.ReturnInventoryCostValue); });
+        await env.My(s => s.CancelAsync(requested.Id, new("Chuyển sang nhân viên lập phiếu tại quầy"), Token));
+        requested = await env.Create(env.Line(3));
         await env.Inspect(requested.Id); var completed = await env.Run(s => s.CompleteInspectionAsync(requested.Id, Token));
         Assert.All(completed.Items, i => { Assert.NotNull(i.OriginalCogsUnitCost); Assert.NotNull(i.ReturnInventoryCostValue); });
 
@@ -367,7 +425,7 @@ public class SalesReturnDatabaseTests
         Assert.Equal(completed.TotalReturnAmount, farmerView.TotalReturnAmount);
         Assert.All(farmerView.Items, i => { Assert.Null(i.OriginalCogsUnitCost); Assert.Null(i.ReturnInventoryCostValue); });
 
-        var next = await env.My(s => s.CreateAsync(new(env.Order, [env.Line(3)]), Token));
+        var next = await env.My(s => s.CreateAsync(env.CustomerRequest(3), Token));
         var cancelled = await env.My(s => s.CancelAsync(next.Id, new("Not needed"), Token));
         Assert.All(cancelled.Items, i => { Assert.Null(i.OriginalCogsUnitCost); Assert.Null(i.ReturnInventoryCostValue); });
     }

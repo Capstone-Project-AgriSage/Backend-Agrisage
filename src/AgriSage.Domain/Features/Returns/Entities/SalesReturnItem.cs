@@ -97,6 +97,18 @@ public sealed class SalesReturnItem : SoftDeletableChildEntity
 
     public bool IsAccepted => IsInspected && InventoryDisposition is InventoryDisposition.Restock or InventoryDisposition.WriteOff;
 
+    internal void AllocateInventoryCost(decimal value)
+    {
+        if (!IsAccepted) throw new DomainException("Only accepted goods can receive returned inventory cost.");
+        ReturnInventoryCostValue = Guard.UnitCost(value);
+    }
+
+    internal void AllocateReturnValue(decimal value)
+    {
+        if (IsInspected && !IsAccepted) throw new DomainException("Rejected goods cannot receive a return value.");
+        ReturnValue = Guard.NonNegativeMoney(value);
+    }
+
     // A pre-policy inspection must not silently count as a new store-responsibility decision.
     public bool RequiresCompensationReview => InventoryDisposition == InventoryDisposition.WriteOff
         && ConditionStatus is ReturnConditionStatus.Damaged or ReturnConditionStatus.Expired or ReturnConditionStatus.Unusable;

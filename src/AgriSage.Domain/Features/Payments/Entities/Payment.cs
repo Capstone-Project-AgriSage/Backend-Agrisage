@@ -125,6 +125,16 @@ public sealed class Payment : SoftDeletableEntity
 
     public decimal UnallocatedAmount => Amount - ActiveAllocations.Sum(a => a.AllocatedAmount);
 
+    public string? BankTransactionCode { get; private set; }
+
+    public void SetBankTransactionCode(string? code)
+    {
+        EnsureStatus(PaymentStatus.Pending);
+        if (PaymentMethod != PaymentMethod.BankTransfer) throw new DomainException("Only a bank transfer has a bank transaction code.");
+        BankTransactionCode = string.IsNullOrWhiteSpace(code) ? null : code.Trim().ToUpperInvariant();
+        if (BankTransactionCode?.Length > 150) throw new DomainException("Bank transaction code is too long.");
+    }
+
     public void SetBankTransferReference(string? reference)
     {
         EnsureStatus(PaymentStatus.Pending);

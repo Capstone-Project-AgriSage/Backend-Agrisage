@@ -16,6 +16,12 @@ public sealed class CheckoutRequestValidator : AbstractValidator<CheckoutRequest
         RuleFor(r => r.FulfillmentType).Must(v => EnumText.TryParse<FulfillmentType>(v, out _))
             .WithMessage("FulfillmentType must be PICKUP or DELIVERY.");
         RuleFor(r => r.Note).MaximumLength(1000);
+        RuleFor(r => r.CreditPlan!).SetValidator(new AgriSage.Application.Features.Credit.CreditPlanChoiceValidator()).When(r => r.CreditPlan is not null);
+        RuleFor(r => r.CreditPlan).Null().When(r => !EnumText.TryParse<SettlementType>(r.SettlementType, out var type) || type != SettlementType.Credit)
+            .WithMessage("Only a CREDIT order has a credit plan.");
+        // Since 2026-12-18 every credit order states how it is paid: no more interest-free debt without a plan.
+        RuleFor(r => r.CreditPlan).NotNull().When(r => EnumText.TryParse<SettlementType>(r.SettlementType, out var type) && type == SettlementType.Credit)
+            .WithMessage("Chọn cách trả cho đơn mua chịu.");
         RuleFor(r => r.AddressId).NotEqual(Guid.Empty);
         RuleFor(r => r.DeliveryAddress!).SetValidator(new DeliveryAddressRequestValidator()).When(r => r.DeliveryAddress is not null);
         RuleFor(r => r).Must(r => (r.AddressId is null) != (r.DeliveryAddress is null))

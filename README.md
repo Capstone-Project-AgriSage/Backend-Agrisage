@@ -246,9 +246,9 @@ Staff-facing (Bearer token): **read** = Admin, Store Owner, Sales, Delivery; **w
 
 | Endpoints | Purpose |
 |---|---|
-| `api/categories` (+ `/tree`, `/{id}/activate`, `/deactivate`) | Categories with parent/child tree |
-| `api/brands`, `api/active-ingredients` | Brands and active ingredients |
-| `api/units` | Units (reference data, read-only) |
+| `api/categories` (+ `/tree`, `/{id}/activate`, `/deactivate`) | Categories with parent/child tree; a blank `code` on create is made from the name (`Phân bón` → `PHAN-BON`, `-2` when taken) |
+| `api/brands`, `api/active-ingredients` | Brands and active ingredients; a brand's blank `code` is made from its name too |
+| `api/units` | Units (nine seeded; Admin / Store Owner add more with `POST`, the code is made from the name) |
 | `api/products` (+ `/{id}/status`, `/{id}/packagings`, `/{id}/ingredients`) | Products with packagings (exactly one base packaging, conversion 1) and ingredients |
 | `api/store-products` (+ `/mark-sellable`, `/mark-not-sellable`, `/activate`, `/deactivate`) | Products offered by the active store |
 

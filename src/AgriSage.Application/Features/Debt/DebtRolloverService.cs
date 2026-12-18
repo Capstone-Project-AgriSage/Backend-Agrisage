@@ -18,7 +18,8 @@ public sealed class DebtRolloverService(
     ICurrentUserService currentUser,
     CustomerWrites access,
     AuditTrail audit,
-    IDebtService debts) : IDebtRolloverService
+    IDebtService debts,
+    IDateTimeProvider clock) : IDebtRolloverService
 {
     public async Task<DebtEntryResponse> RolloverAsync(Guid entryId, DebtRolloverRequest request, CancellationToken token)
     {
@@ -43,7 +44,10 @@ public sealed class DebtRolloverService(
         // with closing a season; the target is read after it, so debt never moves into a season that has just been closed.
         await locks.LockStoreAsync(store, token);
         await locks.LockFarmerProfileAsync(farmer, token);
+        await db.AccrueInterestAsync(store, [farmer], clock.UtcNow, token);
         var entry = await db.DebtEntries.Include(e => e.Actions).SingleAsync(e => e.Id == entryId, token);
+        if (entry.PlanType is not (null or CreditPlanType.SeasonEnd))
+            throw new BusinessRuleException("Only a debt paid at the season end moves to another season; the store owner can change this due date.");
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
             ?? new StoreDebtPolicy(store);
 
@@ -59,6 +63,9 @@ public sealed class DebtRolloverService(
         // D5: the total extension from the original due date. Staff stay within it; the owner may go past it, but only by
         // confirming it.
         var exceeds = policy.ExceedsTotalExtension(entry.OriginalDueDate, target.PaymentDueDate);
+        var exceedsRollover = policy.ExceedsRolloverExtension(entry.DueDate, target.PaymentDueDate);
+        if (exceedsRollover && (!owner || !request.OverrideExtensionLimit))
+            throw new BusinessRuleException("The rollover exceeds the per-rollover extension limit; only the store owner can confirm an override.");
         if (exceeds && (!owner || !request.OverrideExtensionLimit))
         {
             throw new BusinessRuleException(owner
@@ -69,10 +76,11 @@ public sealed class DebtRolloverService(
         var before = new { entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount };
         var action = entry.Rollover(target.Id, target.PaymentDueDate, code, request.Note.Trim(), actor);
         db.DebtEntryActions.Add(action);
+        await db.ApproveOpenAsync(entry.Id, actor, clock.UtcNow, token);
         audit.Record("DEBT_ROLLOVER", "DEBT_ENTRY", entry.Id, store, before, new
         {
             entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount, entry.OriginalDueDate,
-            ReasonCode = EnumText.Format(code), OverrideExtensionLimit = exceeds, ActionId = action.Id,
+            ReasonCode = EnumText.Format(code), OverrideExtensionLimit = exceeds || exceedsRollover, ActionId = action.Id,
         }, request.Note.Trim());
         await db.SaveChangesAsync(token);
         await tx.CommitAsync(token);
@@ -127,6 +135,8 @@ public sealed class DebtRolloverService(
             {
                 throw new BusinessRuleException($"Season '{target.Code}' is closed; debt cannot move into it.");
             }
+
+            await db.AccrueInterestAsync(store, found.Select(e => e.FarmerProfileId).Distinct().ToList(), clock.UtcNow, token);
         }
 
         var ids = found.Select(e => e.Id).ToList();
@@ -143,12 +153,14 @@ public sealed class DebtRolloverService(
         foreach (var entry in entries.OrderBy(e => e.EntryNumber))
         {
             var exceeds = policy.ExceedsTotalExtension(entry.OriginalDueDate, target.PaymentDueDate);
+            var exceedsRollover = policy.ExceedsRolloverExtension(entry.DueDate, target.PaymentDueDate);
             var reason = entry.CollectionCropSeasonId != source.Id ? "NOT_IN_SEASON"
                 : entry.OutstandingAmount == 0 || entry.Status is DebtEntryStatus.Paid or DebtEntryStatus.Cancelled ? "NOTHING_OWED"
                 : entry.Status == DebtEntryStatus.Disputed ? "DISPUTED"
                 : target.PaymentDueDate <= entry.DueDate ? "NOT_LATER"
                 : !owner && !policy.StaffMayRollOver(entry.RolloverCount) ? "NEEDS_OWNER"
                 : exceeds && (!owner || !request.OverrideExtensionLimit) ? "EXCEEDS_TOTAL_EXTENSION"
+                : exceedsRollover && (!owner || !request.OverrideExtensionLimit) ? "EXCEEDS_ROLLOVER_EXTENSION"
                 : null;
             if (reason is not null)
             {
@@ -164,7 +176,7 @@ public sealed class DebtRolloverService(
             audit.Record("DEBT_ROLLOVER", "DEBT_ENTRY", entry.Id, store, before, new
             {
                 entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount, entry.OriginalDueDate,
-                ReasonCode = EnumText.Format(code), OverrideExtensionLimit = exceeds, ActionId = action.Id, SeasonRollover = source.Id,
+                ReasonCode = EnumText.Format(code), OverrideExtensionLimit = exceeds || exceedsRollover, ActionId = action.Id, SeasonRollover = source.Id,
             }, note);
         }
 

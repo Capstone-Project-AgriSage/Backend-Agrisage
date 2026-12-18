@@ -72,13 +72,28 @@ public class DeliveryDatabaseTests
             new OrderConfirmer(Context, Locks, new StubOrderSettlementGuard(), Data.User, _clock, Audit), OrderQueries, _clock,
             _errors, Audit);
 
-        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit, new OrderPrepaymentLedger(Context));
+        public DeliveryService Deliveries => new(Context, Access, Queries, Locks, _clock, _errors, Audit, new OrderPrepaymentLedger(Context), new FulfillmentPostingService(Context, Locks,
+            new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
+            new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit)));
 
         public DeliveryAttemptService Attempts => new(Context, Access, Queries, new DeliveryProofUrls(new FakeStorage()),
             new FulfillmentPostingService(Context, Locks, new StubFulfillmentFinancialPosting(new OrderPrepaymentLedger(Context)),
                 new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit)),
             Locks, _clock, Audit,
-            new AgriSage.Application.Features.Exchanges.ExchangeCashHandover(Context, Locks, Audit, new DeliveryProofUrls(new FakeStorage())));
+            new AgriSage.Application.Features.Exchanges.ExchangeCashHandover(Context, Locks, Audit, new DeliveryProofUrls(new FakeStorage())),
+            OneTrip());
+
+        // One-trip exchange step of the attempt (unused by these deliveries, which carry no exchange).
+        private AgriSage.Application.Features.Exchanges.ExchangeOneTrip OneTrip()
+        {
+            var sources = new AgriSage.Application.Features.Returns.ReturnSources(Context);
+            var queries = new AgriSage.Application.Features.Returns.SalesReturnQueries(Context, sources, _clock);
+            var returns = new AgriSage.Application.Features.Returns.SalesReturnService(Context, Locks, Data.User, _clock, Audit, queries, sources,
+                new AgriSage.Application.Features.Debt.DebtReturnPosting(Context, Locks, _clock, Audit));
+            var canceller = new OrderCanceller(Context, Locks, new StubOrderSettlementGuard(),
+                new OrderPaymentCancellation(Context, Locks, new FakePaymentGateway(), _clock, Audit));
+            return new(Context, Locks, _clock, Audit, queries, returns, canceller, new DeliveryProofUrls(new FakeStorage()));
+        }
 
         public DeliveryIncidentService Incidents => new(Context, Access, new DeliveryProofUrls(new FakeStorage()), Locks, _clock, Audit,
             new StockAdjustmentPosting(Context, _clock), Data.User);
@@ -86,6 +101,8 @@ public class DeliveryDatabaseTests
         public MyDeliveryService Mine => new(Context, new CurrentFarmer(Context, Data.User), Queries);
 
         public DeliveryReportService Report => new(Context);
+
+        public DeliveryPreparationService Preparation => new(Context, Access, Locks, _clock, Audit, Queries, null);
     }
 
     private sealed record Setup(
@@ -110,11 +127,20 @@ public class DeliveryDatabaseTests
 
     private static readonly DeliveryAddressRequest Address = new("Nguyen Van A", "0901234567", "Ap 3", "Can Tho");
 
-    // A confirmed DELIVERY order of `bottles` bottles (walk-in unless a Farmer is given); stock reserved FEFO.
+    // A registered Farmer the session sells to; the session stays the store owner. Walk-in buyers cannot order delivery.
+    private static async Task<Guid> BuyerAsync(Setup s)
+    {
+        var farmer = await s.Env.Data.ActAsNewFarmerAsync();
+        s.Env.Data.ActAsStaff();
+        return farmer.ProfileId;
+    }
+
+    // A confirmed DELIVERY order of `bottles` bottles (for a new Farmer unless one is given); stock reserved FEFO.
     private static async Task<OrderResponse> ConfirmedOrderAsync(Setup s, long bottles, Guid? farmerProfileId = null)
     {
+        farmerProfileId ??= await BuyerAsync(s);
         var order = await s.Env.Orders.CreateAsync(
-            new CreateCounterOrderRequest(farmerProfileId is null ? "WALK_IN" : "REGISTERED", "FULL_PAYMENT", "DELIVERY",
+            new CreateCounterOrderRequest("REGISTERED", "FULL_PAYMENT", "DELIVERY",
                 [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, bottles)], farmerProfileId,
                 DeliveryAddress: Address),
             Token);
@@ -172,8 +198,8 @@ public class DeliveryDatabaseTests
         await using var session = await RealDb.Session.StartAsync();
         var s = await PrepareAsync(session);
         var pending = await s.Env.Orders.CreateAsync(
-            new CreateCounterOrderRequest("WALK_IN", "FULL_PAYMENT", "DELIVERY",
-                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 2)], DeliveryAddress: Address), Token);
+            new CreateCounterOrderRequest("REGISTERED", "FULL_PAYMENT", "DELIVERY",
+                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 2)], await BuyerAsync(s), DeliveryAddress: Address), Token);
 
         await Assert.ThrowsAsync<BusinessRuleException>(() =>
             s.Env.Deliveries.CreateAsync(new CreateDeliveryRequest(pending.Id, [new(pending.Items.Single().Id, 2)]), Token));
@@ -246,7 +272,7 @@ public class DeliveryDatabaseTests
 
         s.Env.Data.ActAs(s.Driver.UserId, "DELIVERY_STAFF");
         var first = await s.Env.Attempts.StartAsync(delivery.Id, new(), Token);
-        await Assert.ThrowsAsync<DomainException>(() => s.Env.Attempts.StartAsync(delivery.Id, new(), Token)); // one in progress
+        Assert.Equal(first.Id, (await s.Env.Attempts.StartAsync(delivery.Id, new(), Token)).Id);
         Assert.Equal(20L, first.Items.Single().AttemptedBaseQuantity);
 
         var afterFirst = await s.Env.Attempts.CompleteAsync(delivery.Id, first.Id, Delivered(first, 18) with { FailureReasonCode = "customer_absent" }, Token);
@@ -260,7 +286,7 @@ public class DeliveryDatabaseTests
         Assert.Equal(StockMovementType.Sale, movement.MovementType);
         Assert.Equal(delivery.Id, movement.DeliveryId);
         Assert.Equal("PARTIALLY_FULFILLED", (await new OrderQueries(s.Env.Data.Context).GetAsync(order.Id, Token)).Status);
-        Assert.Equal((12L, 2L), await s.Env.Data.BalanceAsync(s.EarlyLot)); // 30 - 18 on hand, 2 still reserved
+        Assert.Equal((10L, 0L), await s.Env.Data.BalanceAsync(s.EarlyLot)); // all 20 already issued at dispatch
 
         s.Env.Data.ActAsStaff();
         await s.Env.Deliveries.DispatchAsync(delivery.Id, Token);
@@ -313,9 +339,11 @@ public class DeliveryDatabaseTests
         Assert.Equal("RETRY_PENDING", after.Status);
         Assert.Equal("FAILED", after.Attempts.Single().Status);
         Assert.Null(after.Attempts.Single().SaleStockMovementId);
-        Assert.False(await s.Env.Data.Context.StockMovements.AsNoTracking().AnyAsync(m => m.OrderId == order.Id, Token));
-        Assert.Equal((12L, 5L), await s.Env.Data.BalanceAsync(s.EarlyLot));
-        Assert.Equal("CONFIRMED", (await new OrderQueries(s.Env.Data.Context).GetAsync(order.Id, Token)).Status);
+        Assert.Equal(1, await s.Env.Data.Context.StockMovements.AsNoTracking().CountAsync(m => m.OrderId == order.Id, Token));
+        Assert.Equal(delivery.IssueStockMovementId, (await s.Env.Data.Context.StockMovements.AsNoTracking()
+            .SingleAsync(m => m.OrderId == order.Id, Token)).Id);
+        Assert.Equal((7L, 0L), await s.Env.Data.BalanceAsync(s.EarlyLot));
+        Assert.Equal("OUT_FOR_DELIVERY", (await new OrderQueries(s.Env.Data.Context).GetAsync(order.Id, Token)).Status);
     }
 
     [RealDbFact]
@@ -398,6 +426,7 @@ public class DeliveryDatabaseTests
         await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Incidents.ResolveAsync(delivery.Id, incident.Id, new("WRITE_OFF"), Token));
         await Assert.ThrowsAsync<DomainException>(() => s.Env.Incidents.ResolveAsync(delivery.Id, incident.Id, new("RETRY_DELIVERY"), Token));
 
+        await s.Env.Preparation.ReceiveRemainderAsync(delivery.Id, new("Nhận lại chai hỏng", true), Token);
         var resolved = await s.Env.Incidents.WriteOffAsync(delivery.Id, incident.Id, new WriteOffIncidentRequest(), Token);
         Assert.Equal(("RESOLVED", "REPLACE_GOODS"), (resolved.Status, resolved.ResolutionType));
         var movement = await s.Env.Data.Context.StockMovements.AsNoTracking().Include(m => m.Items)
@@ -412,7 +441,7 @@ public class DeliveryDatabaseTests
         await Assert.ThrowsAsync<DomainException>(() => s.Env.Incidents.ResolveAsync(delivery.Id, other.Id, new("NO_ACTION"), Token)); // note required
         await s.Env.Incidents.ResolveAsync(delivery.Id, other.Id, new("NO_ACTION", "Thùng móp nhẹ, hàng bên trong còn tốt"), Token);
 
-        Assert.Equal("OUT_FOR_DELIVERY", (await s.Env.Deliveries.DispatchAsync(delivery.Id, Token)).Status);
+        delivery = await DispatchedAsync(s, order.Id, order.Items.Single().Id, 1);
         s.Env.Data.ActAs(s.Driver.UserId, "DELIVERY_STAFF");
         var last = await s.Env.Attempts.StartAsync(delivery.Id, new(), Token);
         Assert.Equal("DELIVERED", (await s.Env.Attempts.CompleteAsync(delivery.Id, last.Id, Delivered(last, 1), Token)).Status);
@@ -441,6 +470,7 @@ public class DeliveryDatabaseTests
         s.Env.Data.ActAsStaff();
         await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Incidents.WriteOffAsync(delivery.Id, first.Id,
             new WriteOffIncidentRequest(BaseQuantity: 2), Token)); // the incident says 1
+        await s.Env.Preparation.ReceiveRemainderAsync(delivery.Id, new("Nhận lại hàng để kiểm tra", true), Token);
         var written = await s.Env.Incidents.WriteOffAsync(delivery.Id, first.Id, new WriteOffIncidentRequest(), Token);
         Assert.Equal("WRITE_OFF", written.ResolutionType);
         Assert.Equal((5L, 5L), await s.Env.Data.BalanceAsync(s.EarlyLot));
@@ -452,7 +482,9 @@ public class DeliveryDatabaseTests
 
         // One base unit is still missing from the delivery: no trip until the lots are changed.
         await Assert.ThrowsAsync<DomainException>(() => s.Env.Deliveries.DispatchAsync(delivery.Id, Token));
-        await s.Env.Deliveries.ChangeLotsAsync(delivery.Id, item.Id, new ChangeLotsRequest([new(s.EarlyLot, 4), new(s.LateLot, 2)]), Token);
+        delivery = await s.Env.Deliveries.CreateAsync(new(order.Id, [new(order.Items.Single().Id, 6,
+            Lots: [new(s.EarlyLot, 4), new(s.LateLot, 2)])]), Token);
+        await s.Env.Deliveries.AssignAsync(delivery.Id, new(s.Driver.UserId), Token);
         Assert.Equal((50L, 2L), await s.Env.Data.BalanceAsync(s.LateLot));
         Assert.Equal("OUT_FOR_DELIVERY", (await s.Env.Deliveries.DispatchAsync(delivery.Id, Token)).Status);
     }
@@ -493,7 +525,7 @@ public class DeliveryDatabaseTests
         await Assert.ThrowsAsync<BusinessRuleException>(() => s.Env.Deliveries.DispatchAsync(delivery.Id, Token));
         await Assert.ThrowsAsync<BusinessRuleException>(() =>
             s.Env.Incidents.ResolveAsync(delivery.Id, limit.Id, new("CANCEL_REMAINDER", "Khách không nhận nữa"), Token));
-        await s.Env.Deliveries.CancelAsync(delivery.Id, new("Khách không nhận nữa"), Token);
+        await s.Env.Preparation.ReceiveRemainderAsync(delivery.Id, new("Khách không nhận nữa", true), Token);
         Assert.Equal("CANCEL_REMAINDER",
             (await s.Env.Incidents.ResolveAsync(delivery.Id, limit.Id, new("CANCEL_REMAINDER", "Khách không nhận nữa"), Token)).ResolutionType);
     }
@@ -505,8 +537,8 @@ public class DeliveryDatabaseTests
         await using var session = await RealDb.Session.StartAsync();
         var s = await PrepareAsync(session);
         var order = await s.Env.Orders.CreateAsync(
-            new CreateCounterOrderRequest("WALK_IN", "FULL_PAYMENT", "DELIVERY",
-                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 4)], DeliveryAddress: Address), Token);
+            new CreateCounterOrderRequest("REGISTERED", "FULL_PAYMENT", "DELIVERY",
+                [new OrderItemRequest(s.Product.StoreProductId, s.Product.BottleId, 4)], await BuyerAsync(s), DeliveryAddress: Address), Token);
         order = await s.Env.Confirmation.ConfirmAsync(order.Id, Token);
         var delivery = await s.Env.Deliveries.CreateAsync(new CreateDeliveryRequest(order.Id, [new(order.Items.Single().Id, 4)]), Token);
         await s.Env.Deliveries.AssignAsync(delivery.Id, new(s.Driver.UserId), Token);

@@ -19,7 +19,7 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
 
     public async Task<StockDisposalView> CreateAsync(CreateStockDisposalRequest request, CancellationToken token)
     {
-        var actor = await InventoryActors.RequireManagerAsync(user, permissions, "STOCK_ADJUSTMENTS.CREATE", token);
+        var actor = await InventoryActors.RequireManagerAsync(user, permissions, "STOCK_DISPOSALS.CREATE", token);
         if (request.InventoryLotId == Guid.Empty || request.OperationKey == Guid.Empty || request.QuantityBase <= 0
             || !StockDisposalReasons.IsValid(request.ReasonCode) || request.Note?.Length > 1000)
             throw new BusinessRuleException("Thông tin phiếu xuất hủy không hợp lệ.");
@@ -82,7 +82,7 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
 
     public async Task<StockDisposalView> CancelAsync(Guid id, CancellationToken token)
     {
-        var actor = await InventoryActors.RequireManagerAsync(user, permissions, "STOCK_ADJUSTMENTS.CREATE", token);
+        var actor = await InventoryActors.RequireManagerAsync(user, permissions, "STOCK_DISPOSALS.CREATE", token);
         var store = await ActiveStore.GetIdAsync(context, token);
         await using var tx = await context.BeginTransactionAsync(token);
         await locks.LockStoreAsync(store, token);

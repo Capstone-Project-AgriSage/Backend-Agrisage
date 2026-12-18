@@ -6,14 +6,14 @@ using FluentValidation;
 namespace AgriSage.Application.Features.Credit;
 
 // A credit limit (a Farmer's own, or a tier's default) is money from 0 to FarmerCreditProfile.MaxCreditLimit with at most
-// two decimals. The same rule and message serve every request that sets one, the customer form included.
+// whole dong. The same rule and message serve every request that sets one, the customer form included.
 internal static class CreditMoney
 {
     internal static bool Valid(decimal value) =>
-        value >= 0 && value <= FarmerCreditProfile.MaxCreditLimit && decimal.Round(value, 2) == value;
+        value >= 0 && value <= FarmerCreditProfile.MaxCreditLimit && AgriSage.Domain.Common.CostRounding.IsMoney(value);
 
     internal static readonly string Message = string.Create(CultureInfo.InvariantCulture,
-        $"The credit limit must be between 0 and {FarmerCreditProfile.MaxCreditLimit:#,0} VND, with at most two decimals.");
+        $"The credit limit must be between 0 and {FarmerCreditProfile.MaxCreditLimit:#,0} VND, in whole dong.");
 }
 public sealed class CreateCustomerCreditRequestValidator : AbstractValidator<CreateCustomerCreditRequest>
 {
@@ -39,6 +39,8 @@ public sealed class CustomerCreditStatusRequestValidator : AbstractValidator<Cus
 }
 public sealed class CreditTierRequestValidator : AbstractValidator<CreditTierRequest>
 {
+    internal const string RateMessage = "The interest rate must be between 0 and 1.64 percent a month, with at most two decimals.";
+
     public CreditTierRequestValidator()
     {
         RuleFor(r => r.Code).NotEmpty().MaximumLength(30);
@@ -46,6 +48,11 @@ public sealed class CreditTierRequestValidator : AbstractValidator<CreditTierReq
         RuleFor(r => r.Description).MaximumLength(500);
         RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.DefaultPaymentTermDays).InclusiveBetween(0, DebtLimits.MaxTermDays);
+        RuleFor(r => r.InterestFreeMonths).InclusiveBetween(CreditTerms.MinInterestFreeMonths, CreditTerms.MaxInterestFreeMonths);
+        RuleFor(r => r.InterestRates!.MonthlyInterestRate).Must(v => v is null || CreditTerms.IsRate(v.Value))
+            .When(r => r.InterestRates is not null).OverridePropertyName("interestRates.monthlyInterestRate").WithMessage(CreditTierRequestValidator.RateMessage);
+        RuleFor(r => r.InterestRates!.OverdueMonthlyRate).Must(v => v is null || CreditTerms.IsRate(v.Value))
+            .When(r => r.InterestRates is not null).OverridePropertyName("interestRates.overdueMonthlyRate").WithMessage(CreditTierRequestValidator.RateMessage);
     }
 }
 public sealed class UpdateCreditTierRequestValidator : AbstractValidator<UpdateCreditTierRequest>
@@ -56,5 +63,10 @@ public sealed class UpdateCreditTierRequestValidator : AbstractValidator<UpdateC
         RuleFor(r => r.Description).MaximumLength(500);
         RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);
         RuleFor(r => r.DefaultPaymentTermDays).InclusiveBetween(0, DebtLimits.MaxTermDays);
+        RuleFor(r => r.InterestFreeMonths).InclusiveBetween(CreditTerms.MinInterestFreeMonths, CreditTerms.MaxInterestFreeMonths);
+        RuleFor(r => r.InterestRates!.MonthlyInterestRate).Must(v => v is null || CreditTerms.IsRate(v.Value))
+            .When(r => r.InterestRates is not null).OverridePropertyName("interestRates.monthlyInterestRate").WithMessage(CreditTierRequestValidator.RateMessage);
+        RuleFor(r => r.InterestRates!.OverdueMonthlyRate).Must(v => v is null || CreditTerms.IsRate(v.Value))
+            .When(r => r.InterestRates is not null).OverridePropertyName("interestRates.overdueMonthlyRate").WithMessage(CreditTierRequestValidator.RateMessage);
     }
 }

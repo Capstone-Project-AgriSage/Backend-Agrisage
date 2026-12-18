@@ -3,17 +3,91 @@
 Version 2.1 — 2026-11-03 (debt policy, owner-only actions; see the two sections below). Version 2.0 — 2026-10-03.
 Conventions, shared shapes, interfaces and ownership rules: [README.md](README.md).
 
-### Debt policy (approved by the mentor, 2026-11-03)
+### Debt policy (2026-11-03, changed 2026-12-15)
 
-- **The system never blocks or limits a customer's credit on its own. Every credit suspension or block is done by the
-  store owner, with a reason.** ("Hệ thống không bao giờ tự khóa hay tự hạn chế tín dụng của khách. Mọi việc khóa
-  hoặc ngưng tín dụng đều do Chủ thực hiện và có ghi lý do.")
-- No late fee, penalty or interest (rule 24). Overdue only drives reminders and the owner's follow-up.
+- **Overdue debt refuses new credit** (`OVERDUE_DEBT`) once an undisputed debt is overdue for more than the policy's
+  `overdueCreditBlockDays` (default 7, 0 = from the first day), until that part is paid. The store owner may let one order
+  through with a reason (2026-12-18, section "Credit plan review" below). Buying with payment now stays possible. The credit *status* is still changed only by the store owner, with a reason.
+- **Debts of an order with a credit plan bear interest** (rule 24, section "Credit plans and interest" below). Debts without a
+  plan bear none.
 - Debt is repaid by crop season; extensions are allowed; forgiving debt ("xóa nợ") is a real forgiveness, recorded with
   a reason, never a deleted row. The crop-season design is pending (F3.7, F3.8+): until it ships, the due date is the
   credit-tier term (F-D2 below).
-- Overdue debt still counts against the credit limit (the limit is set by the owner). An order above the available
-  credit is refused as `INSUFFICIENT_CREDIT` with `availableCredit`, never as an overdue or locked customer.
+- All debt, interest included, counts against the credit limit (the limit is set by the owner). An order above the available
+  credit is refused as `INSUFFICIENT_CREDIT` with `availableCredit`; when debt is overdue too, the reason is `OVERDUE_DEBT`.
+
+### Credit plans and interest (2026-12-15)
+
+Migrations `CreditPlanLedger`, `EvenMonthlyInterest`. An order stores the plan and rates the customer accepted (`orders.credit_*`).
+
+- **Quote:** `POST /api/me/credit-plans/quote` (FARMER, `MY_CREDIT.READ`) and `POST /api/customers/{id}/credit-plans/quote`
+  (Operate, `CREDIT.CHECK`), body `{ amount }` (whole VND > 0). Returns the rates, the free months of the customer's tier,
+  `termsKey`, the credit check (`eligible, reasonCode, availableCredit, overdueAmount`) and `plans[]`: `plan, installments,
+  available, unavailableReason (AMOUNT_TOO_SMALL | NO_OPEN_SEASON), totalInterest, totalAmount, payments[{number, dueDate,
+  principal, interest, total}], season`. Payments are those of goods received today and paid on time.
+- **Order:** `creditPlan: { plan, installments?, termsAccepted, termsKey }` on `POST /api/me/orders`, `POST /api/orders` and
+  `POST /api/counter-sales/checkout` (inside `order`). Only for `CREDIT`. `termsAccepted` must be true (`400`). The server applies
+  its own rates; `422` with `errors.creditPlan` = `TERMS_CHANGED` (show a new quote), `AMOUNT_TOO_SMALL` or `NO_OPEN_SEASON`.
+  Since 2026-12-18 `creditPlan` is required on every `CREDIT` order (`400` "Chọn cách trả cho đơn mua chịu."); the web, the app
+  and the counter screen all send it.
+- `OrderResponse.creditPlan`: the accepted terms, `acceptedAt`, `acceptedBy` and the expected `payments` (empty once goods were
+  received: the debts are the schedule). `expectedDueDate` is then the first payment's date.
+- **Received once:** an order with a plan needs one delivery note for all its goods (`422` otherwise). A failed attempt may be
+  retried. When the customer takes a part, the debt is for that part, the rest is cancelled (order `PARTIALLY_CANCELLED`), its
+  stock and credit are released, unused prepayment is refunded, and the note cannot be dispatched again: the driver's goods
+  come back with `receive-remainder` as free stock. FULL_PAYMENT, COD and orders without a plan keep several deliveries.
+- The replacement order of an exchange whose difference is added to debt takes over the original order's terms.
+
+- On receipt an order with a plan gets one debt entry per payment: `END_OF_MONTH` 1, `INSTALLMENTS` 2–12, `SEASON_END` 1. A
+  prepayment is taken off first. A payment is never below 100,000 d of principal: fewer instalments are made when needed. Goods
+  received after the season's due date are paid at the end of the month.
+- `interest` on `DebtEntryListItem` / `DebtEntryResponse`: `planType, installmentNumber, installmentCount, receivedOn,
+  principalOutstanding, interestOutstanding, overdueInterestOutstanding, interestAmount, overdueInterestAmount, upcomingInterest`.
+  `upcomingInterest` is not owed yet: what the payment will still get by its due date when everything is paid on time, so
+  `outstandingAmount + upcomingInterest` is due on `dueDate`. The interest months of a purchase all cost the same.
+  `outstandingAmount` is the sum of the three outstanding parts; `originalAmount` is principal only, so
+  `originalAmount + interestAmount + overdueInterestAmount = totalPaid + reducedAmount + outstandingAmount`.
+- `DebtTransactionResponse` adds `principalDelta, interestDelta, overdueInterestDelta` (their sum is `amountDelta`) and the types
+  `INTEREST`, `OVERDUE_INTEREST`. The dashboard adds `principalOutstanding, interestOutstanding, overdueInterestOutstanding`;
+  `GET /api/debt-entries/summary` adds those three and `interestAmount, overdueInterestAmount`.
+- A repayment takes the earliest due entry first, and within it interest before principal. A return reduces principal only;
+  interest already charged stays. A disputed entry bears no interest while disputed. Rollover only for `SEASON_END` and debts
+  without a plan (`422` otherwise).
+
+### Credit plan review (2026-12-18)
+
+Migration `CreditPlanReview` (additive only). Follows the review of the credit plans after the first defense.
+
+- **Season end = pay any time, final date at season end.** No new behaviour: partial payments were always allowed. Interest stays
+  monthly: a month that has begun is charged whole. The terms say so, and that a return lowers the principal only (interest
+  already charged is not refunded).
+- **Prepay preview:** `GET /api/debt-entries/{id}/prepay-preview?amount=` (Operate, `DEBT.READ`) and
+  `GET /api/me/debt-entries/{id}/prepay-preview?amount=` (FARMER, own entry, `MY_DEBT.READ`). `amount` whole VND, 1..outstanding
+  (`422` otherwise). Returns `entryId, amount, toInterest, toPrincipal, upcomingInterestBefore, upcomingInterestAfter,
+  interestSaved`: the amount pays interest first, and `interestSaved` is the monthly interest the purchase no longer gets by its
+  due dates (0 for `END_OF_MONTH`). Read only.
+- **Rates per credit tier:** `interestRates: { monthlyInterestRate, overdueMonthlyRate }` on create/update of a credit tier and
+  on the response (`credit_tiers.monthly_interest_rate`, `overdue_monthly_rate`, % a month, 0..1.64, null = the store's rate,
+  0 = no interest). Left out on update keeps the saved rates. The quote and new orders use the tier's rates first.
+- **Waive interest:** `POST /api/debt-entries/{id}/waive-interest` (Manage, owner only, `DEBT.ADJUST`), body as an adjustment
+  `{ amount, reason, reasonCode?, operationKey? }`. At most the unpaid interest of the entry (in-term + late; `422` with
+  `errors.amount = ["MORE_THAN_INTEREST"]`). Recorded as an action `WAIVE_INTEREST` with a ledger transaction.
+- **Block after X days and owner exception:** `store_debt_policies.overdue_credit_block_days` (0..365, default 7) on
+  `GET/PUT /api/debt-policy` as `overdueCreditBlockDays`. The quote returns `overdueCreditBlockDays`. A counter order
+  (`POST /api/orders`, `POST /api/counter-sales/checkout`) may send `overdueCreditReason` (max 1000, `CREDIT` only): only
+  STORE_OWNER or ADMIN (`403` for staff); the order then records `overdue_credit_allowed_by/_at/_reason`, and the check at
+  creation and at confirmation skips `OVERDUE_DEBT` for that order only. Credit limit and status are still checked.
+- **Reschedule instalments:** `POST /api/debt-entries/{id}/reschedule` (Manage, owner only, `DEBT.DUE_DATE`), body
+  `{ months (1-3), chargeInterest, reason, reasonCode }`; `reasonCode` must be a hardship code (as for a rollover). Only for an
+  `INSTALLMENTS` purchase with no unpaid disputed payment: every unpaid payment of the purchase moves `months` later. With
+  `chargeInterest = false` each payment earns no monthly interest after its own due date before the move
+  (`debt_entries.interest_ends_on`), so the purchase costs the interest of the original schedule; late interest after the
+  new due dates still applies. Audit `DEBT_RESCHEDULE`.
+- **New-debt notice of a plan:** the `DEBT_CREATED` notice of an order with a plan names the amount and order, and either the
+  due date and entry number (one payment) or "trả N kỳ, kỳ đầu hạn …" (several); before, it fell back to the generic text.
+- **Notices of the owner's actions:** waiving interest (audit `DEBT_WAIVE_INTEREST`, notice type `DEBT_REDUCED`) names the interest
+  waived and what is still owed; a reschedule (`DEBT_RESCHEDULE`, type `DEBT_DUE_DATE_CHANGED`) names the order, the months, the
+  nearest new due date and whether the added months bear interest. Both go to the Farmer.
 
 ### Input limits (2026-12-01)
 
@@ -51,9 +125,8 @@ grantable; such grants have no effect.
   confirming/reserving. Drafts remain editable and consume no credit; only confirmed commitments reserve.
 - Existing credit administration routes remain authoritative. Term selection uses `creditTierId`;
   AllowCreditPurchase is derived from profile/customer/account ACTIVE status.
-- Overdue debt (Vietnam dates) is reported in `hasOverdueDebt` / `overdueAmount` but never refuses credit by itself
-  (debt policy above). The former `Credit:BlockCreditWhenOverdue` switch and the `OVERDUE_DEBT` reason were removed
-  on 2026-11-03.
+- Overdue debt (Vietnam dates) is reported in `hasOverdueDebt` / `overdueAmount` and, unless disputed, refuses credit with
+  reason `OVERDUE_DEBT` (since 2026-12-15, debt policy above).
 - All exposure/ledger changes lock FarmerProfile first (also used by customer administration), then
   read profile/account/reservations. Shared steps never save. One debt per successful stock movement,
   protected by a filtered unique index, retains partial delivery/pickup support.
@@ -83,7 +156,7 @@ Conventions specific to L3:
 - Every money-changing action (credit limit or tier change, debt adjust/cancel/manual entry) writes an
   `audit_logs` row.
 - Overdue is **derived**, never stored: `isOverdue = dueDate < today (Vietnam) and outstanding > 0`,
-  `overdueDays = today − dueDate`. No interest or penalty (rule 24).
+  `overdueDays = today − dueDate`. Interest only for debts with a credit plan (rule 24).
 
 ---
 
@@ -171,12 +244,13 @@ Needs the migration `CustomerGroupDefaultCreditTier` (task F0.2, design §35.20)
 | Method | Route | Roles | Body |
 |---|---|---|---|
 | GET | `/api/credit-tiers` (+ `/{id}`) | Operate | query: `isActive`, `search`, paging |
-| POST | `/api/credit-tiers` | Manage | `{ code, name, description?, defaultCreditLimit, defaultPaymentTermDays }` |
+| POST | `/api/credit-tiers` | Manage | `{ code, name, description?, defaultCreditLimit, defaultPaymentTermDays, interestFreeMonths? }` |
 | PUT | `/api/credit-tiers/{id}` | Manage | same without `code` |
 | POST | `/api/credit-tiers/{id}/activate`, `/deactivate` | Manage | — |
 
 `CreditTierResponse`: `id, code, name, description, defaultCreditLimit, defaultPaymentTermDays, isActive,
-profileCount, groups [{id, code, name}]`. Code unique per store; values ≥ 0; `defaultCreditLimit` at most 500,000,000 VND. Changing a tier never changes
+profileCount, groups [{id, code, name}], interestFreeMonths`. `interestFreeMonths` is 1–3 (2026-12-15): a new tier
+without it gets 1, an update without it keeps the saved value. Code unique per store; values ≥ 0; `defaultCreditLimit` at most 500,000,000 VND. Changing a tier never changes
 existing profiles' limits (the profile is authoritative, design §44) nor confirmed orders' terms (snapshot).
 Deactivating a tier that is still the default tier of a group → 422 (unlink it first).
 
@@ -449,6 +523,17 @@ MyCurrentCropSeasonResponse {
 
 ## 8c. F3.12 — Store debt policy (new, 2026-11-03)
 
+**2026-12-09 user-approved extension:** the GET response and PUT request also carry
+`maxExtensionDaysPerRollover: int|null` (1–1095; null = no per-rollover cap) and
+`creditSuspensionWarningDays: int|null` (1–365; null = no extra warning threshold).
+Existing policies and omitted fields default to null for compatibility. Both values are versioned and audited.
+The per-rollover cap compares the target season's due date with the entry's current due date, in both single and
+season rollovers (including dry runs). Staff cannot exceed it; the owner can explicitly confirm
+`overrideExtensionLimit: true`, as for the total cap. Bulk skips use `EXCEEDS_ROLLOVER_EXTENSION`.
+The warning threshold adds unpaid, undisputed entries to **Cần quyết định** once overdue by that many Vietnam
+calendar days (or earlier through N5 / rollover-count rules). It never suspends credit automatically;
+the owner decides, as explicitly confirmed by the user. No fee or penalty is introduced.
+
 One policy per store (`store_debt_policies`): the default grace of new seasons (CS-05), reminder offsets (CS-09, D10),
 rollover limits (CS-08, D5), the on-time seasons before suggesting a higher limit (CS-14) and the optional term cap (D4).
 A store that has not saved one reads the documented defaults (`isDefault: true`, `version: 0`); the first save creates
@@ -478,6 +563,9 @@ UpdateDebtPolicyRequest {
   `maxCreditTermDays` null (off) or ≥ 1; `maxTotalExtensionDays ≥ 1` (required, default 365); `reason` ≤ 1000.
 - `version` is the one last read. The first save also needs `version: 0` and returns `version: 1` when a value
   changed, so an editor still holding the default gets `409`. Saving the same values changes nothing and is not audited.
+- `monthlyInterestRate` (default 1) and `overdueMonthlyRate` (default 1.5), 2026-12-15: percent per month, 0–1.64 with at
+  most two decimals. In the response always; optional in the request, where an omitted rate keeps the saved one. They are
+  offered to new credit purchases only. Schedules and interest are computed in `CreditTerms` / `CreditInterest` (Domain).
 - Changing `defaultGraceDays` only proposes the grace of seasons created later; existing seasons keep theirs.
 - Audited as `DEBT_POLICY_CHANGED` (`STORE_DEBT_POLICY`, old and new values, optional reason).
 
@@ -733,8 +821,8 @@ from are stored with the entry (`due_basis`, D17): rule, season id/code, harvest
 cap (when it applied), delivery day, `lateForSeason`; later changes of the season or the tier never move an existing debt.
 
 **Credit check** `POST /api/customers/{id}/credit-eligibility` adds `expectedCropSeason` (`{ id, code, name }|null`),
-`expectedDueDate` and `dueRule` (the estimate as if delivered today; `null` without a credit tier). Overdue debt still never
-refuses credit (CS-10).
+`expectedDueDate` and `dueRule` (the estimate as if delivered today; `null` without a credit tier). Overdue debt
+refuses credit since 2026-12-15 (it did not under CS-10).
 
 **Manual debt** `POST /api/customers/{id}/debt/manual-entries` adds optional `cropSeasonId`. With a season (open, of this
 store) the debt belongs to it (origin = collection) and `dueDate` may be left out: it takes the season's due date (cap
@@ -846,3 +934,18 @@ Seasonal-rule write/response add optional `cropSeasonId`. When selected, the ser
 calendar dates from that store's open crop season, linking via its existing `seasonalRuleId` in the same transaction.
 Only one rule may be linked to a season; closed seasons cannot be linked or detached. Legacy unlinked rules remain editable.
 Updating a crop season synchronizes the calendar of its linked inventory rule; debt windows and due-date policy remain independent.
+
+
+## Local remediation contract — 2026-12-08
+
+Approved by the debt audit remediation task: POST cash payment, bank debt receipt and manual debt entry require a non-empty UUID in `Idempotency-Key` or `operationKey`. If both are supplied they must agree. Scope is active store + operation + key (independent of actor). Identical typed payload replays the existing result; changed payload returns 409. The use case takes the store lock before its other locks and atomically saves a financial operation marker with its ledger, allocations and audit. Unique financial operation index is a database backstop. Missing/invalid key is rejected. No historical financial rows are rewritten.
+
+Normal money remains numeric(18,2); the audit's 0.25 debt came from an explicit synthetic manual-entry test, not automatic fractional interest. Positive two-decimal amounts remain valid. Management Web must display the stored precision rather than rounding debt to whole VND.
+
+The same operation-key contract also applies to POST debt-entry adjustment (ADJUST), discovered during the wider write review. Bank receipt creation accepts a separate bankTransactionCode (trimmed uppercase, unique in the active store); free-text Reference remains unchanged and is not a uniqueness key. The returned payment and audit record include the bank code.
+
+Legacy PENDING bank receipts without a bankTransactionCode cannot be confirmed until the owner supplies the verified code via POST /api/payments/{id}/confirm?bankTransactionCode=... . The store lock serializes claiming that identity, and the same transaction saves the identity, allocation, ledger and audit. Existing PAID receipts are never backfilled or re-posted. A second pending receipt cannot claim a code already attached to another receipt.
+
+New bank-transfer record requests require bankTransactionCode (not free-text Reference). Nullable storage exists only to preserve legacy history. Request validation rejects new missing-code receipts, while owner confirmation can attach a verified code to an existing legacy PENDING receipt atomically. All four financial write APIs require updated clients; deploy FE and BE together after approval.
+
+Financial request hashing serializes typed DTO properties in declaration order and canonicalizes decimal numbers with invariant G29, so 50 / 50.0 / 50.00 replay the same monetary request. The UUID is scoped to the financial operation and active store, not to the actor or a heuristic customer/amount/time window. FE retains unresolved intent keys in sessionStorage within the tab, not across independent tabs.

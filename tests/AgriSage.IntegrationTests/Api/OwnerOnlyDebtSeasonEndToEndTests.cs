@@ -68,7 +68,7 @@ public sealed class OwnerOnlyDebtSeasonEndToEndTests(StaffHttpTests.StaffApiFact
             sessionId = session.Id;
         }
 
-        var client = app.CreateClient();
+        var client = app.CreateDefaultClient(new FinancialOperationKeyHandler());
         client.DefaultRequestHeaders.Authorization = new("Bearer", app.Services.GetRequiredService<IAccessTokenService>().Issue(userId, role, sessionId, version).Value);
         return client;
     }

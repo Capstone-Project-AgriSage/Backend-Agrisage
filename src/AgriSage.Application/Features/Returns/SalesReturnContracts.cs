@@ -7,7 +7,8 @@ public sealed record ReturnItemRequest(Guid OrderItemId, long ReturnedBaseQuanti
     Guid? DeliveryItemLotAllocationId = null, Guid? OriginalStockMovementItemId = null);
 public sealed record CreateReturnRequest(Guid OrderId, IReadOnlyList<ReturnItemRequest> Items,
     string? ReasonSummary = null, string? Note = null, string CollectionMethod = "STORE_DROP_OFF",
-    Guid? PickupAddressId = null, DeliveryAddressRequest? PickupAddress = null);
+    Guid? PickupAddressId = null, DeliveryAddressRequest? PickupAddress = null,
+    string? EvidenceImageUrl = null);
 // scheduledAt / note (FLOW_4 §6 pickup attempts): the appointment the Farmer and the staff member see.
 public sealed record AssignReturnPickupRequest(Guid StoreMemberId, DateTimeOffset? ScheduledAt = null, string? Note = null);
 // Staff change how the goods reach the store; STAFF_PICKUP needs exactly one of pickupAddressId (the Farmer's own) or
@@ -22,9 +23,10 @@ public sealed record ReturnPickupStaff(Guid StoreMemberId, string FullName, stri
 public sealed record ReturnCollectionResponse(string Method, DeliveryAddressRequest? Address,
     ReturnPickupStaff? AssignedTo, DateTimeOffset? AssignedAt, IReadOnlyList<ReturnPickupAttemptResponse>? Pickups = null);
 public sealed record ReturnReasonRequest(string Reason);
-public sealed record ReturnInspectionRequest(string ConditionStatus, string? InspectionNote = null);
+public sealed record ReturnInspectionRequest(string ConditionStatus, string? InspectionNote = null, bool StoreResponsible = false);
 public sealed record SalesReturnListRequest : PaginationRequest
 {
+    public bool IncludeExchangeRefunds { get; init; }
     public string? Status { get; init; }
     public Guid? OrderId { get; init; }
     public Guid? FarmerProfileId { get; init; }
@@ -36,7 +38,7 @@ public sealed record SalesReturnListRequest : PaginationRequest
 }
 
 // Store return policy (FLOW_4 §6, 2026-12-03): ReturnDeadline is the last Vietnam day a source can be requested back
-// (30 days after receipt); past it the source's ReturnableBaseQuantity is 0. On the item, the latest deadline among its
+// (7 days after receipt); past it the source's ReturnableBaseQuantity is 0. On the item, the latest deadline among its
 // sources with something left. ReturnBlockedReason (Vietnamese, shown as is) when the window has closed on everything left.
 public sealed record ReturnableSource(Guid? DeliveryItemId, Guid? DeliveryItemLotAllocationId,
     Guid? OriginalStockMovementItemId, Guid InventoryLotId, string? LotNumber, DateOnly? ExpiryDate,
@@ -44,7 +46,7 @@ public sealed record ReturnableSource(Guid? DeliveryItemId, Guid? DeliveryItemLo
     decimal UnitPrice, long ConversionToBase, decimal? OriginalCogsUnitCost, DateOnly? ReturnDeadline = null);
 public sealed record ReturnableOrderItem(Guid OrderItemId, string Sku, string ProductName,
     long FulfilledBaseQuantity, long AlreadyReturnedBaseQuantity, long ReturnableBaseQuantity,
-    decimal UnitPrice, long ConversionToBase, IReadOnlyList<ReturnableSource> Sources, DateOnly? ReturnDeadline = null);
+    decimal UnitPrice, long ConversionToBase, IReadOnlyList<ReturnableSource> Sources, DateOnly? ReturnDeadline = null, Guid? StoreProductId = null);
 public sealed record ReturnableResponse(Guid OrderId, string OrderNumber, string FulfillmentType, IReadOnlyList<ReturnableOrderItem> Items,
     string? ExchangeBlockedReason = null, int ReturnWindowDays = ReturnPolicy.WindowDays, string? ReturnBlockedReason = null,
     Guid? ReplacementOrderId = null, string? ReplacementOrderNumber = null);
@@ -66,7 +68,7 @@ public sealed record SalesReturnResponse(Guid Id, Guid StoreId, string ReturnNum
     Guid? CancelledBy, DateTimeOffset? CancelledAt, string? CancelReason, string? ReasonSummary, string? Note,
     decimal TotalReturnAmount, decimal TotalDebtAdjustment, decimal TotalRefundAmount,
     IReadOnlyList<SalesReturnItemResponse> Items, IReadOnlyList<RefundResponse> Refunds,
-    ReturnCollectionResponse? Collection = null);
+    ReturnCollectionResponse? Collection = null, string? EvidenceImageUrl = null);
 
 public interface ISalesReturnService
 {

@@ -83,6 +83,36 @@ public sealed class Delivery : SoftDeletableEntity
     public DateTimeOffset? ScheduledAt { get; private set; }
 
     public DateTimeOffset? DispatchedAt { get; private set; }
+    public Guid? IssueStockMovementId { get; private set; }
+    public DateTimeOffset? StockReturnedAt { get; private set; }
+
+    public void LinkIssueStockMovement(Guid movementId)
+    {
+        if (IssueStockMovementId is not null) throw new DomainException("Stock was already handed over.");
+        IssueStockMovementId = movementId;
+    }
+
+    public void ConfirmStockReturned(DateTimeOffset at)
+    {
+        if (IssueStockMovementId is null || StockReturnedAt is not null)
+            throw new DomainException("There is no unreturned stock handover.");
+        if (ActiveAttempts.Any(a => a.Status == DeliveryAttemptStatus.InProgress))
+            throw new DomainException("Finish the active attempt before receiving returned goods.");
+        StockReturnedAt = at;
+    }
+
+    public void ChangeSchedule(DateTimeOffset? scheduledAt, string? note)
+    {
+        EnsureBeforeStockHandover();
+        ScheduledAt = scheduledAt;
+        Note = note;
+    }
+
+    private void EnsureBeforeStockHandover()
+    {
+        if (IssueStockMovementId is not null && StockReturnedAt is null)
+            throw new DomainException("Goods are with the driver; receive them before changing the handover.");
+    }
 
     public DateTimeOffset? CompletedAt { get; private set; }
 
@@ -132,6 +162,7 @@ public sealed class Delivery : SoftDeletableEntity
         long allocatedBaseQuantity,
         Guid? inventoryReservationItemId = null)
     {
+        EnsureBeforeStockHandover();
         EnsureNotOutForDelivery();
         return GetItem(deliveryItemId).AddAllocation(inventoryLotId, allocatedBaseQuantity, inventoryReservationItemId);
     }
@@ -139,6 +170,7 @@ public sealed class Delivery : SoftDeletableEntity
     // Changing the actual Lot before dispatch = release this allocation, then AllocateLot the replacement.
     public void ReleaseAllocation(Guid allocationId)
     {
+        EnsureBeforeStockHandover();
         EnsureNotOutForDelivery();
         GetAllocation(allocationId).ReleaseRemaining(deliveryCancelled: false);
     }
@@ -147,6 +179,7 @@ public sealed class Delivery : SoftDeletableEntity
     // shortfall must be covered by another lot (change lots) or cancelled before the next dispatch.
     public DeliveryItemLotAllocation WriteOffAllocation(Guid allocationId, long quantity)
     {
+        EnsureBeforeStockHandover();
         EnsureNotOutForDelivery();
         var allocation = GetAllocation(allocationId);
         allocation.ReleasePart(quantity);
@@ -156,6 +189,7 @@ public sealed class Delivery : SoftDeletableEntity
 
     public void Assign(Guid storeMemberId)
     {
+        EnsureBeforeStockHandover();
         EnsureNotOutForDelivery();
 
         AssignedToMemberId = storeMemberId;
@@ -168,6 +202,7 @@ public sealed class Delivery : SoftDeletableEntity
 
     public void Dispatch(DateTimeOffset dispatchedAt)
     {
+        if (StockReturnedAt is not null) throw new DomainException("Returned goods require a new delivery note.");
         EnsureStatus(DeliveryStatus.Assigned, DeliveryStatus.PartiallyDelivered, DeliveryStatus.RetryPending);
 
         if (AssignedToMemberId is null)
@@ -277,6 +312,7 @@ public sealed class Delivery : SoftDeletableEntity
     // and the cancelled part shows on its items (PARTIALLY_CANCELLED).
     public void Cancel(Guid cancelledBy, DateTimeOffset cancelledAt, string? reason = null)
     {
+        EnsureBeforeStockHandover();
         if (Status is DeliveryStatus.Delivered or DeliveryStatus.Cancelled)
         {
             throw new DomainException($"Delivery '{DeliveryNumber}' is {Status} and cannot be cancelled.");

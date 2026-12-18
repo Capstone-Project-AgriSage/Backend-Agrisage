@@ -28,7 +28,8 @@ public sealed class DiagnosisAiRunner(
     DiagnosisResultBuilder results,
     AuditTrail audit,
     IOptions<AiDiagnosisOptions> options,
-    ILogger<DiagnosisAiRunner> logger)
+    ILogger<DiagnosisAiRunner> logger,
+    IAiPhotoCheck? photoCheck = null)
 {
     // The service is always asked for the whole distribution; screens cut it to the policy's top_k (D6).
     public const int RequestedTopK = 5;
@@ -74,14 +75,21 @@ public sealed class DiagnosisAiRunner(
         }
         else
         {
+            var cropName = CropCatalog.Find(caseInfo.CropType)?.Name ?? caseInfo.CropType;
+            // A photo of no plant or of another plant never reaches a crop model (D22).
+            result = await CropModelPhotoGate.KeepOutAsync(
+                photoCheck, model, candidates, photo, contentType, caseInfo.CropType, cropName, caseNumber, cancellationToken);
             try
             {
-                using var stream = new MemoryStream(photo, writable: false);
-                result = await client.PredictAsync(
-                    new AiPredictionRequest(
-                        stream, fileName, contentType, RequestedTopK, caseNumber, model.Framework, caseInfo.CropType,
-                        CropCatalog.Find(caseInfo.CropType)?.Name ?? caseInfo.CropType, candidates, caseInfo.FarmerNote),
-                    cancellationToken);
+                if (result is null)
+                {
+                    using var stream = new MemoryStream(photo, writable: false);
+                    result = await client.PredictAsync(
+                        new AiPredictionRequest(
+                            stream, fileName, contentType, RequestedTopK, caseNumber, model.Framework, caseInfo.CropType,
+                            cropName, candidates, caseInfo.FarmerNote),
+                        cancellationToken);
+                }
             }
             catch (AiServiceUnavailableException) when (!failWhenUnavailable)
             {

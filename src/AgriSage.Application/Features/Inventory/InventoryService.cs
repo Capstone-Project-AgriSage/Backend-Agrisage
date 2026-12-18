@@ -198,7 +198,7 @@ public sealed partial class InventoryService(IAgriSageDbContext context, IDateTi
             select new StockMovementItemResponse(
                 item.Id, lot.Id, lot.LotNumber, lot.ExpiryDate, lot.StoreProduct.Product.Sku, lot.StoreProduct.Product.Name,
                 item.QuantityDeltaBase, item.UnitCostSnapshot, item.TotalCostSnapshot, item.QuantityOnHandAfter,
-                item.TotalCostValueAfter, item.Note,
+                item.TotalCostValueAfter, movement.ReasonCode != null && movement.ReasonCode.StartsWith("REQUEST_") ? null : item.Note,
                 lot.StoreProduct.Product.Packagings.Where(p => p.IsBaseUnit).Select(p => p.Unit.Code).FirstOrDefault()))
             .ToListAsync(cancellationToken);
         var quantityMetadata = await InventoryQuantityReadModel.LoadForLotsAsync(context,

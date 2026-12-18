@@ -63,6 +63,8 @@ public sealed class PaymentListRequestValidator : AbstractValidator<PaymentListR
             .When(r => !string.IsNullOrWhiteSpace(r.Status)).WithMessage("Unknown payment status.");
         RuleFor(r => r.ToDate).GreaterThanOrEqualTo(r => r.FromDate!.Value)
             .When(r => r.FromDate is not null && r.ToDate is not null).WithMessage("ToDate must not be before FromDate.");
+        RuleFor(r => r.ConfirmedTo).GreaterThanOrEqualTo(r => r.ConfirmedFrom!.Value)
+            .When(r => r.ConfirmedFrom is not null && r.ConfirmedTo is not null).WithMessage("ConfirmedTo must not be before ConfirmedFrom.");
         RuleFor(r => r.Search).MaximumLength(100);
     }
 }

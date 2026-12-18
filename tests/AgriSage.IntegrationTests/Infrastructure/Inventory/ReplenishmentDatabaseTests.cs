@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Inventory;
+using AgriSage.Application.Features.Permissions;
 using AgriSage.Application.Features.Reports;
 using AgriSage.Application.Features.Products.Dtos.Requests;
 using AgriSage.Application.Features.Products.Services;
@@ -67,6 +68,18 @@ public class ReplenishmentDatabaseTests
         Assert.Equal("SUFFICIENT", row.DataStatus);
         Assert.Equal(30, row.Forecast.Count);
         Assert.Contains("LOW_STOCK", row.ReasonCodes);
+        var fixedPreview = await service.PreviewAsync(product.Id,
+            new(4, 10, 10, Method: "MIN_MAX", MinStockLevelBase: 30, TargetStockLevelBase: 80), Token);
+        Assert.Equal("MIN_MAX", fixedPreview.Item.Method);
+        Assert.Equal(30, fixedPreview.OrderThresholdBaseQuantity);
+        Assert.Equal(0, fixedPreview.EffectiveSafetyStockBase);
+        Assert.Equal(row.TargetBaseQuantity, fixedPreview.Item.TargetBaseQuantity);
+        Assert.Equal(row.SuggestedBaseQuantity, fixedPreview.Item.SuggestedBaseQuantity);
+        var clearedTarget = await service.PreviewAsync(product.Id,
+            new(4, 10, 10, Method: "MIN_MAX", MinStockLevelBase: 30), Token);
+        Assert.Equal(30, clearedTarget.Item.TargetBaseQuantity);
+        Assert.Equal(12, clearedTarget.Item.SuggestedBaseQuantity);
+        Assert.Equal(beforeSettings.Replenishment, (await products.GetAsync(product.Id, Token)).Replenishment);
         var preview = await service.PreviewAsync(product.Id, new(7, 10, 14), Token);
         var daily = 150m / 35;
         Assert.Equal(daily * 7 + 10, preview.OrderThresholdBaseQuantity);
@@ -156,6 +169,11 @@ public class ReplenishmentDatabaseTests
         Assert.Equal("HIGH", seasonal.Priority);
         Assert.Contains("SEASONAL", seasonal.ReasonCodes);
         Assert.Equal(200, (await service.PreviewAsync(product.Id, new(7, 10, 14), Token)).Item.TargetBaseQuantity);
+        var seasonalFixedPreview = await service.PreviewAsync(product.Id,
+            new(4, 10, 10, Method: "MIN_MAX", MinStockLevelBase: 30, TargetStockLevelBase: 80), Token);
+        Assert.Equal(seasonal.TargetBaseQuantity, seasonalFixedPreview.Item.TargetBaseQuantity);
+        Assert.Equal(seasonal.SuggestedBaseQuantity, seasonalFixedPreview.Item.SuggestedBaseQuantity);
+        Assert.Contains("SEASONAL", seasonalFixedPreview.Item.ReasonCodes);
         Assert.Equal(row.Forecast.ToArray(), seasonal.Forecast.ToArray());
         Assert.Equal(row.EstimatedStockoutDate, seasonal.EstimatedStockoutDate);
         await db.Database.ExecuteSqlInterpolatedAsync(
@@ -214,5 +232,84 @@ public class ReplenishmentDatabaseTests
         var seasonalSales = await planningData.SalesBetweenAsync(store.Id, [product.Id],
             BusinessCalendar.StartOfDay(today.AddDays(-40)), BusinessCalendar.StartOfDay(today), Token);
         Assert.Equal(100, Assert.Single(seasonalSales).NetQuantity);
+
+        var packet = new Unit("PACK", "Gói");
+        var carton = new Unit("CARTON", "Thùng");
+        var pallet = new Unit("PALLET", "Kiện");
+        var nested = new Product(category.Id, "PLAN-CARTON", "Carton planning");
+        nested.AddPackaging(packet.Id, 1, true, false, true, "ACTIVE", "Gói 1 g");
+        var nestedBox = nested.AddPackaging(box.Id, 20, false, true, true, "ACTIVE", "Hộp 20 gói");
+        var nestedCarton = nested.AddPackaging(carton.Id, 200, false, true, false, "ACTIVE", "Thùng 10 hộp");
+        nested.AddPackaging(pallet.Id, 2000, false, true, false, "INACTIVE", "Kiện 10 thùng");
+        var nestedProduct = new StoreProduct(store.Id, nested.Id, minStockLevelBase: 100);
+        nestedProduct.ConfigureReplenishment(true, 883, 10, 0, 14);
+        var nestedLot = new InventoryLot(nestedProduct.Id, "CARTON-LOT", expiryDate: today.AddYears(1));
+        var opening = new StockMovement(store.Id, "CARTON-IN", StockMovementType.StockIn, clock.UtcNow, user.Id);
+        opening.AddItem(nestedLot.Id, nestedLot.ReceiveStock(13, 10));
+        opening.Post(user.Id, clock.UtcNow);
+        db.AddRange(packet, carton, pallet, nested, nestedProduct, nestedLot, opening);
+        await db.SaveChangesAsync(Token);
+        var cartonSuggestion = Assert.Single((await service.GetAsync("suggestions", new() { StoreProductId = nestedProduct.Id }, Token)).Items);
+        Assert.Equal(nestedCarton.Id, cartonSuggestion.PurchasePackagingId);
+        Assert.Equal("Thùng 10 hộp", cartonSuggestion.PurchaseUnit);
+        Assert.Equal(200, cartonSuggestion.PurchaseConversionToBase);
+        Assert.Equal(1000, cartonSuggestion.SuggestedBaseQuantity);
+        Assert.Equal(5, cartonSuggestion.SuggestedPurchaseQuantity);
+        Assert.Equal(2000, cartonSuggestion.EstimatedPurchaseUnitCost);
+        var cartonPreview = await service.PreviewAsync(nestedProduct.Id,
+            new(10, 0, 14, Method: "MIN_MAX", MinStockLevelBase: 100, TargetStockLevelBase: 883), Token);
+        Assert.Equal(cartonSuggestion.PurchasePackagingId, cartonPreview.Item.PurchasePackagingId);
+        Assert.Equal(cartonSuggestion.SuggestedBaseQuantity, cartonPreview.Item.SuggestedBaseQuantity);
+        nestedCarton.UpdateDetails("Thùng 10 hộp", null, false, false);
+        await db.SaveChangesAsync(Token);
+        var boxFallback = Assert.Single((await service.GetAsync("suggestions", new() { StoreProductId = nestedProduct.Id }, Token)).Items);
+        Assert.Equal(nestedBox.Id, boxFallback.PurchasePackagingId);
+        Assert.Equal(880, boxFallback.SuggestedBaseQuantity);
+        Assert.Equal(44, boxFallback.SuggestedPurchaseQuantity);
+        Assert.Equal(13, nestedLot.Balance.QuantityOnHand);
+
+        var lookupSupplier = new AgriSage.Domain.Features.Suppliers.Entities.Supplier(store.Id, "Pending supplier");
+        product.UpdateSettings("LOCAL-LOOKUP", product.MinStockLevelBase);
+        PurchasePlan LookupPlan(string number, long quantity = 40) {
+            var plan = new PurchasePlan(store.Id, lookupSupplier.Id, user.Id, today.AddDays(10), number, null);
+            plan.SetLine(product.Id, p.Packagings.Single(x => x.IsPurchaseUnit).Id, quantity, 12, 1000);
+            return plan;
+        }
+        var incomingPlan = LookupPlan("KH-LOOKUP-OPEN");
+        incomingPlan.Commit(clock.UtcNow); incomingPlan.Order(today.AddDays(10), clock.UtcNow);
+        var completedPlan = LookupPlan("KH-LOOKUP-COMPLETED", 1);
+        completedPlan.Commit(clock.UtcNow); completedPlan.Order(today.AddDays(10), clock.UtcNow);
+        completedPlan.Receive(new Dictionary<Guid, long> { [product.Id] = 12 }, clock.UtcNow);
+        var otherProductPending = LookupPlan("KH-LOOKUP-OTHER-PENDING", 1);
+        otherProductPending.SetLine(nestedProduct.Id, nestedBox.Id, 1, 20, 1000);
+        otherProductPending.Commit(clock.UtcNow); otherProductPending.Order(today.AddDays(10), clock.UtcNow);
+        otherProductPending.Receive(new Dictionary<Guid, long> { [product.Id] = 12 }, clock.UtcNow);
+        var cancelledPlan = LookupPlan("KH-LOOKUP-CANCELLED");
+        cancelledPlan.Cancel(clock.UtcNow);
+        var draftPlan = LookupPlan("KH-LOOKUP-DRAFT");
+        db.AddRange(lookupSupplier, incomingPlan, completedPlan, otherProductPending, cancelledPlan, draftPlan);
+        await db.SaveChangesAsync(Token);
+        var lookup = new PurchasePlanService(db, new RowLockService(db), session.CurrentUser, clock,
+            new AuditTrail(db, session.CurrentUser, clock), new ReadPermissions());
+        foreach (var search in new[] { "LOCAL-LOOKUP", "PLAN-A", "Planning A" }) {
+            var matches = await lookup.ListAsync(new() { Search = search }, Token);
+            Assert.Equal(5, matches.TotalCount);
+        }
+        var pendingPlans = await lookup.ListAsync(new() { StoreProductId = product.Id, PendingOnly = true }, Token);
+        Assert.Equal(incomingPlan.Id, Assert.Single(pendingPlans.Items).Id);
+        Assert.Equal(1, pendingPlans.Summary.AwaitingReceipt);
+        Assert.Equal(40_000m, pendingPlans.Summary.RemainingEstimatedTotal);
+        var forecastPending = Assert.Single((await service.GetAsync("forecast", new() { StoreProductId = product.Id }, Token)).Items);
+        Assert.Equal(480, forecastPending.PendingBaseQuantity);
+        Assert.Equal(2, (await lookup.ListAsync(new() { PendingOnly = true }, Token)).TotalCount);
+        Assert.Empty((await lookup.ListAsync(new() { StoreProductId = Guid.NewGuid(), PendingOnly = true }, Token)).Items);
+        Assert.Equal(1, (await lookup.ListAsync(new() { Search = incomingPlan.PlanNumber }, Token)).TotalCount);
+    }
+
+    private sealed class ReadPermissions : IPermissionEvaluator
+    {
+        public Task<CurrentPermissionsResponse> CurrentAsync(CancellationToken token) =>
+            Task.FromResult(new CurrentPermissionsResponse("STORE_OWNER", null, 0, null, []));
+        public Task<bool> HasAsync(string code, CancellationToken token) => Task.FromResult(true);
     }
 }

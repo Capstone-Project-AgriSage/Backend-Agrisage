@@ -24,6 +24,19 @@ internal sealed class DebtEntryConfiguration : EntityConfiguration<DebtEntry>
         builder.Property(entry => entry.Status).HasMaxLength(30);
         builder.Property(entry => entry.RolloverCount).HasDbDefault(0);
         builder.Property(entry => entry.DueBasis).IsJson();
+        builder.Property(entry => entry.InterestAmount).IsMoney().HasDbDefault(0m);
+        builder.Property(entry => entry.InterestOutstanding).IsMoney().HasDbDefault(0m);
+        builder.Property(entry => entry.OverdueInterestAmount).IsMoney().HasDbDefault(0m);
+        builder.Property(entry => entry.OverdueInterestOutstanding).IsMoney().HasDbDefault(0m);
+        builder.Property(entry => entry.OverdueInterestExact).HasPrecision(20, 6).HasDbDefault(0m);
+        builder.Property(entry => entry.DeferredInterest).HasPrecision(20, 6).HasDbDefault(0m);
+        builder.Property(entry => entry.PlanType).HasMaxLength(20);
+        builder.Property(entry => entry.InstallmentNumber).HasDbDefault(1);
+        builder.Property(entry => entry.InstallmentCount).HasDbDefault(1);
+        builder.Property(entry => entry.MonthlyInterestRate).HasPrecision(5, 2);
+        builder.Property(entry => entry.OverdueMonthlyRate).HasPrecision(5, 2);
+        builder.Ignore(entry => entry.PrincipalOutstanding);
+        builder.Ignore(entry => entry.Terms);
 
         builder.HasReference<DebtEntry, DebtAccount>(entry => entry.DebtAccountId);
         builder.HasReference<DebtEntry, Order>(entry => entry.OrderId);
@@ -36,8 +49,11 @@ internal sealed class DebtEntryConfiguration : EntityConfiguration<DebtEntry>
         builder.HasMany(entry => entry.Actions).WithOne().HasForeignKey(action => action.DebtEntryId);
 
         builder.HasIndex(entry => entry.EntryNumber).IsUnique();
-        builder.HasIndex(entry => entry.SourceStockMovementId, "ux_debt_entries_fulfillment_source")
-            .HasDatabaseName("ux_debt_entries_fulfillment_source").IsUnique().HasFilter("source_stock_movement_id IS NOT NULL");
+        builder.HasIndex(entry => new { entry.SourceStockMovementId, entry.InstallmentNumber }, "ux_debt_entries_fulfillment_source")
+            .HasDatabaseName("ux_debt_entries_fulfillment_source").IsUnique()
+            .HasFilter("source_stock_movement_id IS NOT NULL AND delivery_attempt_id IS NULL");
+        builder.HasIndex(entry => new { entry.DeliveryAttemptId, entry.InstallmentNumber }, "ux_debt_entries_delivery_attempt")
+            .IsUnique().HasFilter("delivery_attempt_id IS NOT NULL");
         builder.HasIndex(entry => new { entry.DebtAccountId, entry.Status, entry.DueDate });
         builder.HasIndex(entry => new { entry.Status, entry.DueDate });
 
@@ -47,7 +63,14 @@ internal sealed class DebtEntryConfiguration : EntityConfiguration<DebtEntry>
         builder.HasCheck("outstanding_amount", "outstanding_amount >= 0");
         builder.HasCheck("prepayment_within_fulfillment", "prepayment_applied_amount <= fulfillment_value");
         builder.HasCheck("original_amount_formula", "original_amount = fulfillment_value - prepayment_applied_amount");
-        builder.HasCheck("outstanding_within_original", "outstanding_amount <= original_amount");
+        // The unpaid principal never exceeds the original amount; interest comes on top of it.
+        builder.HasCheck("outstanding_within_original",
+            "outstanding_amount - interest_outstanding - overdue_interest_outstanding BETWEEN 0 AND original_amount");
+        builder.HasCheck("interest_outstanding", "interest_outstanding BETWEEN 0 AND interest_amount");
+        builder.HasCheck("overdue_interest_outstanding", "overdue_interest_outstanding BETWEEN 0 AND overdue_interest_amount");
+        builder.HasCheck("installment", "installment_number BETWEEN 1 AND installment_count");
+        builder.HasCheck("plan", "plan_type IS NULL OR (interest_free_months IS NOT NULL AND monthly_interest_rate IS NOT NULL "
+            + "AND overdue_monthly_rate IS NOT NULL AND received_on IS NOT NULL AND interest_accrued_through IS NOT NULL)");
         builder.HasCheck("rollover_count", "rollover_count >= 0");
         builder.HasCheck(
             "source_references",

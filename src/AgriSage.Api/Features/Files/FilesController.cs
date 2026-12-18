@@ -13,6 +13,18 @@ namespace AgriSage.Api.Features.Files;
 [Route("api/files")]
 public sealed class FilesController(IProductImageService images, IDeliveryProofService proofs) : ControllerBase
 {
+    [HttpPost("stock-adjustment-proofs")]
+    [Authorize(Roles = ApiRoles.Operate)]
+    [EnableRateLimiting(RateLimitingExtensions.UploadPolicy)]
+    [RequestSizeLimit(ImageRules.MaxProofBytes + 512 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = ImageRules.MaxProofBytes + 512 * 1024)]
+    [Consumes("multipart/form-data")]
+    [ProducesResponseType<UploadedImageResponse>(StatusCodes.Status201Created)]
+    public async Task<IActionResult> UploadStockAdjustmentProof(IFormFile file, CancellationToken token)
+    {
+        await using var stream = file.OpenReadStream();
+        return StatusCode(StatusCodes.Status201Created, await proofs.UploadAsync(stream, token));
+    }
     // Article thumbnails use the existing public image storage and the same validated upload pipeline.
     [HttpPost("article-images")]
     [Authorize(Roles = ApiRoles.Manage)]
@@ -68,6 +80,22 @@ public sealed class FilesController(IProductImageService images, IDeliveryProofS
         await using var stream = file.OpenReadStream();
         var response = await proofs.UploadAsync(stream, cancellationToken);
 
+        return StatusCode(StatusCodes.Status201Created, response);
+    }
+
+    // A Farmer must attach this before requesting a return. It uses the same validated, private proof-photo storage
+    // as delivery evidence, but is kept separate so customers cannot call the staff delivery endpoint.
+    [HttpPost("return-evidence")]
+    [Authorize(Roles = ApiRoles.Farmer)]
+    [EnableRateLimiting(RateLimitingExtensions.UploadPolicy)]
+    [RequestSizeLimit(ImageRules.MaxProofBytes + 512 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = ImageRules.MaxProofBytes + 512 * 1024)]
+    [Consumes("multipart/form-data")]
+    [ProducesResponseType<UploadedImageResponse>(StatusCodes.Status201Created)]
+    public async Task<IActionResult> UploadReturnEvidence(IFormFile file, CancellationToken cancellationToken)
+    {
+        await using var stream = file.OpenReadStream();
+        var response = await proofs.UploadAsync(stream, cancellationToken);
         return StatusCode(StatusCodes.Status201Created, response);
     }
 

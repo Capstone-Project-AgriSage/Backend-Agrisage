@@ -147,6 +147,10 @@ public class CounterSaleDatabaseTests
         }
 
         env.StoreId = storeId;
+        // This scenario includes staff discounts up to 20%; production defaults remain 5%.
+        var discountStore = context.Stores.Local.FirstOrDefault(s => s.Id == storeId)
+            ?? await context.Stores.SingleAsync(s => s.Id == storeId, Token);
+        discountStore.ConfigureStaffDiscount(20m);
 
         foreach (var list in await context.PriceLists.Where(p => p.StoreId == storeId && p.Status == PriceListStatus.Active)
                      .ToListAsync(Token))
@@ -203,8 +207,9 @@ public class CounterSaleDatabaseTests
 
     private static CounterSaleItemRequest Line(
         Sku sku, long quantity, bool box = false, decimal? price = null, string? reason = null, params (Guid LotId, long Quantity)[] lots) =>
-        new(sku.StoreProductId, box ? sku.BoxId : sku.BottleId, quantity, price, reason,
-            lots.Length == 0 ? null : lots.Select(l => new CounterSaleLotRequest(l.LotId, l.Quantity)).ToList());
+        new(sku.StoreProductId, box ? sku.BoxId : sku.BottleId, quantity, null, null,
+            lots.Length == 0 ? null : lots.Select(l => new CounterSaleLotRequest(l.LotId, l.Quantity)).ToList(),
+            price is null ? null : new OrderDiscountRequest("AMOUNT", (box ? 55_000m : 10_000m) - price.Value, reason ?? ""));
 
     private static CounterSaleRequest Walk(params CounterSaleItemRequest[] items) => new("WALK_IN", items);
 
@@ -257,7 +262,7 @@ public class CounterSaleDatabaseTests
 
         // An unexplained price change is refused like on an order.
         var refused = await Assert.ThrowsAsync<BusinessRuleException>(() => env.Sales.PreviewAsync(Walk(Line(sku, 1, price: 1m)), Token));
-        Assert.Contains("reason", refused.Errors!["items[0]"].Single());
+        Assert.Contains("lý do", refused.Errors!["items[0]"].Single());
     }
 
     // ----- Selling -----

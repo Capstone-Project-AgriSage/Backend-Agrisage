@@ -76,7 +76,9 @@ public class CropSeasonsAndDebtPolicyMigrationTests
             await using (var db = Context()) await db.GetService<IMigrator>().MigrateAsync("20261102203458_CropSeasonsAndDebtPolicy", Token);
             await using (var db = Context())
             {
-                var entries = await db.DebtEntries.AsNoTracking().OrderBy(e => e.EntryNumber).ToListAsync(Token);
+                // Only the columns of this migration: later ones do not exist yet.
+                var entries = await db.DebtEntries.AsNoTracking().OrderBy(e => e.EntryNumber)
+                    .Select(e => new { e.OriginalDueDate, e.RolloverCount, e.OriginCropSeasonId, e.CollectionCropSeasonId, e.DueBasis }).ToListAsync(Token);
                 Assert.Equal(new[] { new DateOnly(2027, 4, 14), new DateOnly(2026, 12, 1) }, entries.Select(e => e.OriginalDueDate));
                 Assert.All(entries, e => Assert.Equal((0, (Guid?)null, (Guid?)null, (string?)null),
                     (e.RolloverCount, e.OriginCropSeasonId, e.CollectionCropSeasonId, e.DueBasis)));

@@ -18,12 +18,21 @@ internal sealed class GoodsReceiptItemConfiguration : EntityConfiguration<GoodsR
         builder.Property(item => item.LineTotalAmount).IsMoney();
         builder.Property(item => item.SupplierLotNumber).HasMaxLength(100);
         builder.Property(item => item.Note).HasMaxLength(500);
+        builder.Property(item => item.RejectedQuantity).HasDefaultValue(0L);
+        builder.Property(item => item.QualityNote).HasMaxLength(500);
+        builder.Ignore(item => item.AcceptedQuantity);
+        builder.Property(item => item.ReturnedRejectedQuantity).HasDefaultValue(0L);
+        builder.Property(item => item.ReplacementRequestedQuantity).HasDefaultValue(0L);
+        builder.Ignore(item => item.PendingRejectedQuantity);
 
         builder.HasOne(item => item.StoreProduct).WithMany().HasForeignKey(item => item.StoreProductId);
         builder.HasOne(item => item.ProductPackaging).WithMany().HasForeignKey(item => item.ProductPackagingId);
         builder.HasReference<GoodsReceiptItem, InventoryLot>(item => item.InventoryLotId);
 
         builder.HasCheck("received_quantity", "received_quantity > 0");
+        builder.HasCheck("rejected_quantity", "rejected_quantity >= 0 AND rejected_quantity <= received_quantity");
+        builder.HasCheck("returned_rejected_quantity", "returned_rejected_quantity >= 0 AND returned_rejected_quantity <= rejected_quantity");
+        builder.HasCheck("replacement_requested_quantity", "replacement_requested_quantity >= 0 AND replacement_requested_quantity <= returned_rejected_quantity");
         builder.HasCheck("conversion_to_base_snapshot", "conversion_to_base_snapshot > 0");
         builder.HasCheck("purchase_unit_cost", "purchase_unit_cost >= 0");
         builder.HasCheck("base_unit_cost", "base_unit_cost >= 0");

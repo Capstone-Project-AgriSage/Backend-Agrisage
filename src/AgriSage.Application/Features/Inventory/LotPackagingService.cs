@@ -10,7 +10,7 @@ public sealed record ConfirmLotPackagingRequest(Guid PackagingId, long WholePack
     long ExpectedVersion, Guid OperationKey, string Reason);
 public sealed record OpenLotPackagesRequest(long PackageCount, long ExpectedVersion, Guid OperationKey, string Reason);
 
-public sealed class LotPackagingService(IAgriSageDbContext context, IRowLockService locks,
+public sealed partial class LotPackagingService(IAgriSageDbContext context, IRowLockService locks,
     ICurrentUserService user, IDateTimeProvider clock, AuditTrail audit, IInventoryService inventory, IPermissionEvaluator permissions)
 {
     public Task<InventoryLotResponse> ConfirmAsync(Guid id, ConfirmLotPackagingRequest request, CancellationToken token) =>
