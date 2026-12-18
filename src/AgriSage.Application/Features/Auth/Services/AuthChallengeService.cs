@@ -21,8 +21,10 @@ public sealed class AuthChallengeService(IAgriSageDbContext context, ISecretToke
         EnsureConfigured(channel); // same response for configured/unknown accounts; no delivery bypass
         var email = isEmail ? ContactNormalizer.NormalizeEmail(identifier) : null;
         var phone = !isEmail && ContactNormalizer.TryNormalizePhone(identifier, out var normalized) ? normalized : null;
+        // An email nobody confirmed may have been typed in by staff or by mistake, so it must not unlock the account.
         var userId = await context.Users.AsNoTracking().Where(u => u.Status == UserStatus.Active
-                && ((email != null && u.Email != null && u.Email.ToLower() == email) || (phone != null && u.PhoneNumber == phone)))
+                && ((email != null && u.EmailVerified && u.Email != null && u.Email.ToLower() == email)
+                    || (phone != null && u.PhoneNumber == phone)))
             .Select(u => (Guid?)u.Id).SingleOrDefaultAsync(token);
         if (userId is null) return;
         try { await RequestAsync(userId.Value, AuthChallengePurpose.PasswordReset, channel, token); }
@@ -57,6 +59,8 @@ public sealed class AuthChallengeService(IAgriSageDbContext context, ISecretToke
                 if (purpose == AuthChallengePurpose.PasswordReset) return;
                 throw new BusinessRuleException("The account has no contact for this verification channel.");
             }
+            // Checked again under the lock: the email may have changed after the lookup.
+            if (purpose == AuthChallengePurpose.PasswordReset && channel == AuthDeliveryChannel.Email && !user.EmailVerified) return;
             if ((purpose == AuthChallengePurpose.EmailVerification && user.EmailVerified)
                 || (purpose == AuthChallengePurpose.PhoneVerification && user.PhoneVerified)) return;
 
