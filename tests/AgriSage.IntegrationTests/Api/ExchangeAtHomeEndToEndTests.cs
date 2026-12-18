@@ -512,7 +512,11 @@ public sealed class ExchangeAtHomeEndToEndTests(StaffHttpTests.StaffApiFactory f
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
             new { storeProductId = original.StoreProductId, productPackagingId = original.PackagingId, quantity = 4L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
-            new { source = "FARMER_MOBILE", settlementType = paidAmount == 4_000_000m ? "FULL_PAYMENT" : "CREDIT", fulfillmentType = "PICKUP" }, token), token);
+            new
+            {
+                source = "FARMER_MOBILE", settlementType = paidAmount == 4_000_000m ? "FULL_PAYMENT" : "CREDIT", fulfillmentType = "PICKUP",
+                creditPlan = paidAmount == 4_000_000m ? null : await EndOfMonthPlanAsync(farmer, null, token),
+            }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
         if (paidAmount > 0)
             await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash",

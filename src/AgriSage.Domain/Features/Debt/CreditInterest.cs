@@ -11,8 +11,13 @@ public sealed record PlannedInstallment(int Number, DateOnly DueDate, decimal Op
 }
 
 // The principal still unpaid of one payment of a purchase. Deferred: monthly interest that principal already earned but that
-// is charged in a later month, because the interest of a purchase is spread evenly.
-public sealed record InstallmentBalance(int Number, DateOnly DueDate, decimal Principal, decimal Deferred = 0);
+// is charged in a later month, because the interest of a purchase is spread evenly. EarnsUntil: the payment earns no monthly
+// interest after this day even when it is due later (the owner moved it later without interest, 2026-12-18).
+public sealed record InstallmentBalance(int Number, DateOnly DueDate, decimal Principal, decimal Deferred = 0, DateOnly? EarnsUntil = null)
+{
+    // The day monthly interest stops for this payment: its due date, or the earlier EarnsUntil.
+    public DateOnly EarningEnds => EarnsUntil is { } end && end < DueDate ? end : DueDate;
+}
 
 // In-term interest of a month that began: whole dong, counted once for the whole purchase.
 public sealed record MonthInterest(int Month, DateOnly BeganOn, decimal Amount);
@@ -97,6 +102,9 @@ public static class CreditInterest
     // being charged its deferred part, and the months of a purchase paid on time all cost the same. Never more is charged than
     // was earned. What is still deferred when a payment is made before its last month, or when the whole purchase is paid, is
     // not charged. Give every payment of the purchase, the paid ones too.
+    //
+    // A payment with EarnsUntil (moved later without interest for the added months, 2026-12-18) earns as if it were still due
+    // on that day; overdue interest still runs from its actual due date.
     public static AccruedInterest Accrue(CreditTerms terms, DateOnly receivedOn, IReadOnlyCollection<InstallmentBalance> balances,
         DateOnly through, DateOnly today)
     {
@@ -119,7 +127,7 @@ public static class CreditInterest
                 {
                     var waiting = deferred[balance.Number];
                     decimal share;
-                    if (balance.DueDate < begins)
+                    if (balance.EarningEnds < begins)
                         share = waiting / Math.Max(1, terms.InterestFreeMonths + spread - month + 1);
                     else if (balance.Principal == 0)
                     {
@@ -130,7 +138,7 @@ public static class CreditInterest
                     {
                         var earned = balance.Principal * terms.MonthlyRate / 100m;
                         waiting += earned;
-                        var interestMonths = MonthsBegun(receivedOn, balance.DueDate) - terms.InterestFreeMonths;
+                        var interestMonths = MonthsBegun(receivedOn, balance.EarningEnds) - terms.InterestFreeMonths;
                         share = Math.Min(waiting, earned * Math.Min(interestMonths, spread) / spread);
                     }
 

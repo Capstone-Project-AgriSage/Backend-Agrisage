@@ -51,7 +51,7 @@ public sealed class CheckoutService(IAgriSageDbContext db, IRowLockService locks
             throw new BusinessRuleException("Unknown checkout options.");
         var order = await builder.BuildAsync(new OrderDraft(OrderSource.Counter, customer, settlement, fulfillment,
             r.Items, r.FarmerProfileId, r.CustomerName, r.CustomerPhone, r.AddressId, r.DeliveryAddress, r.Note,
-            AllowPriceOverride: true, CreditPlan: r.CreditPlan), token);
+            AllowPriceOverride: true, CreditPlan: r.CreditPlan, OverdueCreditReason: r.OverdueCreditReason), token);
         db.Orders.Add(order);
         builder.RecordPriceOverrides(order);
         audit.Record("ORDER_CREATED", "ORDER", order.Id, store, newValues: new { order.OrderNumber });

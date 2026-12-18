@@ -25,12 +25,14 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
     [CreditDbFact] public Task Failed_delivery_returns_stock_only_after_physical_receipt() => FlowAsync("COD", true, failed: true);
 
     [CreditDbFact] public Task Cod_partial_attempt_retry_issues_once_and_collects_only_delivered_value() => FlowAsync("COD", true, partial: true);
-    [CreditDbFact] public Task Credit_partial_attempts_share_issue_but_post_separate_debt() => FlowAsync("CREDIT", true, partial: true);
+    // A credit order with a plan is received once (2026-12-15) and every credit order has a plan (2026-12-18): a partial credit
+    // delivery cancels the rest instead of retrying it (AlternatePathsEndToEndTests); COD keeps the partial retry above.
     [CreditDbFact] public Task Cod_second_trip_can_be_planned_while_first_is_on_road() => FlowAsync("COD", true, splitNotes: true);
     [CreditDbFact] public Task Cod_cash_stays_with_its_trip_when_second_trip_finishes_first() => FlowAsync("COD", true, splitNotes: true, reverseNotes: true);
     [CreditDbFact] public Task Cod_cash_custody_survives_partial_delivery_and_physical_return() => FlowAsync("COD", true, partial: true, returnPartial: true);
 
-    [CreditDbFact] public Task Credit_cancellation_after_return_releases_shared_reservation() => FlowAsync("CREDIT", true, failed: true, splitNotes: true);
+    // One note only: a credit order with a plan goes out in a single note.
+    [CreditDbFact] public Task Credit_cancellation_after_return_releases_shared_reservation() => FlowAsync("CREDIT", true, failed: true);
     [CreditDbFact] public Task Historical_dispatched_note_keeps_completion_time_posting() => FlowAsync("CREDIT", true, legacy: true);
 
     [CreditDbFact] public Task Selected_physical_lots_and_assignment_are_atomic() => FlowAsync("FULL_PAYMENT", true, selectedLots: true);
@@ -45,6 +47,7 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
         using var owner = await host.ClientAsync(e.User.UserId!.Value, "STORE_OWNER", token);
         using var driver = await host.ClientAsync(driverId, "DELIVERY_STAFF", token);
         var key = Guid.NewGuid();
+        var creditPlan = settlement == "CREDIT" ? await EndOfMonthPlanAsync(owner, e.FarmerId, token) : null;
         var request = new
         {
             operationKey = key,
@@ -54,6 +57,7 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
                 fulfillmentType = deliver ? "DELIVERY" : "PICKUP",
                 deliveryAddress = deliver ? new { recipientName = "Farmer Test", recipientPhone = "0912345678", addressLine = "Ap 3", province = "Can Tho" } : null,
                 items = new[] { new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 2 } },
+                creditPlan,
             },
             collectCash = settlement == "FULL_PAYMENT" && !gateway, handOver = !deliver, defer = gateway,
         };

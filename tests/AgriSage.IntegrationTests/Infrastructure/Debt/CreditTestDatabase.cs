@@ -3,6 +3,7 @@ using AgriSage.Application;
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Credit;
+using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Orders;
 using AgriSage.Application.Features.Permissions;
 using AgriSage.Application.Features.Pricing;
@@ -191,6 +192,18 @@ internal sealed class CreditTestDatabase : IAsyncDisposable
             }
         }
         return added;
+    }
+
+    // Since 2026-12-18 new credit is refused only past the policy's overdue_credit_block_days (default 7). Tests of the
+    // refusal itself set it with this; 0 = from the first overdue day, as before.
+    public async Task SetOverdueCreditBlockDaysAsync(int days, CancellationToken token)
+    {
+        using var s = Scope();
+        var service = s.ServiceProvider.GetRequiredService<IDebtPolicyService>();
+        var p = await service.GetAsync(token);
+        await service.UpdateAsync(new(p.DefaultGraceDays, p.ReminderOffsets, p.StaffRolloverLimit, p.OwnerReviewAfterRollovers,
+            p.OnTimeSeasonsForLimitRaise, p.MaxCreditTermDays, p.MaxTotalExtensionDays, p.Version, "Test: overdue block days",
+            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays, OverdueCreditBlockDays: days), token);
     }
 
     public async Task<OrderResponse> OrderAsync(long quantity, CancellationToken token)

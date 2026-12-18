@@ -160,15 +160,19 @@ public sealed class FarmerBayScenarioDatabaseTests
         var orderD = await e.OrderAsync(1, Token);
         Assert.Equal("HT-2027", (await Run(e, sp => sp.GetRequiredService<IOrderConfirmationService>().ConfirmAsync(orderD.Id, Token))).OriginSeason!.Code);
 
-        // 15/04/2027: one day overdue, so the Farmer cannot buy more on credit (policy of 2026-12-15, replacing CS-10).
+        // 15/04/2027: one day overdue. The store refuses new credit only past 7 overdue days (2026-12-18), so not yet.
         At(e, 2027, 4, 15);
         var overdueEntry = await EntryAsync(e, a);
         Assert.Equal(("OVERDUE", 1, true), (overdueEntry.DueState, overdueEntry.OverdueDays, overdueEntry.IsOverdue));
         var check = await Run(e, sp => sp.GetRequiredService<ICreditEligibilityService>().CheckAsync(e.FarmerId, 1_000_000m, Token));
-        Assert.Equal((false, "OVERDUE_DEBT", true, "HT-2027"), (check.Eligible, check.ReasonCode, check.HasOverdueDebt, check.ExpectedCropSeason!.Code));
+        Assert.Equal((true, "ELIGIBLE", true, "HT-2027"), (check.Eligible, check.ReasonCode, check.HasOverdueDebt, check.ExpectedCropSeason!.Code));
 
-        // 28/04/2027: N4 goes out for the old due date, then Sale staff roll A and B over to Hè Thu.
+        // 28/04/2027: 14 days overdue, so the Farmer cannot buy more on credit (policy of 2026-12-15, replacing CS-10).
         At(e, 2027, 4, 28);
+        check = await Run(e, sp => sp.GetRequiredService<ICreditEligibilityService>().CheckAsync(e.FarmerId, 1_000_000m, Token));
+        Assert.Equal((false, "OVERDUE_DEBT"), (check.Eligible, check.ReasonCode));
+
+        // N4 goes out for the old due date, then Sale staff roll A and B over to Hè Thu.
         await RemindAsync(e);
         Assert.Contains($"debt-reminder:{e.FarmerId}:20270414:N4", await ReminderKeysAsync(e, e.FarmerUserId));
         var before = await LedgerAsync(e);

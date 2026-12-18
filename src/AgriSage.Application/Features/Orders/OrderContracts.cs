@@ -26,7 +26,8 @@ public sealed record OrderItemRequest(
 public sealed record OrderDiscountRequest(string Type, decimal Value, string Reason);
 
 // CustomerType: REGISTERED / WALK_IN. A walk-in name is optional (blank → "Khách lẻ").
-// CreditPlan: only for CREDIT. Without it the order keeps the former single debt without interest, until every client sends it.
+// CreditPlan: required for CREDIT, null otherwise. OverdueCreditReason: store owner only, for CREDIT; lets this order through
+// although the customer has debt overdue past the store's limit (recorded on the order).
 public sealed record CreateCounterOrderRequest(
     string CustomerType,
     string SettlementType,
@@ -38,7 +39,8 @@ public sealed record CreateCounterOrderRequest(
     Guid? AddressId = null,
     DeliveryAddressRequest? DeliveryAddress = null,
     string? Note = null,
-    CreditPlanChoice? CreditPlan = null);
+    CreditPlanChoice? CreditPlan = null,
+    string? OverdueCreditReason = null);
 
 // Only while PENDING_CONFIRMATION. Null note = unchanged, blank note = cleared. At most one of the two addresses.
 public sealed record UpdateOrderRequest(

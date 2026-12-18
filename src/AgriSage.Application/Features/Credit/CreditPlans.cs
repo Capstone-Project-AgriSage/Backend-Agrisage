@@ -28,7 +28,7 @@ public sealed record CreditPlanOption(string Plan, int Installments, bool Availa
 // The payments are those of goods received on ReceivedOn (today) and paid on time.
 public sealed record CreditPlanQuote(decimal Amount, DateOnly ReceivedOn, int InterestFreeMonths, decimal MonthlyInterestRate,
     decimal OverdueMonthlyRate, decimal MinInstallmentPrincipal, string TermsKey, bool Eligible, string ReasonCode,
-    decimal AvailableCredit, decimal OverdueAmount, IReadOnlyList<CreditPlanOption> Plans);
+    decimal AvailableCredit, decimal OverdueAmount, IReadOnlyList<CreditPlanOption> Plans, int OverdueCreditBlockDays = 0);
 
 // The plan an order was accepted with. Payments: expected while nothing was received; afterwards the debts are the schedule.
 public sealed record OrderCreditPlanResponse(string Plan, int Installments, int InterestFreeMonths, decimal MonthlyInterestRate,
@@ -86,9 +86,12 @@ public static class CreditPlans
     public static async Task<CreditOffer> OfferAsync(IAgriSageDbContext db, Guid storeId, Guid farmerId, CancellationToken token)
     {
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == storeId, token) ?? new StoreDebtPolicy(storeId);
-        var months = await db.FarmerCreditProfiles.AsNoTracking().Where(p => p.StoreId == storeId && p.FarmerProfileId == farmerId && p.CreditTier != null)
-            .Select(p => (int?)p.CreditTier!.InterestFreeMonths).SingleOrDefaultAsync(token);
-        return new(months ?? CreditTerms.MinInterestFreeMonths, policy.MonthlyInterestRate, policy.OverdueMonthlyRate);
+        // The customer's tier gives the free months and may replace the store's rates (2026-12-18).
+        var tier = await db.FarmerCreditProfiles.AsNoTracking().Where(p => p.StoreId == storeId && p.FarmerProfileId == farmerId && p.CreditTier != null)
+            .Select(p => new { p.CreditTier!.InterestFreeMonths, p.CreditTier.MonthlyInterestRate, p.CreditTier.OverdueMonthlyRate })
+            .SingleOrDefaultAsync(token);
+        return new(tier?.InterestFreeMonths ?? CreditTerms.MinInterestFreeMonths, tier?.MonthlyInterestRate ?? policy.MonthlyInterestRate,
+            tier?.OverdueMonthlyRate ?? policy.OverdueMonthlyRate);
     }
 
     // seasonId: the season the order belongs to (or would join). A season closed or due before the goods arrive is not used.
@@ -176,7 +179,7 @@ public sealed class CreditPlanService(IAgriSageDbContext db, ICreditEligibilityS
         plans.Add(await OptionAsync(CreditPlanType.SeasonEnd, 1, season is null ? "NO_OPEN_SEASON" : null));
 
         return new(amount, today, offer.InterestFreeMonths, offer.MonthlyRate, offer.OverdueMonthlyRate, CreditTerms.MinInstallmentPrincipal,
-            offer.TermsKey, check.Eligible, check.ReasonCode, check.AvailableCredit, check.OverdueAmount, plans);
+            offer.TermsKey, check.Eligible, check.ReasonCode, check.AvailableCredit, check.OverdueAmount, plans, check.OverdueCreditBlockDays);
 
         async Task<CreditPlanOption> OptionAsync(CreditPlanType plan, int count, string? problem)
         {

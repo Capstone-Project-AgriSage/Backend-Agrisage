@@ -123,9 +123,9 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
         Assert.Equal("CONFIRMED", (await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token)).GetProperty("status").GetString());
     }
 
-    // A delivery whose remainder never arrives: 1 of 3 bottles is handed over, the next attempt fails, the store cancels the
-    // delivery note and the rest of the line: the order ends PARTIALLY_CANCELLED with 1 bottle, the debt is for 1 bottle only,
-    // nothing stays reserved. The driver cannot cancel the note.
+    // A credit delivery is received once (2026-12-15): the first attempt fails, the second hands over 1 of 3 bottles, so the
+    // rest of the order is cancelled at once: PARTIALLY_CANCELLED, the debt is for 1 bottle only, nothing stays reserved, the
+    // note cannot go out again and the driver's 2 bottles come back as free stock. The driver cannot cancel the note.
     [CreditDbFact]
     public async Task A_failed_remainder_is_cancelled_and_only_the_delivered_bottle_becomes_debt()
     {
@@ -143,6 +143,7 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
         {
             source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "DELIVERY",
             deliveryAddress = new { recipientName = "Farmer Test", recipientPhone = "0912345678", addressLine = "Ap 3", province = "Can Tho" },
+            creditPlan = await EndOfMonthPlanAsync(farmer, null, token),
         }, token), token)).GetProperty("id").GetGuid();
         var orderItemId = (await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token))
             .GetProperty("items")[0].GetProperty("id").GetGuid();
@@ -152,25 +153,27 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
         var allocation = note.GetProperty("items")[0].GetProperty("allocations")[0].GetProperty("id").GetGuid();
         await OkAsync(await owner.PostAsJsonAsync($"/api/deliveries/{deliveryId}/assign", new { assignedToUserId = driverId }, token), token);
 
-        // Attempt 1 hands over 1 bottle; attempt 2 fails.
+        // The driver cannot cancel the note.
+        Assert.Equal(HttpStatusCode.Forbidden, (await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/cancel", new { reason = "Không giao được" }, token)).StatusCode);
+
+        // Attempt 1 fails; attempt 2 hands over 1 bottle.
         await OkAsync(await owner.PostAsync($"/api/deliveries/{deliveryId}/dispatch", null, token), token);
         var first = await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts", new { }, token), token);
-        await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts/{first.GetProperty("id").GetGuid()}/complete", new
-        {
-            items = new[] { new { allocationId = allocation, deliveredBaseQuantity = 1L } }, receiverName = "Farmer Test", proofImageUrl = await UploadAsync(driver, token),
-        }, token), token);
+        Assert.Equal("RETRY_PENDING", (await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts/{first.GetProperty("id").GetGuid()}/complete",
+            new { failureReasonCode = "CUSTOMER_ABSENT" }, token), token)).GetProperty("status").GetString());
         await OkAsync(await owner.PostAsync($"/api/deliveries/{deliveryId}/dispatch", null, token), token);
         var second = await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts", new { }, token), token);
-        Assert.Equal("RETRY_PENDING", (await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts/{second.GetProperty("id").GetGuid()}/complete",
-            new { failureReasonCode = "CUSTOMER_ABSENT" }, token), token)).GetProperty("status").GetString());
-
-        // The driver cannot cancel; the store cancels the note, then the rest of the line.
-        Assert.Equal(HttpStatusCode.Forbidden, (await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/cancel", new { reason = "Không giao được" }, token)).StatusCode);
-        await OkAsync(await owner.PostAsJsonAsync($"/api/deliveries/{deliveryId}/receive-remainder", new { reason = "Khách không nhận phần còn lại", receivedAll = true }, token), token);
-        Assert.Equal(2, (await BalanceAsync(e, token)).Reserved); // the order still holds the remainder until it is cancelled
-        var order = await OkAsync(await owner.PostAsJsonAsync($"/api/orders/{orderId}/items/{orderItemId}/cancel-remaining",
-            new { reason = "Khách không nhận phần còn lại" }, token), token);
+        await OkAsync(await driver.PostAsJsonAsync($"/api/deliveries/{deliveryId}/attempts/{second.GetProperty("id").GetGuid()}/complete", new
+        {
+            items = new[] { new { allocationId = allocation, deliveredBaseQuantity = 1L } }, receiverName = "Farmer Test", proofImageUrl = await UploadAsync(driver, token),
+            failureReasonCode = "OTHER",
+        }, token), token);
+        var order = await OkAsync(await owner.GetAsync($"/api/orders/{orderId}", token), token);
         Assert.Equal("PARTIALLY_CANCELLED", order.GetProperty("status").GetString()); // final: part handed over, part cancelled
+
+        // No third trip: the driver brings the 2 bottles back as free stock.
+        Assert.False((await owner.PostAsync($"/api/deliveries/{deliveryId}/dispatch", null, token)).IsSuccessStatusCode);
+        await OkAsync(await owner.PostAsJsonAsync($"/api/deliveries/{deliveryId}/receive-remainder", new { reason = "Khách không nhận phần còn lại", receivedAll = true }, token), token);
         var (onHand, reserved) = await BalanceAsync(e, token);
         Assert.Equal(999, onHand);
         Assert.Equal(0, reserved);
@@ -283,8 +286,9 @@ public sealed class AlternatePathsEndToEndTests(StaffHttpTests.StaffApiFactory f
     {
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
             new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity }, token), token);
+        var creditPlan = settlement == "CREDIT" ? await EndOfMonthPlanAsync(farmer, null, token) : null;
         return (await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
-            new { source = "FARMER_MOBILE", settlementType = settlement, fulfillmentType = "PICKUP" }, token), token)).GetProperty("id").GetGuid();
+            new { source = "FARMER_MOBILE", settlementType = settlement, fulfillmentType = "PICKUP", creditPlan }, token), token)).GetProperty("id").GetGuid();
     }
 
     private static async Task<Guid> PickedUpCreditOrderAsync(HttpClient owner, HttpClient farmer, CreditTestDatabase e, long quantity, CancellationToken token)

@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Auth.Interfaces;
@@ -135,6 +136,15 @@ internal sealed class EndToEndHost : IAsyncDisposable
         Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode} {response.RequestMessage?.Method} " +
                                                    $"{response.RequestMessage?.RequestUri?.AbsolutePath}: {body}");
         return body.Length == 0 ? default : JsonDocument.Parse(body).RootElement.Clone();
+    }
+
+    // Since 2026-12-18 every CREDIT order carries a plan the customer accepted. The end-of-month plan bears no interest when
+    // paid on time, so flows that only need "a credit order" keep their amounts. customerId null = the Farmer's own quote.
+    public static async Task<object> EndOfMonthPlanAsync(HttpClient client, Guid? customerId, CancellationToken token)
+    {
+        var path = customerId is { } id ? $"/api/customers/{id}/credit-plans/quote" : "/api/me/credit-plans/quote";
+        var quote = await OkAsync(await client.PostAsJsonAsync(path, new { amount = 100_000m }, token), token);
+        return new { plan = "END_OF_MONTH", termsAccepted = true, termsKey = quote.GetProperty("termsKey").GetString() };
     }
 
     public async ValueTask DisposeAsync() => await App.DisposeAsync();

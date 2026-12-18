@@ -266,7 +266,7 @@ public sealed class ReturnPickupEndToEndTests(StaffHttpTests.StaffApiFactory fac
         await OkAsync(await farmer.PostAsJsonAsync("/api/me/cart/items",
             new { storeProductId = e.StoreProductId, productPackagingId = e.PackagingId, quantity = 4L }, token), token);
         var order = await OkAsync(await farmer.PostAsJsonAsync("/api/me/orders",
-            new { source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP" }, token), token);
+            new { source = "FARMER_MOBILE", settlementType = "CREDIT", fulfillmentType = "PICKUP", creditPlan = await EndOfMonthPlanAsync(farmer, null, token) }, token), token);
         var orderId = order.GetProperty("id").GetGuid();
         var confirmed = await OkAsync(await owner.PostAsync($"/api/orders/{orderId}/confirm", null, token), token);
         var orderItemId = confirmed.GetProperty("items")[0].GetProperty("id").GetGuid();

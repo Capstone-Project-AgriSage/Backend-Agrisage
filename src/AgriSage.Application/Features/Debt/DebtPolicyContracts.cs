@@ -24,10 +24,12 @@ public sealed record DebtPolicyResponse(
     int? MaxExtensionDaysPerRollover = null,
     int? CreditSuspensionWarningDays = null,
     decimal MonthlyInterestRate = 0,
-    decimal OverdueMonthlyRate = 0);
+    decimal OverdueMonthlyRate = 0,
+    int OverdueCreditBlockDays = StoreDebtPolicy.DefaultOverdueCreditBlockDays);
 
 // Replaces the whole policy (owner only). Version is the one last read (0 while the store has no policy).
-// Interest rates are percent per month; a client that omits one keeps the saved rate.
+// Interest rates are percent per month; a client that omits one keeps the saved rate. OverdueCreditBlockDays: new credit is
+// refused once a debt is more than this many days overdue; omitted keeps the saved value.
 public sealed record UpdateDebtPolicyRequest(
     int DefaultGraceDays,
     DebtReminderOffsetsDto ReminderOffsets,
@@ -41,7 +43,8 @@ public sealed record UpdateDebtPolicyRequest(
     int? MaxExtensionDaysPerRollover = null,
     int? CreditSuspensionWarningDays = null,
     decimal? MonthlyInterestRate = null,
-    decimal? OverdueMonthlyRate = null);
+    decimal? OverdueMonthlyRate = null,
+    int? OverdueCreditBlockDays = null);
 
 public interface IDebtPolicyService
 {
@@ -77,5 +80,6 @@ public sealed class UpdateDebtPolicyRequestValidator : AbstractValidator<UpdateD
         RuleFor(r => r.CreditSuspensionWarningDays).InclusiveBetween(1, DebtLimits.MaxTermDays).When(r => r.CreditSuspensionWarningDays.HasValue);
         RuleFor(r => r.MonthlyInterestRate).Must(rate => rate is null || CreditTerms.IsRate(rate.Value)).WithMessage(RateMessage);
         RuleFor(r => r.OverdueMonthlyRate).Must(rate => rate is null || CreditTerms.IsRate(rate.Value)).WithMessage(RateMessage);
+        RuleFor(r => r.OverdueCreditBlockDays).InclusiveBetween(0, DebtLimits.MaxTermDays).When(r => r.OverdueCreditBlockDays.HasValue);
     }
 }

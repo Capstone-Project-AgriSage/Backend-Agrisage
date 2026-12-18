@@ -187,6 +187,7 @@ public sealed class CreditPlanDatabaseTests
     public async Task Overdue_debt_blocks_new_credit_until_it_is_paid_or_disputed()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);
+        await e.SetOverdueCreditBlockDaysAsync(0, Token);
         await ReceiveAsync(e, Six, 6);
         Task<CreditEligibilityResponse> Check() => Run(e, sp => sp.GetRequiredService<ICreditEligibilityService>().CheckAsync(e.FarmerId, 1_000_000m, Token));
         On(e, new DateOnly(2026, 11, 5));

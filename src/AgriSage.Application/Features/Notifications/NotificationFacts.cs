@@ -12,4 +12,9 @@ public sealed record NotificationFacts(
     string? FarmerName = null,
     decimal? CreditLimit = null,
     decimal? PreviousCreditLimit = null,
-    string? Reason = null);
+    string? Reason = null,
+    // The payments of a credit plan's new debt; DueDate is then the first payment's.
+    int? Installments = null,
+    // A reschedule of instalments: by how many months, and whether the added months bear interest.
+    int? Months = null,
+    bool? ChargeInterest = null);

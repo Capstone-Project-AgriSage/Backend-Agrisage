@@ -54,6 +54,7 @@ public sealed class DebtPolicyService(
             request.CreditSuspensionWarningDays);
         policy.UpdateInterestRates(request.MonthlyInterestRate ?? policy.MonthlyInterestRate,
             request.OverdueMonthlyRate ?? policy.OverdueMonthlyRate);
+        policy.UpdateOverdueCreditBlockDays(request.OverdueCreditBlockDays ?? policy.OverdueCreditBlockDays);
         var after = Snapshot.Of(policy);
         if (created || before != after)
         {
@@ -70,7 +71,7 @@ public sealed class DebtPolicyService(
         new(p.ReminderOffsets.N2, p.ReminderOffsets.N4, p.ReminderOffsets.N5), p.StaffRolloverLimit,
         p.OwnerReviewAfterRollovers, p.OnTimeSeasonsForLimitRaise, p.MaxCreditTermDays, p.MaxTotalExtensionDays, p.Version,
         isDefault, p.RemindersStartDate, p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays,
-        p.MonthlyInterestRate, p.OverdueMonthlyRate);
+        p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays);
 
     // Record equality tells whether the save changed anything; the audit stores it as old and new values.
     private sealed record Snapshot(
@@ -84,10 +85,11 @@ public sealed class DebtPolicyService(
         int? MaxExtensionDaysPerRollover,
         int? CreditSuspensionWarningDays,
         decimal MonthlyInterestRate,
-        decimal OverdueMonthlyRate)
+        decimal OverdueMonthlyRate,
+        int OverdueCreditBlockDays)
     {
         public static Snapshot Of(StoreDebtPolicy p) => new(p.DefaultGraceDays, p.ReminderOffsets, p.StaffRolloverLimit,
             p.OwnerReviewAfterRollovers, p.OnTimeSeasonsForLimitRaise, p.MaxCreditTermDays, p.MaxTotalExtensionDays,
-            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays, p.MonthlyInterestRate, p.OverdueMonthlyRate);
+            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays, p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays);
     }
 }

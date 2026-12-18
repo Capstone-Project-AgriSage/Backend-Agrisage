@@ -48,6 +48,8 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     public async Task<IReadOnlyList<PaymentResponse>> Payments(Guid id, CancellationToken token) => (await service.EntryAsync(id, token)).Payments;
     [HttpGet("api/debt-entries/{id:guid}/ledger")]
     public async Task<IReadOnlyList<DebtTransactionResponse>> Ledger(Guid id, CancellationToken token) => (await service.EntryAsync(id, token)).Transactions;
+    [HttpGet("api/debt-entries/{id:guid}/prepay-preview")]
+    public Task<DebtPrepayPreviewResponse> PrepayPreview(Guid id, [FromQuery] decimal amount, CancellationToken token) => service.PrepayPreviewAsync(id, amount, token);
     [HttpPost("api/debt-entries/{id:guid}/dispute")]
     public Task<DebtEntryResponse> Dispute(Guid id, DebtReasonRequest request, CancellationToken token) => service.ActionAsync(id, "DISPUTE", request.Reason, null, null, token);
     [HttpPost("api/debt-entries/{id:guid}/keep")]
@@ -58,6 +60,12 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     [HttpPost("api/debt-entries/{id:guid}/adjust")]
     [Authorize(Roles = ApiRoles.Manage)]
     public Task<DebtEntryResponse> Adjust(Guid id, DebtAdjustmentRequest request, CancellationToken token) => service.AdjustOnceAsync(id, request with { OperationKey = FinancialOperationKey.Read(Request, request.OperationKey) }, token);
+    [HttpPost("api/debt-entries/{id:guid}/waive-interest")]
+    [Authorize(Roles = ApiRoles.Manage)]
+    public Task<DebtEntryResponse> WaiveInterest(Guid id, DebtAdjustmentRequest request, CancellationToken token) => service.WaiveInterestAsync(id, request with { OperationKey = FinancialOperationKey.Read(Request, request.OperationKey) }, token);
+    [HttpPost("api/debt-entries/{id:guid}/reschedule")]
+    [Authorize(Roles = ApiRoles.Manage)]
+    public Task<DebtEntryResponse> Reschedule(Guid id, DebtRescheduleRequest request, CancellationToken token) => service.RescheduleAsync(id, request, token);
     [HttpPost("api/debt-entries/{id:guid}/cancel")]
     [Authorize(Roles = ApiRoles.Manage)]
     public Task<DebtEntryResponse> Cancel(Guid id, DebtCancelRequest request, CancellationToken token) => service.ActionAsync(id, "CANCEL", request.Reason, null, null, request.ReasonCode, token);

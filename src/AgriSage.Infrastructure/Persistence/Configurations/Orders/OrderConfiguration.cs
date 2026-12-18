@@ -50,6 +50,12 @@ internal sealed class OrderConfiguration : EntityConfiguration<Order>
         builder.HasReference<Order, UserAddress>(order => order.SourceAddressId);
         builder.HasUserReference(order => order.CreatedBy);
         builder.HasUserReference(order => order.CreditTermsAcceptedBy);
+        builder.Property(order => order.OverdueCreditReason).HasMaxLength(1000);
+        builder.Ignore(order => order.OverdueCreditAllowed);
+        builder.HasUserReference(order => order.OverdueCreditAllowedBy);
+        builder.HasCheck("overdue_credit_allowed", "(overdue_credit_allowed_at IS NULL AND overdue_credit_allowed_by IS NULL "
+            + "AND overdue_credit_reason IS NULL) OR (settlement_type = 'CREDIT' AND overdue_credit_allowed_at IS NOT NULL "
+            + "AND overdue_credit_allowed_by IS NOT NULL AND overdue_credit_reason IS NOT NULL)");
         builder.HasCheck("credit_terms", "credit_plan IS NULL OR (settlement_type = 'CREDIT' AND credit_installments IS NOT NULL "
             + "AND credit_interest_free_months IS NOT NULL AND credit_monthly_rate IS NOT NULL AND credit_overdue_monthly_rate IS NOT NULL "
             + "AND credit_terms_accepted_at IS NOT NULL AND credit_terms_accepted_by IS NOT NULL)");

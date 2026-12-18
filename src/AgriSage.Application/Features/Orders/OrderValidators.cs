@@ -67,6 +67,12 @@ public sealed class CreateCounterOrderRequestValidator : AbstractValidator<Creat
         RuleFor(r => r.CreditPlan!).SetValidator(new AgriSage.Application.Features.Credit.CreditPlanChoiceValidator()).When(r => r.CreditPlan is not null);
         RuleFor(r => r.CreditPlan).Null().When(r => !EnumText.TryParse<SettlementType>(r.SettlementType, out var type) || type != SettlementType.Credit)
             .WithMessage("Only a CREDIT order has a credit plan.");
+        // Since 2026-12-18 every credit order states how it is paid: no more interest-free debt without a plan.
+        RuleFor(r => r.CreditPlan).NotNull().When(r => EnumText.TryParse<SettlementType>(r.SettlementType, out var type) && type == SettlementType.Credit)
+            .WithMessage("Chọn cách trả cho đơn mua chịu.");
+        RuleFor(r => r.OverdueCreditReason).MaximumLength(1000);
+        RuleFor(r => r.OverdueCreditReason).Empty().When(r => !EnumText.TryParse<SettlementType>(r.SettlementType, out var type) || type != SettlementType.Credit)
+            .WithMessage("Only a CREDIT order can be allowed despite overdue debt.");
 
         RuleFor(r => r.Items).NotEmpty()
             .Must(items => items is null || items.Count <= MaxItems).WithMessage($"At most {MaxItems} lines per order.")

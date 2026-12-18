@@ -42,7 +42,21 @@ public sealed class CreditTier : SoftDeletableEntity
     // First months of an instalment or season-end purchase without interest (Thường 1, Thân thiết 2, VIP 3).
     public int InterestFreeMonths { get; private set; }
 
+    // The tier's own rates in percent a month (2026-12-18); null uses the store's. 0 means no interest of that kind, so the
+    // owner can sell to a tier without interest. Copied onto each purchase when its terms are accepted.
+    public decimal? MonthlyInterestRate { get; private set; }
+
+    public decimal? OverdueMonthlyRate { get; private set; }
+
     public bool IsActive { get; private set; }
+
+    public void SetInterestRates(decimal? monthlyInterestRate, decimal? overdueMonthlyRate)
+    {
+        if (monthlyInterestRate is { } m && !CreditTerms.IsRate(m) || overdueMonthlyRate is { } o && !CreditTerms.IsRate(o))
+            throw new DomainException($"Interest rates must be between 0 and {CreditTerms.MaxMonthlyRate} percent a month.");
+        MonthlyInterestRate = monthlyInterestRate;
+        OverdueMonthlyRate = overdueMonthlyRate;
+    }
 
     public void Update(string name, string? description, decimal defaultCreditLimit, int defaultPaymentTermDays,
         int interestFreeMonths)

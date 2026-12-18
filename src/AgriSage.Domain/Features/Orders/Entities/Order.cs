@@ -106,6 +106,16 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
 
     public Guid? CreditTermsAcceptedBy { get; private set; }
 
+    // The store owner let this CREDIT order through although the customer has debt overdue past the store's limit
+    // (2026-12-18): who, when and why. Null on every other order.
+    public Guid? OverdueCreditAllowedBy { get; private set; }
+
+    public DateTimeOffset? OverdueCreditAllowedAt { get; private set; }
+
+    public string? OverdueCreditReason { get; private set; }
+
+    public bool OverdueCreditAllowed => OverdueCreditAllowedAt is not null;
+
     public CreditTerms? AcceptedCreditTerms => CreditPlan is { } plan
         ? CreditTerms.Restore(plan, CreditInstallments!.Value, CreditInterestFreeMonths!.Value, CreditMonthlyRate!.Value, CreditOverdueMonthlyRate!.Value)
         : null;
@@ -246,6 +256,16 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         CreditOverdueMonthlyRate = terms.OverdueMonthlyRate;
         CreditTermsAcceptedAt = acceptedAt;
         CreditTermsAcceptedBy = Guard.NotEmpty(acceptedBy);
+    }
+
+    // The owner's exception to the overdue-debt rule, for this order only. The caller checks that the actor is the owner.
+    public void AllowOverdueCredit(Guid allowedBy, DateTimeOffset allowedAt, string reason)
+    {
+        EnsurePending();
+        if (SettlementType != SettlementType.Credit) throw new DomainException("Only a CREDIT order can be allowed despite overdue debt.");
+        OverdueCreditAllowedBy = Guard.NotEmpty(allowedBy);
+        OverdueCreditAllowedAt = allowedAt;
+        OverdueCreditReason = Guard.NotNullOrWhiteSpace(reason).Trim();
     }
 
     // cropSeasonId: the debt-collection season the CREDIT order belongs to, fixed at confirmation (CS-04, D15); null when

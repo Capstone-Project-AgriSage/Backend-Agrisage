@@ -1,10 +1,12 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Auth;
 using AgriSage.Application.Features.Pricing;
 using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Features.Inventory;
 using AgriSage.Domain.Features.Customers.Entities;
+using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Orders;
 using AgriSage.Domain.Features.Orders.Entities;
 using AgriSage.Domain.Features.Orders.Enums;
@@ -35,7 +37,9 @@ public sealed record OrderDraft(
     // caller checks the credit it needs; confirmation re-checks it under the customer lock (OrderSettlementGuard).
     bool CreditCheckedByCaller = false,
     // The customer's choice of how to pay a CREDIT order; the actor is who accepted the terms (or read them to the customer).
-    CreditPlanChoice? CreditPlan = null);
+    CreditPlanChoice? CreditPlan = null,
+    // Store owner only: why this CREDIT order may go through although the customer has debt overdue past the store's limit.
+    string? OverdueCreditReason = null);
 
 // A line checked against the catalog and the order's price list, ready for Order.AddItem.
 public sealed record ResolvedOrderLine(
@@ -110,11 +114,18 @@ public sealed class OrderBuilder(
             await CreditPlans.AcceptAsync(context, order, choice, actor, now, cancellationToken);
         }
 
+        if (!string.IsNullOrWhiteSpace(draft.OverdueCreditReason))
+        {
+            if (!RoleCodeFormat.TryParse(currentUser.Role, out var role) || role is not (RoleCode.StoreOwner or RoleCode.Admin))
+                throw new ForbiddenException("Only the store owner can allow credit despite overdue debt.");
+            order.AllowOverdueCredit(actor, now, draft.OverdueCreditReason);
+        }
+
         if (draft.SettlementType == SettlementType.Credit)
         {
             if (!draft.CreditCheckedByCaller)
                 CreditEligibilityService.RequireEligible(await creditEligibility.CheckAsync(
-                    farmer!.Id, order.TotalAmount, cancellationToken));
+                    farmer!.Id, order.TotalAmount, cancellationToken, order.OverdueCreditAllowed));
             var today = BusinessCalendar.Today(now);
             foreach (var demand in order.Items.GroupBy(i => i.StoreProductId))
             {
