@@ -4,6 +4,7 @@ using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Features.Debt;
 using AgriSage.Application.Features.Orders;
 using AgriSage.Application.Features.Payments;
+using AgriSage.Application.Features.Reports;
 using AgriSage.Domain.Features.Debt;
 using AgriSage.Domain.Features.Debt.Entities;
 using AgriSage.Infrastructure.Persistence;
@@ -220,5 +221,59 @@ public sealed class CreditPlanReviewDatabaseTests
         await ReceiveAsync(m, Month, 1);
         var month = (await DebtsAsync(m)).Single();
         Assert.Equal(0m, (await Run(m, sp => sp.GetRequiredService<IDebtService>().PrepayPreviewAsync(month.Id, 500_000m, Token))).InterestSaved);
+    }
+
+    // FB2 (committee, 2026-12-13): with interest, late interest, a waiver and a repayment, every debt figure shown to the owner
+    // (debt page cards, the lists they open, the overview reports) is the same number.
+    [CreditDbFact]
+    public async Task With_interest_a_waiver_and_a_repayment_every_debt_figure_agrees()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        await ReceiveAsync(e, SixPayments, 10);
+        var debts = await DebtsAsync(e);
+        At(e, debts[2].DueDate.AddDays(10));
+        await JobAsync(e);
+        var charged = (await DebtsAsync(e)).First(x => x.InterestOutstanding > 0);
+        await Run(e, sp => sp.GetRequiredService<IDebtService>().WaiveInterestAsync(charged.Id,
+            new(Math.Floor(charged.InterestOutstanding / 2), "Khách khó khăn", "KHO_KHAN"), Token));
+        await Run(e, sp => sp.GetRequiredService<IPaymentService>()
+            .ReceiveCashAsync(new("DEBT_REPAYMENT", 1_500_000m, FarmerProfileId: e.FarmerId), Token));
+
+        var today = BusinessCalendar.Today(e.Clock.UtcNow);
+        var d = await Run(e, sp => sp.GetRequiredService<IDebtService>().DashboardAsync(Token));
+        var owed = await Run(e, sp => sp.GetRequiredService<IDebtService>().EntriesSummaryAsync(new() { HasOutstanding = true }, Token));
+        var all = await Run(e, sp => sp.GetRequiredService<IDebtService>().EntriesSummaryAsync(new(), Token));
+        var late = await Run(e, sp => sp.GetRequiredService<IDebtService>().EntriesSummaryAsync(new() { OverdueOnly = true }, Token));
+        var customers = await Run(e, sp => sp.GetRequiredService<IDebtService>().AccountsSummaryAsync(new() { HasOutstanding = true }, Token));
+        var aging = (await Run(e, sp => sp.GetRequiredService<IDebtReportService>().AgingAsync(new(), Token))).Totals;
+        var groups = (await Run(e, sp => sp.GetRequiredService<IDebtReportService>().GroupsAsync(Token))).Rows;
+        var exposure = (await Run(e, sp => sp.GetRequiredService<IOperationalReportService>().CreditAsync(Token))).Totals;
+        var collected = (await Run(e, sp => sp.GetRequiredService<IDebtReportService>().CollectionsAsync(
+            new() { FromDate = today, ToDate = today, GroupBy = "METHOD" }, Token))).Totals;
+        var repayments = await Run(e, sp => sp.GetRequiredService<IPaymentService>().SummaryAsync(
+            new() { PaymentContext = "DEBT_REPAYMENT", Status = "PAID", ConfirmedFrom = today, ConfirmedTo = today }, Token));
+
+        // The scenario really has unpaid interest, late interest and an overdue part.
+        Assert.True(d.InterestOutstanding > 0 && d.OverdueInterestOutstanding > 0 && d.TotalOverdueDebt > 0,
+            $"interest {d.InterestOutstanding}, late {d.OverdueInterestOutstanding}, overdue {d.TotalOverdueDebt}");
+        // "Tổng dư nợ" everywhere.
+        Assert.All(new[] { owed.OutstandingAmount, customers.CurrentBalance, aging.Total, exposure.Outstanding, groups.Sum(g => g.Outstanding) },
+            total => Assert.Equal(d.TotalOutstandingDebt, total));
+        // Its parts, as the card shows them, are the list's unpaid parts.
+        Assert.Equal((d.PrincipalOutstanding, d.InterestOutstanding, d.OverdueInterestOutstanding),
+            (owed.PrincipalOutstanding, owed.InterestOutstanding, owed.OverdueInterestOutstanding));
+        Assert.Equal(d.TotalOutstandingDebt, d.PrincipalOutstanding + d.InterestOutstanding + d.OverdueInterestOutstanding);
+        // "Nợ quá hạn" everywhere.
+        Assert.All(new[] { late.OutstandingAmount, owed.OverdueAmount, customers.OverdueAmount, aging.Total - aging.NotDue, groups.Sum(g => g.OverdueAmount) },
+            total => Assert.Equal(d.TotalOverdueDebt, total));
+        // "Khách đang nợ".
+        Assert.Equal(d.CustomersWithDebt, customers.Count);
+        Assert.Equal(d.CustomersWithDebt, groups.Sum(g => g.CustomersWithDebt));
+        // "Thu nợ hôm nay": the card, the overview's collections and the repayment history.
+        Assert.Equal(1_500_000m, d.CollectedToday);
+        Assert.Equal((d.CollectedToday, d.CollectedToday), (collected.CollectedAmount, repayments.Amount));
+        // Each row of the list adds up: goods + interest added = paid + reduced (the waiver included) + still owed.
+        Assert.Equal(all.OriginalAmount + all.InterestAmount + all.OverdueInterestAmount, all.TotalPaid + all.ReducedAmount + all.OutstandingAmount);
+        Assert.Equal(Math.Floor(charged.InterestOutstanding / 2), all.ReducedAmount);
     }
 }
