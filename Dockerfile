@@ -7,7 +7,7 @@
 # Reference seed and the first Admin account run with the API image itself:
 #   docker run --rm --env-file staging.env agrisage-api --seed --create-admin
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.401 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405 AS build
 WORKDIR /src
 COPY global.json dotnet-tools.json Directory.Build.props Directory.Packages.props ./
 COPY src/AgriSage.Domain/AgriSage.Domain.csproj src/AgriSage.Domain/
