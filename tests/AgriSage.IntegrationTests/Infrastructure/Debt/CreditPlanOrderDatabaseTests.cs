@@ -68,6 +68,57 @@ public sealed class CreditPlanOrderDatabaseTests
         (await Assert.ThrowsAsync<BusinessRuleException>(act)).Errors!.Single().Value.Single();
 
     [CreditDbFact]
+    public async Task Installment_extensions_use_the_limits_of_the_order_and_keep_the_first_move()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        using var scope = e.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        var policy = new StoreDebtPolicy(e.StoreId);
+        policy.ConfigureSchedule(20, 100_000, [2, 3], new(1, 2, 4));
+        db.StoreDebtPolicies.Add(policy);
+        await db.SaveChangesAsync(Token);
+        var quote = await QuoteAsync(e, 3_000_000);
+        var order = await OrderAsync(e, 3, new("INSTALLMENTS", 3, true, quote.TermsKey));
+        policy.ConfigureSchedule(null, null, null, new());
+        await db.SaveChangesAsync(Token);
+        await ConfirmAsync(e, order);
+        await PickupAsync(e, order, 3);
+        var first = (await DebtsAsync(e, order.Id)).First();
+        Task<DebtEntryResponse> Move(int months) => Run(e, sp => sp.GetRequiredService<IDebtService>()
+            .RescheduleAsync(first.Id, new(months, false, "Mất mùa", "MAT_MUA", Guid.NewGuid()), Token));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => Move(2));
+        await Move(1);
+        await Assert.ThrowsAsync<BusinessRuleException>(() => Move(1));
+        Assert.Equal(first.DueDate.AddMonths(1), (await DebtsAsync(e, order.Id)).First().DueDate);
+    }
+
+    [CreditDbFact]
+    public async Task Schedule_changes_expire_quotes_and_preserve_the_accepted_rules()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        var previous = await QuoteAsync(e, 1_000_000m);
+        using var scope = e.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        var policy = await db.StoreDebtPolicies.SingleOrDefaultAsync(Token);
+        if (policy is null)
+        {
+            policy = new StoreDebtPolicy(await db.Stores.Select(s => s.Id).SingleAsync(Token));
+            db.StoreDebtPolicies.Add(policy);
+        }
+        policy.ConfigureSchedule(4, 200_000, [3, 6]);
+        await db.SaveChangesAsync(Token);
+        var quote = await QuoteAsync(e, 1_000_000m);
+        Assert.Equal(new DateOnly(2026, 11, 30), quote.Plans[0].Payments.Single().DueDate);
+        Assert.Equal([3], quote.Plans.Where(p => p.Available && p.Plan == "INSTALLMENTS").Select(p => p.Installments));
+        Assert.Equal("TERMS_CHANGED", await RefusedAsync(() => OrderAsync(e, 1, new("END_OF_MONTH", null, true, previous.TermsKey))));
+        var order = await OrderAsync(e, 1, new("END_OF_MONTH", null, true, quote.TermsKey));
+        policy.ConfigureSchedule(20, 100_000, [2]);
+        await db.SaveChangesAsync(Token);
+        var stored = await db.Orders.AsNoTracking().SingleAsync(o => o.Id == order.Id, Token);
+        Assert.Equal(4, stored.AcceptedCreditTerms!.Rules.CutoffDay);
+    }
+
+    [CreditDbFact]
     public async Task The_quote_lists_every_plan_with_the_figures_of_the_policy()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);

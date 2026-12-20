@@ -46,6 +46,12 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
         var driverId = await host.AddMemberAsync(RoleCode.DeliveryStaff, "DELIVERY_STAFF", "COD Driver", token);
         using var owner = await host.ClientAsync(e.User.UserId!.Value, "STORE_OWNER", token);
         using var driver = await host.ClientAsync(driverId, "DELIVERY_STAFF", token);
+        if (shortCash)
+        {
+            // A COD shortage must not be added to an existing customer receivable.
+            await OkAsync(await owner.PostAsJsonAsync($"/api/customers/{e.FarmerId}/debt/manual-entries",
+                new { amount = 350_000, dueDate = "2026-12-01", reason = "Opening balance" }, token), token);
+        }
         var key = Guid.NewGuid();
         var creditPlan = settlement == "CREDIT" ? await EndOfMonthPlanAsync(owner, e.FarmerId, token) : null;
         var request = new
@@ -245,12 +251,20 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
         Assert.Equal(0, await custodyDb.DebtEntries.CountAsync(d => d.OrderId == orderId, token));
         if (shortCash)
         {
+            async Task AssertExistingDebtAsync()
+            {
+                Assert.Equal(350_000m, await custodyDb.DebtAccounts.Where(a => a.FarmerProfileId == e.FarmerId)
+                    .Select(a => a.CurrentBalance).SingleAsync(token));
+                Assert.Equal(1, await custodyDb.DebtTransactions.CountAsync(token));
+            }
+            await AssertExistingDebtAsync();
             Assert.Equal(1, await custodyDb.DeliveryIncidents.CountAsync(i => i.DeliveryId == deliveryId, token));
             await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash", new { paymentContext = "ORDER_PAYMENT", orderId, amount = 1_000_000 }, token), token);
             var recovered = await OkAsync(await owner.GetAsync($"/api/orders/{orderId}", token), token);
             Assert.Equal("COMPLETED", recovered.GetProperty("status").GetString());
             var money = await OkAsync(await owner.GetAsync($"/api/orders/{orderId}/payments", token), token);
             Assert.Equal(0, money.GetProperty("availablePrepayment").GetDecimal());
+            await AssertExistingDebtAsync();
         }
     }
 

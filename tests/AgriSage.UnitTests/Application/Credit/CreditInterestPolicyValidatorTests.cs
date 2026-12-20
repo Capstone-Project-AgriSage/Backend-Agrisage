@@ -22,11 +22,12 @@ public sealed class CreditInterestPolicyValidatorTests
     }
 
     [Theory]
-    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
     [InlineData(1, true)]
     [InlineData(3, true)]
     [InlineData(4, false)]
-    public void A_tier_gives_one_to_three_interest_free_months(int months, bool valid)
+    public void A_tier_gives_zero_to_three_interest_free_months(int months, bool valid)
     {
         Assert.Equal(valid, new CreditTierRequestValidator().Validate(new CreditTierRequest("VIP", "VIP", 0, 30, InterestFreeMonths: months)).IsValid);
         Assert.Equal(valid, new UpdateCreditTierRequestValidator().Validate(new UpdateCreditTierRequest("VIP", 0, 30, InterestFreeMonths: months)).IsValid);

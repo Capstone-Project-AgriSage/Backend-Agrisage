@@ -90,9 +90,13 @@ public sealed class InvoiceService(IAgriSageDbContext context, ICurrentUserServi
             filtered = filtered.Where(x => x.EmailStatus == status);
         }
         var total = await filtered.LongCountAsync(token);
-        var items = await filtered.OrderByDescending(x => x.Invoice.IssuedAt).ThenByDescending(x => x.Invoice.Id).Skip(request.Skip).Take(request.PageSize)
-            .Select(x => new InvoiceListItem(x.Invoice.Id, x.Invoice.InvoiceNumber, x.Invoice.OrderId, x.Invoice.OrderNumber, x.Invoice.CustomerName,
-                x.Invoice.CustomerEmail, x.Invoice.TotalAmount, x.Invoice.IssuedAt, x.EmailStatus)).ToListAsync(token);
+        var rows = await filtered.OrderByDescending(x => x.Invoice.IssuedAt).ThenByDescending(x => x.Invoice.Id).Skip(request.Skip).Take(request.PageSize)
+            .Select(x => new { x.Invoice.Id, x.Invoice.InvoiceNumber, x.Invoice.OrderId, x.Invoice.OrderNumber, x.Invoice.CustomerName,
+                x.Invoice.CustomerEmail, x.Invoice.TotalAmount, x.Invoice.IssuedAt, x.EmailStatus, x.Invoice.SnapshotJson }).ToListAsync(token);
+        // Use the issued snapshot, not today's customer profile; keep this a bounded page and never load PDF bytes.
+        var items = rows.Select(x => new InvoiceListItem(x.Id, x.InvoiceNumber, x.OrderId, x.OrderNumber, x.CustomerName,
+            x.CustomerEmail, x.TotalAmount, x.IssuedAt, x.EmailStatus,
+            SnapshotCustomerType(x.SnapshotJson))).ToList();
         return new(items, request.Page, request.PageSize, total);
     }
 
@@ -159,6 +163,14 @@ public sealed class InvoiceService(IAgriSageDbContext context, ICurrentUserServi
         using var completion = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await context.SaveChangesAsync(completion.Token);
         return EmailResponse(attempt);
+    }
+
+    private static string? SnapshotCustomerType(string snapshot)
+    {
+        using var document = JsonDocument.Parse(snapshot);
+        return document.RootElement.TryGetProperty("order", out var order) && order.ValueKind == JsonValueKind.Object
+            && order.TryGetProperty("customerType", out var type) && type.ValueKind == JsonValueKind.String
+            ? type.GetString() : null;
     }
 
     private static InvoiceResponse ToResponse(SalesInvoice x, InvoiceSnapshot snapshot) =>

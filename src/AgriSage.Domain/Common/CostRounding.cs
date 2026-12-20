@@ -7,7 +7,8 @@ public static class CostRounding
     public const int UnitCostDecimals = 6;
     public const int MoneyDecimals = 0;
 
-    public const decimal MaxMoney = 9_999_999_999_999_999m;
+    // JSON numbers must survive JavaScript and Dart client round trips exactly.
+    public const decimal MaxMoney = 9_007_199_254_740_991m;
 
     public static bool IsMoney(decimal value) => value == decimal.Truncate(value)
         && value >= -MaxMoney && value <= MaxMoney;
@@ -33,6 +34,8 @@ public static class CostRounding
         Guard.Positive(quantity);
         if (alreadyReturned < 0 || alreadyReturned > sourceQuantity - quantity)
             throw new Exceptions.DomainException("Returned quantity exceeds the original cost source.");
+        if (alreadyAllocated != RoundUnitCost(sourceCost * alreadyReturned / sourceQuantity))
+            throw new Exceptions.DomainException("Historical returned cost requires reconciliation before another return.");
         var target = RoundUnitCost(sourceCost * (alreadyReturned + quantity) / sourceQuantity);
         var value = target - alreadyAllocated;
         if (value < 0 || target > sourceCost)

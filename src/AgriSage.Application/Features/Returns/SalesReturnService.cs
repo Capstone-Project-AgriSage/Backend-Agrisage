@@ -144,6 +144,14 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
             throw new BusinessRuleException("Vui lòng gửi ảnh tình trạng hàng trả để cửa hàng xem trước khi duyệt.");
         var storeId = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
+        Payments.FinancialWriteReplay<object>? replay = null;
+        if (request.OperationKey is { } key)
+        {
+            await locks.LockStoreAsync(storeId, token);
+            replay = new(context, storeId, actor, "RETURN_CREATE", key, new { actor, farmerId, request });
+            if (await replay.FindAsync(token) is { } previous)
+                return await queries.GetAsync(previous.ResultId, farmerId, token);
+        }
         await locks.LockOrderAsync(request.OrderId, token);
         var order = await queries.OrderAsync(request.OrderId, storeId, farmerId, false, token);
         if (farmerId != null && request.CollectionMethod.Trim().ToUpperInvariant() != SalesReturn.StaffPickup)
@@ -153,6 +161,7 @@ public sealed class SalesReturnService(IAgriSageDbContext context, IRowLockServi
             throw new BusinessRuleException(blocked);
         var salesReturn = await CreateCoreAsync(order, request, actor, token);
         context.SalesReturns.Add(salesReturn);
+        replay?.Record(salesReturn.Id, clock.UtcNow);
         audit.Record("RETURN_REQUESTED", "SALES_RETURN", salesReturn.Id, storeId);
         await context.SaveChangesAsync(token);
         var response = await queries.GetAsync(salesReturn.Id, farmerId, token);

@@ -6,7 +6,7 @@ namespace AgriSage.Application.Features.GoodsReceipts.Import;
 
 internal static class ReceiptImportChecks
 {
-    internal const decimal MaxAmount = 9_999_999_999_999_999.99m;
+    internal const decimal MaxAmount = AgriSage.Domain.Common.CostRounding.MaxMoney;
 
     internal static GoodsReceiptItemRequest DuplicateKey(GoodsReceiptItemRequest item) =>
         item with { SupplierLotNumber = item.SupplierLotNumber?.Trim().ToUpperInvariant(), Note = null, QualityNote = null };

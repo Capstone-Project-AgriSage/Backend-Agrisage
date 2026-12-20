@@ -1130,7 +1130,7 @@ Controller → AI HTTP Client
 
 Updated by the explicit currency audit request on 2026-12-14; extends #50.
 
-- Backend uses `decimal`. New or changed transaction inputs must be whole VND; reject fractions and amounts outside numeric(18,2) capacity via `CostRounding.IsMoney` / `Guard.Money`. Do not silently round user input.
+- Backend uses `decimal`. New or changed transaction inputs must be whole VND within ±9,007,199,254,740,991 (the exact integer range shared by JSON/JavaScript/Dart clients) via `CostRounding.IsMoney` / `Guard.Money`. The DB write guard enforces this limit without rewriting history or changing numeric(18,2). Read-only invoice filters may cover the full historical DB range. Do not silently round user input.
 - Computed monetary amounts use `CostRounding.RoundMoney`: one dong, midpoint away from zero. Percentages use `RoundPercent` (two decimals), never the money helper.
 - Keep numeric(20,6) for internal costs. A receipt stores its exact line total as inventory value and its six-decimal base cost as a snapshot. Issues multiply the unrounded total-cost/quantity ratio, then round once to six decimals; the final issue consumes the remainder.
 - Return compensation is allocated as differences of cumulative rounded values per order item across FEFO splits and already settled accepted returns. Order locks serialize the allocation. Do not independently round every lot up.

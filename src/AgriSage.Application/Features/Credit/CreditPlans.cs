@@ -28,7 +28,7 @@ public sealed record CreditPlanOption(string Plan, int Installments, bool Availa
 // The payments are those of goods received on ReceivedOn (today) and paid on time.
 public sealed record CreditPlanQuote(decimal Amount, DateOnly ReceivedOn, int InterestFreeMonths, decimal MonthlyInterestRate,
     decimal OverdueMonthlyRate, decimal MinInstallmentPrincipal, string TermsKey, bool Eligible, string ReasonCode,
-    decimal AvailableCredit, decimal OverdueAmount, IReadOnlyList<CreditPlanOption> Plans, int OverdueCreditBlockDays = 0);
+    decimal AvailableCredit, decimal OverdueAmount, IReadOnlyList<CreditPlanOption> Plans, int OverdueCreditBlockDays = 0, int CutoffDay = 20);
 
 // The plan an order was accepted with. Payments: expected while nothing was received; afterwards the debts are the schedule.
 public sealed record OrderCreditPlanResponse(string Plan, int Installments, int InterestFreeMonths, decimal MonthlyInterestRate,
@@ -63,14 +63,23 @@ public sealed class CreditPlanChoiceValidator : AbstractValidator<CreditPlanChoi
 // What the store offers a customer now: its rates and the free months of the customer's credit tier.
 public sealed record CreditOffer(int InterestFreeMonths, decimal MonthlyRate, decimal OverdueMonthlyRate)
 {
-    public string TermsKey => string.Create(CultureInfo.InvariantCulture, $"{InterestFreeMonths}-{MonthlyRate:0.##}-{OverdueMonthlyRate:0.##}");
+    public CreditScheduleRules Rules { get; init; } = CreditScheduleRules.Legacy;
+    public Guid? TierId { get; init; }
+    public string TermsKey => Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(
+        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            InterestFreeMonths,
+            MonthlyRate = MonthlyRate.ToString("0.##", CultureInfo.InvariantCulture),
+            OverdueMonthlyRate = OverdueMonthlyRate.ToString("0.##", CultureInfo.InvariantCulture),
+            Rules, TierId
+        })));
 
-    public CreditTerms Terms(CreditPlanType plan, int installments) => plan switch
+    public CreditTerms Terms(CreditPlanType plan, int installments) => (plan switch
     {
         CreditPlanType.EndOfMonth => CreditTerms.EndOfMonth(InterestFreeMonths, OverdueMonthlyRate),
         CreditPlanType.SeasonEnd => CreditTerms.SeasonEnd(InterestFreeMonths, MonthlyRate, OverdueMonthlyRate),
         _ => CreditTerms.InInstallments(installments, InterestFreeMonths, MonthlyRate, OverdueMonthlyRate),
-    };
+    }) with { Rules = Rules, TierId = TierId };
 }
 
 // The payments of goods received on a day, under the accepted terms. Season is set only when the debt is collected with it.
@@ -88,10 +97,10 @@ public static class CreditPlans
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == storeId, token) ?? new StoreDebtPolicy(storeId);
         // The customer's tier gives the free months and may replace the store's rates (2026-12-18).
         var tier = await db.FarmerCreditProfiles.AsNoTracking().Where(p => p.StoreId == storeId && p.FarmerProfileId == farmerId && p.CreditTier != null)
-            .Select(p => new { p.CreditTier!.InterestFreeMonths, p.CreditTier.MonthlyInterestRate, p.CreditTier.OverdueMonthlyRate })
+            .Select(p => new { p.CreditTier!.Id, p.CreditTier.InterestFreeMonths, p.CreditTier.MonthlyInterestRate, p.CreditTier.OverdueMonthlyRate })
             .SingleOrDefaultAsync(token);
-        return new(tier?.InterestFreeMonths ?? CreditTerms.MinInterestFreeMonths, tier?.MonthlyInterestRate ?? policy.MonthlyInterestRate,
-            tier?.OverdueMonthlyRate ?? policy.OverdueMonthlyRate);
+        return new CreditOffer(tier?.InterestFreeMonths ?? CreditTerms.DefaultInterestFreeMonths, tier?.MonthlyInterestRate ?? policy.MonthlyInterestRate,
+            tier?.OverdueMonthlyRate ?? policy.OverdueMonthlyRate) { Rules = policy.ScheduleRules ?? CreditScheduleRules.Legacy, TierId = tier?.Id };
     }
 
     // seasonId: the season the order belongs to (or would join). A season closed or due before the goods arrive is not used.
@@ -119,9 +128,9 @@ public static class CreditPlans
         if (choice.TermsKey != offer.TermsKey)
             throw Refuse("TERMS_CHANGED", "Điều khoản mua chịu vừa thay đổi. Vui lòng xem lại lịch trả rồi đồng ý lại.");
         var installments = choice.Installments ?? 1;
-        if (plan == CreditPlanType.Installments && !CreditTerms.InstallmentCountsFor(order.TotalAmount).Contains(installments))
+        if (plan == CreditPlanType.Installments && !offer.Rules.CountsFor(order.TotalAmount).Contains(installments))
             throw Refuse("AMOUNT_TOO_SMALL",
-                $"Đơn {order.TotalAmount:0} đ không chia được {installments} kỳ: mỗi kỳ phải từ {CreditTerms.MinInstallmentPrincipal:0} đ.");
+                $"Đơn {order.TotalAmount:0} đ không chia được {installments} kỳ: mỗi kỳ phải từ {offer.Rules.MinimumPrincipal:0} đ.");
         if (plan == CreditPlanType.SeasonEnd && await DebtDueLookup.OpenSeasonOnAsync(db, order.StoreId, BusinessCalendar.Today(at), token) is null)
             throw Refuse("NO_OPEN_SEASON", "Hiện không có vụ nào đang nhận đơn nên chưa chọn được cách trả cuối vụ.");
         order.AcceptCreditTerms(offer.Terms(plan, installments), actorId, at);
@@ -173,13 +182,13 @@ public sealed class CreditPlanService(IAgriSageDbContext db, ICreditEligibilityS
         var season = await DebtDueLookup.OpenSeasonOnAsync(db, store, today, token);
 
         var plans = new List<CreditPlanOption> { await OptionAsync(CreditPlanType.EndOfMonth, 1, null) };
-        foreach (var count in CreditTerms.InstallmentCounts)
+        foreach (var count in offer.Rules.Counts())
             plans.Add(await OptionAsync(CreditPlanType.Installments, count,
-                CreditTerms.InstallmentCountsFor(amount).Contains(count) ? null : "AMOUNT_TOO_SMALL"));
+                offer.Rules.CountsFor(amount).Contains(count) ? null : "AMOUNT_TOO_SMALL"));
         plans.Add(await OptionAsync(CreditPlanType.SeasonEnd, 1, season is null ? "NO_OPEN_SEASON" : null));
 
-        return new(amount, today, offer.InterestFreeMonths, offer.MonthlyRate, offer.OverdueMonthlyRate, CreditTerms.MinInstallmentPrincipal,
-            offer.TermsKey, check.Eligible, check.ReasonCode, check.AvailableCredit, check.OverdueAmount, plans, check.OverdueCreditBlockDays);
+        return new(amount, today, offer.InterestFreeMonths, offer.MonthlyRate, offer.OverdueMonthlyRate, offer.Rules.MinimumPrincipal,
+            offer.TermsKey, check.Eligible, check.ReasonCode, check.AvailableCredit, check.OverdueAmount, plans, check.OverdueCreditBlockDays, offer.Rules.CutoffDay);
 
         async Task<CreditPlanOption> OptionAsync(CreditPlanType plan, int count, string? problem)
         {

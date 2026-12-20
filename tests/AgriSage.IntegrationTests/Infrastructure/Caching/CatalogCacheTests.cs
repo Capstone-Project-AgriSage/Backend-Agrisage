@@ -25,6 +25,61 @@ public class CatalogCacheTests
     private static AgriSageDbContext Context(params IInterceptor[] interceptors) => new(
         new DbContextOptionsBuilder<AgriSageDbContext>().UseNpgsql().AddInterceptors(interceptors).Options);
     private sealed record Item(string Name);
+    private sealed record Price(decimal Amount);
+
+    [Theory]
+    [InlineData("Database", "copy_b")]
+    [InlineData("Search Path", "isolated_schema")]
+    [InlineData("Host", "localhost")]
+    [InlineData("Port", "55442")]
+    [InlineData("Username", "other_reader")]
+    public async Task Shared_backend_cannot_supply_another_database_or_schema_price(string setting, string value)
+    {
+        const string initial = "Host=127.0.0.1;Port=55441;Database=copy_a;Username=reader;Search Path=public;Password=one";
+        var second = new Npgsql.NpgsqlConnectionStringBuilder(initial) { [setting] = value };
+        await using var one = new AgriSageDbContext(new DbContextOptionsBuilder<AgriSageDbContext>().UseNpgsql(initial).Options);
+        await using var two = new AgriSageDbContext(new DbContextOptionsBuilder<AgriSageDbContext>().UseNpgsql(second.ConnectionString).Options);
+        var backend = new Backend();
+        var parameters = new { storeId = Guid.NewGuid(), productId = Guid.NewGuid() };
+        await new CatalogReadCache(backend, one).GetOrCreateAsync("prices", parameters, () => Task.FromResult(new Price(10_000m)), Token);
+        var actual = await new CatalogReadCache(backend, two).GetOrCreateAsync("prices", parameters, () => Task.FromResult(new Price(20_000m)), Token);
+        Assert.Equal(20_000m, actual.Amount);
+        Assert.Equal(2, backend.Values.Count);
+    }
+
+    [Fact]
+    public async Task Password_rotation_does_not_change_the_cached_data_identity()
+    {
+        await using var one = new AgriSageDbContext(new DbContextOptionsBuilder<AgriSageDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=copy_a;Username=reader;Password=one").Options);
+        await using var two = new AgriSageDbContext(new DbContextOptionsBuilder<AgriSageDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=copy_a;Username=reader;Password=two").Options);
+        var backend = new Backend();
+        await new CatalogReadCache(backend, one).GetOrCreateAsync("prices", new { }, () => Task.FromResult(new Price(10_000m)), Token);
+        var result = await new CatalogReadCache(backend, two).GetOrCreateAsync<Price>("prices", new { }, () => throw new InvalidOperationException("must use the same cached source"), Token);
+        Assert.Equal(10_000m, result.Amount);
+        Assert.Single(backend.Values);
+    }
+
+    [Fact]
+    public async Task Explicitly_disabled_Redis_ignores_inherited_URL_without_any_connection()
+    {
+        var options = new RedisOptions { Enabled = false, Url = "not-a-valid-inherited-url" };
+        Assert.Null(options.BuildConfiguration());
+        await using var backend = new RedisCatalogCacheBackend(Options.Create(options), NullLogger<RedisCatalogCacheBackend>.Instance);
+        Assert.Null(await backend.GenerationAsync(Token));
+        Assert.Null(await backend.GetAsync("price", Token));
+        await backend.SetAsync("price", "10000", Token);
+        await backend.InvalidateAsync();
+    }
+
+    [Fact]
+    public void Local_only_Redis_rejects_a_remote_URL_before_opening_any_connection()
+    {
+        var options = new RedisOptions { RequireLoopback = true, Url = "rediss://default:test-password@redis.example:6379" };
+        var error = Assert.Throws<InvalidOperationException>(() => new RedisCatalogCacheBackend(Options.Create(options), NullLogger<RedisCatalogCacheBackend>.Instance));
+        Assert.Equal("Local-only Redis requires a literal loopback host.", error.Message);
+    }
     private sealed class Backend : ICatalogCacheBackend
     {
         public string? Generation { get; set; } = "initial";

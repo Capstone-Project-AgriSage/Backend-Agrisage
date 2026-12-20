@@ -7,6 +7,9 @@ using AgriSage.Infrastructure.Persistence.Configurations.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
+using System.Text.Json;
+using AgriSage.Domain.Features.Debt;
+
 namespace AgriSage.Infrastructure.Persistence.Configurations.Orders;
 
 // Table 34: orders. Aggregate root for order_items. `version` is mapped; its concurrency behavior is AGRI-13.
@@ -16,6 +19,9 @@ internal sealed class OrderConfiguration : EntityConfiguration<Order>
 
     protected override void ConfigureEntity(EntityTypeBuilder<Order> builder)
     {
+        builder.Property(x => x.AcceptedSchedule).HasColumnType("jsonb").HasConversion(
+            value => JsonSerializer.Serialize(value, (JsonSerializerOptions?)null),
+            json => JsonSerializer.Deserialize<CreditScheduleRules>(json, (JsonSerializerOptions?)null));
         builder.Property(order => order.OrderNumber).HasMaxLength(50);
         builder.Property(order => order.Source).HasMaxLength(30);
         builder.Property(order => order.CustomerType).HasMaxLength(20);

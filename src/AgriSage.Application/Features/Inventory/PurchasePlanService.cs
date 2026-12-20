@@ -284,7 +284,7 @@ public sealed class PurchasePlanService(IAgriSageDbContext context, IRowLockServ
             if (line.PurchaseQuantity <= 0 || line.PurchaseQuantity > long.MaxValue / packaging.ConversionToBase)
                 throw new BusinessRuleException("The purchase quantity or its base conversion is invalid.");
             if (line.EstimatedUnitCost is { } cost &&
-                (cost < 0 || !AgriSage.Domain.Common.CostRounding.IsMoney(cost) || AgriSage.Domain.Common.CostRounding.RoundPurchasePrice(cost) > 9_999_999_999_999_999.99m / line.PurchaseQuantity))
+                (cost < 0 || !AgriSage.Domain.Common.CostRounding.IsMoney(cost) || AgriSage.Domain.Common.CostRounding.RoundPurchasePrice(cost) > AgriSage.Domain.Common.CostRounding.MaxMoney / line.PurchaseQuantity))
                 throw new BusinessRuleException("Enter a nonnegative estimated unit cost and a valid line amount, in whole VND.");
         }
         return packagings.ToDictionary(entry => entry.Key, entry => entry.Value.ConversionToBase);

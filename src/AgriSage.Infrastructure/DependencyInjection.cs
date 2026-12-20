@@ -145,6 +145,7 @@ public static class DependencyInjection
         }
 
         // Goods receipt Excel template (ClosedXML, stateless).
+        services.AddSingleton<AgriSage.Application.Features.Reports.IFinancialWorkbook, FinancialWorkbook>();
         services.AddSingleton<IReceiptSpreadsheet, ClosedXmlReceiptSpreadsheet>();
         services.AddSingleton<AgriSage.Application.Features.Inventory.IPurchaseOrderSpreadsheet, ClosedXmlPurchaseOrderSpreadsheet>();
         services.AddSingleton<AgriSage.Application.Features.Reports.IInventoryReportSpreadsheet, ClosedXmlInventoryReportSpreadsheet>();

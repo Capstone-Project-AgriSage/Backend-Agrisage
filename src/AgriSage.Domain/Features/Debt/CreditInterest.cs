@@ -13,7 +13,7 @@ public sealed record PlannedInstallment(int Number, DateOnly DueDate, decimal Op
 // The principal still unpaid of one payment of a purchase. Deferred: monthly interest that principal already earned but that
 // is charged in a later month, because the interest of a purchase is spread evenly. EarnsUntil: the payment earns no monthly
 // interest after this day even when it is due later (the owner moved it later without interest, 2026-12-18).
-public sealed record InstallmentBalance(int Number, DateOnly DueDate, decimal Principal, decimal Deferred = 0, DateOnly? EarnsUntil = null)
+public sealed record InstallmentBalance(int Number, DateOnly DueDate, decimal Principal, decimal Deferred = 0, DateOnly? EarnsUntil = null, IReadOnlyList<DateOnly>? ExemptMonthStarts = null)
 {
     // The day monthly interest stops for this payment: its due date, or the earlier EarnsUntil.
     public DateOnly EarningEnds => EarnsUntil is { } end && end < DueDate ? end : DueDate;
@@ -40,9 +40,9 @@ public static class CreditInterest
     // Goods received from this day on are due at the end of the next month (EndOfMonth plan).
     public const int NextMonthFromDay = 21;
 
-    public static DateOnly EndOfMonthDueDate(DateOnly receivedOn)
+    public static DateOnly EndOfMonthDueDate(DateOnly receivedOn, int cutoffDay = NextMonthFromDay - 1)
     {
-        var month = receivedOn.Day >= NextMonthFromDay ? receivedOn.AddMonths(1) : receivedOn;
+        var month = receivedOn.Day > cutoffDay ? receivedOn.AddMonths(1) : receivedOn;
         return new DateOnly(month.Year, month.Month, DateTime.DaysInMonth(month.Year, month.Month));
     }
 
@@ -57,7 +57,7 @@ public static class CreditInterest
         switch (terms.Plan)
         {
             case CreditPlanType.EndOfMonth:
-                return [new(1, EndOfMonthDueDate(receivedOn), principal, principal, 0)];
+                return [new(1, EndOfMonthDueDate(receivedOn, terms.Rules.CutoffDay), principal, principal, 0)];
             case CreditPlanType.SeasonEnd:
                 if (seasonDue is not { } due || due < receivedOn)
                     throw new DomainException("A season-end purchase needs a season that is due on or after the day the goods are received.");
@@ -127,7 +127,7 @@ public static class CreditInterest
                 {
                     var waiting = deferred[balance.Number];
                     decimal share;
-                    if (balance.EarningEnds < begins)
+                    if (balance.EarningEnds < begins || balance.ExemptMonthStarts?.Contains(begins) == true)
                         share = waiting / Math.Max(1, terms.InterestFreeMonths + spread - month + 1);
                     else if (balance.Principal == 0)
                     {
@@ -138,7 +138,9 @@ public static class CreditInterest
                     {
                         var earned = balance.Principal * terms.MonthlyRate / 100m;
                         waiting += earned;
-                        var interestMonths = MonthsBegun(receivedOn, balance.EarningEnds) - terms.InterestFreeMonths;
+                        var interestMonths = MonthsBegun(receivedOn, balance.EarningEnds) - terms.InterestFreeMonths
+                            - (balance.ExemptMonthStarts?.Count(day => day >= MonthBegins(receivedOn, terms.InterestFreeMonths + 1)
+                                && day <= balance.EarningEnds) ?? 0);
                         share = Math.Min(waiting, earned * Math.Min(interestMonths, spread) / spread);
                     }
 

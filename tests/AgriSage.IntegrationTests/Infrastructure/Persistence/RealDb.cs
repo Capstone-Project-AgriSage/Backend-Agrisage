@@ -142,6 +142,18 @@ internal static class RealDb
             return (user, store, farmer);
         }
 
+        // Stage prerequisites in this test's rollback transaction, never in a previous test or shared seed.
+        public static async Task<Guid> EnsureActiveStoreAsync(AgriSageDbContext context, CancellationToken token)
+        {
+            var existing = await context.Stores.Where(s => s.Status == AgriSage.Domain.Features.Stores.Enums.StoreStatus.Active)
+                .Select(s => (Guid?)s.Id).SingleOrDefaultAsync(token);
+            if (existing is not null) return existing.Value;
+            var store = new Store($"T{Guid.NewGuid():N}"[..30], "Permission test", "Test address", "Test province");
+            context.Stores.Add(store);
+            await context.SaveChangesAsync(token);
+            return store.Id;
+        }
+
         public async ValueTask DisposeAsync()
         {
             await _transaction.RollbackAsync();

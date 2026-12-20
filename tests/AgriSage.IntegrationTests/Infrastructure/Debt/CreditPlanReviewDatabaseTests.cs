@@ -158,8 +158,12 @@ public sealed class CreditPlanReviewDatabaseTests
             var before = await DebtsAsync(e);
             At(e, before[0].DueDate);
             await JobAsync(e);
-            await Run(e, sp => sp.GetRequiredService<IDebtService>().RescheduleAsync(before[1].Id,
-                new(2, charge, "Mất mùa do mưa trái vụ", "MAT_MUA"), Token));
+            var request = new DebtRescheduleRequest(2, charge, "Mất mùa do mưa trái vụ", "MAT_MUA", Guid.NewGuid());
+            Task<DebtEntryResponse> Move(DebtRescheduleRequest input) =>
+                Run(e, sp => sp.GetRequiredService<IDebtService>().RescheduleAsync(before[1].Id, input, Token));
+            await Move(request);
+            await Move(request);
+            await Assert.ThrowsAsync<ConflictException>(() => Move(request with { Months = 1 }));
 
             // Every payment not yet paid moves two months later; nothing is paid yet, so all six move.
             var moved = await DebtsAsync(e);
@@ -216,11 +220,78 @@ public sealed class CreditPlanReviewDatabaseTests
         await Assert.ThrowsAsync<BusinessRuleException>(() => Run(e, sp => sp.GetRequiredService<IDebtService>()
             .PrepayPreviewAsync(last.Id, last.OutstandingAmount + 1, Token)));
 
+        Assert.Equal(0m, preview.RemainingTotal);
+        var first = (await DebtsAsync(e)).First();
+        At(e, first.DueDate.AddDays(2));
+        var late = await Run(e, sp => sp.GetRequiredService<IDebtService>().PrepayPreviewAsync(first.Id, 100_000m, Token));
+        Assert.True(late.ToInterest > 0);
+        Assert.Equal(100_000m, late.ToPrincipal + late.ToInterest);
+        Assert.Equal(first.OutstandingAmount, (await DebtsAsync(e)).First().OutstandingAmount);
+        await JobAsync(e);
+        Assert.Equal(late.RemainingTotal + 100_000m, (await DebtsAsync(e)).First().OutstandingAmount);
+
         // End of the month: no interest before the due date, so nothing to save.
         await using var m = await CreditTestDatabase.StartAsync(Token);
         await ReceiveAsync(m, Month, 1);
         var month = (await DebtsAsync(m)).Single();
         Assert.Equal(0m, (await Run(m, sp => sp.GetRequiredService<IDebtService>().PrepayPreviewAsync(month.Id, 500_000m, Token))).InterestSaved);
+    }
+
+    [CreditDbFact]
+    public async Task Alternating_extensions_do_not_recharge_free_months()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        await ReceiveAsync(e, CreditTerms.InInstallments(2, 1, 1m, 1.5m), 2);
+        var first = (await DebtsAsync(e)).First();
+        foreach (var charge in new[] { false, true, false })
+            await Run(e, sp => sp.GetRequiredService<IDebtService>().RescheduleAsync(first.Id,
+                new(1, charge, "Mất mùa do mưa", "MAT_MUA", Guid.NewGuid()), Token));
+        var preview = await Run(e, sp => sp.GetRequiredService<IDebtService>().PreviewAsync(e.FarmerId, 2_000_000m, Token));
+        Assert.Equal(30_000m, preview.InterestSaved);
+        foreach (var entry in await DebtsAsync(e))
+        {
+            At(e, entry.DueDate);
+            await JobAsync(e);
+            await JobAsync(e);
+            var due = (await DebtsAsync(e)).Single(x => x.Id == entry.Id).OutstandingAmount;
+            await Run(e, sp => sp.GetRequiredService<IPaymentService>()
+                .ReceiveCashAsync(new("DEBT_REPAYMENT", due, FarmerProfileId: e.FarmerId), Token));
+        }
+        var done = await DebtsAsync(e);
+        Assert.Equal(30_000m, done.Sum(x => x.InterestAmount));
+        Assert.Equal(0m, done.Sum(x => x.OutstandingAmount + x.OverdueInterestAmount));
+    }
+
+    [CreditDbFact]
+    public async Task Joint_preview_matches_cash_with_catchup_and_manual_splits()
+    {
+        foreach (var manual in new[] { false, true })
+        {
+            await using var e = await CreditTestDatabase.StartAsync(Token);
+            await ReceiveAsync(e, SixPayments, 10);
+            var entries = await DebtsAsync(e);
+            At(e, entries[1].DueDate.AddDays(1));
+            var overdueOnly = await Run(e, sp => sp.GetRequiredService<IDebtService>()
+                .PreviewAsync(e.FarmerId, 2_000_000m, Token));
+            Assert.Equal(2, overdueOnly.Allocations.Count);
+            Assert.Equal(0m, overdueOnly.InterestSaved);
+            Assert.True(overdueOnly.ToInterest > 0);
+            var amount = manual ? 2_000_000m : 6_000_000m;
+            var ids = new[] { entries[0].Id, entries[5].Id };
+            var p = await Run(e, sp => sp.GetRequiredService<IDebtService>().PreviewAsync(e.FarmerId,
+                amount, Token, manual ? ids : null, manual ? [1_000_000m, 1_000_000m] : null));
+            Assert.Equal(manual ? 2 : 4, p.Allocations.Count);
+            Assert.True(p.ToInterest > 0 && p.InterestSaved > 0);
+            Assert.Equal(amount, p.ToPrincipal + p.ToInterest);
+            Assert.Equal(10_000_000m, (await DebtsAsync(e)).Sum(x => x.OutstandingAmount));
+            await Run(e, sp => sp.GetRequiredService<IPaymentService>()
+                .ReceiveCashAsync(new("DEBT_REPAYMENT", p.Amount, FarmerProfileId: e.FarmerId,
+                    DebtAllocations: manual ? [new(ids[0], 1_000_000m), new(ids[1], 1_000_000m)] : null), Token));
+            var after = await DebtsAsync(e);
+            foreach (var row in p.Allocations)
+                Assert.Equal(row.OutstandingAmount - row.AllocatedAmount, after.Single(x => x.Id == row.DebtEntryId).OutstandingAmount);
+            Assert.Equal(10_000_000m - p.ToPrincipal, after.Sum(x => x.PrincipalOutstanding));
+        }
     }
 
     // FB2 (committee, 2026-12-13): with interest, late interest, a waiver and a repayment, every debt figure shown to the owner
@@ -252,6 +323,16 @@ public sealed class CreditPlanReviewDatabaseTests
             new() { FromDate = today, ToDate = today, GroupBy = "METHOD" }, Token))).Totals;
         var repayments = await Run(e, sp => sp.GetRequiredService<IPaymentService>().SummaryAsync(
             new() { PaymentContext = "DEBT_REPAYMENT", Status = "PAID", ConfirmedFrom = today, ConfirmedTo = today }, Token));
+
+        var statement = await Run(e, sp => new FinancialStatementService(
+            sp.GetRequiredService<AgriSageDbContext>(), e.Clock, sp.GetRequiredService<ISalesReportService>(),
+            sp.GetRequiredService<IOperationalReportService>(), sp.GetRequiredService<IDebtReportService>())
+            .ReadAsync(new() { FromDate = today, ToDate = today }, Token));
+        Assert.Equal(d.TotalOutstandingDebt, statement.Total.Outstanding);
+        Assert.Equal(d.CollectedToday, statement.Total.PaidPrincipal + statement.Total.PaidInterest);
+        Assert.Equal(Math.Floor(charged.InterestOutstanding / 2), statement.Total.Waived);
+        Assert.Equal(d.TotalOutstandingDebt, statement.Seasons.Sum(x => x.Outstanding));
+        Assert.Equal(d.TotalOutstandingDebt, statement.Positions.Sum(x => x.Used));
 
         // The scenario really has unpaid interest, late interest and an overdue part.
         Assert.True(d.InterestOutstanding > 0 && d.OverdueInterestOutstanding > 0 && d.TotalOverdueDebt > 0,

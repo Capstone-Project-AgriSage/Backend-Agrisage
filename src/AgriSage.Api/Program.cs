@@ -29,6 +29,8 @@ var simulatedSms = AgriSage.Infrastructure.Messaging.SimulatedSmsMode.IsSimulate
 AgriSage.Infrastructure.Messaging.SimulatedSmsMode.EnsureAllowed(simulatedSms, builder.Environment.IsDevelopment(),
     AgriSage.Infrastructure.Messaging.SimulatedSmsMode.IsAllowedOutsideDevelopment(builder.Configuration));
 builder.Services.AddInfrastructure(builder.Configuration);
+if (builder.Environment.IsEnvironment("Local") && builder.Configuration.GetValue<bool>("LocalFixtures:ReturnStorage"))
+    builder.Services.PostConfigure<AgriSage.Infrastructure.Storage.StorageOptions>(options => options.UseLoopbackFixture());
 builder.Services.Configure<AgriSage.Application.Features.Diagnosis.AiDiagnosisOptions>(
     options => options.AllowStubResults = builder.Environment.IsDevelopment());
 

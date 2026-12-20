@@ -9,7 +9,7 @@ namespace AgriSage.Application.Features.Invoices;
 public sealed record InvoiceStore(string Name, string Address, string? Phone, string? Email, string? TaxCode);
 public sealed record InvoiceSnapshot(int Version, InvoiceStore Store, string CashierName, OrderResponse Order, OrderPaymentSummary Payments);
 public sealed record InvoiceListItem(Guid Id, string InvoiceNumber, Guid OrderId, string OrderNumber, string CustomerName,
-    string? CustomerEmail, decimal TotalAmount, DateTimeOffset IssuedAt, string EmailStatus = "NOT_SENT");
+    string? CustomerEmail, decimal TotalAmount, DateTimeOffset IssuedAt, string EmailStatus = "NOT_SENT", string? CustomerType = null);
 public sealed record InvoiceResponse(Guid Id, string InvoiceNumber, Guid OrderId, string OrderNumber, string CustomerName,
     string? CustomerEmail, decimal TotalAmount, DateTimeOffset IssuedAt, InvoiceSnapshot Snapshot);
 public sealed record InvoiceIssueResult(InvoiceResponse Invoice, bool Created);
@@ -59,8 +59,8 @@ public sealed class InvoiceListValidator : AbstractValidator<InvoiceListRequest>
         RuleFor(x => x.ToDate).Must(ValidDate).WithMessage("Ngày lập phải từ 0001-01-02 đến 9999-12-30.");
         RuleFor(x => x.ToDate).Must((request, to) => !to.HasValue || !request.FromDate.HasValue || to >= request.FromDate)
             .WithMessage("Ngày đến không được trước ngày từ.");
-        RuleFor(x => x.MinAmount).Must(ValidAmount).WithMessage("Số tiền phải không âm và có tối đa hai chữ số thập phân.");
-        RuleFor(x => x.MaxAmount).Must(ValidAmount).WithMessage("Số tiền phải không âm và có tối đa hai chữ số thập phân.");
+        RuleFor(x => x.MinAmount).Must(ValidAmount).WithMessage("Số tiền lọc phải là số nguyên đồng không âm trong giới hạn dữ liệu.");
+        RuleFor(x => x.MaxAmount).Must(ValidAmount).WithMessage("Số tiền lọc phải là số nguyên đồng không âm trong giới hạn dữ liệu.");
         RuleFor(x => x.MaxAmount).Must((request, max) => !max.HasValue || !request.MinAmount.HasValue || max >= request.MinAmount)
             .WithMessage("Số tiền tối đa không được nhỏ hơn số tiền tối thiểu.");
         RuleFor(x => x.EmailStatus).Must(status => string.IsNullOrWhiteSpace(status) ||
@@ -69,7 +69,8 @@ public sealed class InvoiceListValidator : AbstractValidator<InvoiceListRequest>
     }
 
     private static bool ValidDate(DateOnly? date) => date is null || date > DateOnly.MinValue && date < DateOnly.MaxValue;
-    private static bool ValidAmount(decimal? amount) => amount is null || amount >= 0 && amount <= 9999999999999999.99m && AgriSage.Domain.Common.CostRounding.IsMoney(amount.Value);
+    // Read-only filters retain the full historical DB range; they never create a transaction.
+    private static bool ValidAmount(decimal? amount) => amount is null || amount >= 0 && amount <= 9999999999999999m && amount == decimal.Truncate(amount.Value);
 }
 public sealed class InvoiceEmailValidator : AbstractValidator<InvoiceEmailRequest>
 {

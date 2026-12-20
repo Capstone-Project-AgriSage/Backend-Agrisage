@@ -1,3 +1,4 @@
+using AgriSage.Domain.Features.Debt;
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
@@ -55,6 +56,7 @@ public sealed class DebtPolicyService(
         policy.UpdateInterestRates(request.MonthlyInterestRate ?? policy.MonthlyInterestRate,
             request.OverdueMonthlyRate ?? policy.OverdueMonthlyRate);
         policy.UpdateOverdueCreditBlockDays(request.OverdueCreditBlockDays ?? policy.OverdueCreditBlockDays);
+        policy.ConfigureSchedule(request.CutoffDay, request.MinimumPrincipal, request.AllowedMonths, request.InstallmentLimits);
         var after = Snapshot.Of(policy);
         if (created || before != after)
         {
@@ -71,7 +73,9 @@ public sealed class DebtPolicyService(
         new(p.ReminderOffsets.N2, p.ReminderOffsets.N4, p.ReminderOffsets.N5), p.StaffRolloverLimit,
         p.OwnerReviewAfterRollovers, p.OnTimeSeasonsForLimitRaise, p.MaxCreditTermDays, p.MaxTotalExtensionDays, p.Version,
         isDefault, p.RemindersStartDate, p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays,
-        p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays);
+        p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays, (p.ScheduleRules ?? CreditScheduleRules.Legacy).CutoffDay,
+        (p.ScheduleRules ?? CreditScheduleRules.Legacy).MinimumPrincipal, (p.ScheduleRules ?? CreditScheduleRules.Legacy).AllowedMonths,
+        p.ScheduleRules?.Limits);
 
     // Record equality tells whether the save changed anything; the audit stores it as old and new values.
     private sealed record Snapshot(
@@ -86,10 +90,10 @@ public sealed class DebtPolicyService(
         int? CreditSuspensionWarningDays,
         decimal MonthlyInterestRate,
         decimal OverdueMonthlyRate,
-        int OverdueCreditBlockDays)
+        int OverdueCreditBlockDays, CreditScheduleRules? ScheduleRules)
     {
         public static Snapshot Of(StoreDebtPolicy p) => new(p.DefaultGraceDays, p.ReminderOffsets, p.StaffRolloverLimit,
             p.OwnerReviewAfterRollovers, p.OnTimeSeasonsForLimitRaise, p.MaxCreditTermDays, p.MaxTotalExtensionDays,
-            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays, p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays);
+            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays, p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays, p.ScheduleRules);
     }
 }

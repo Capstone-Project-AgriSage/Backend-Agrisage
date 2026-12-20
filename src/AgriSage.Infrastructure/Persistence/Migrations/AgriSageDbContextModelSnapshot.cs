@@ -858,7 +858,7 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_credit_tiers_default_payment_term_days", "default_payment_term_days >= 0");
 
-                            t.HasCheckConstraint("ck_credit_tiers_interest_free_months", "interest_free_months BETWEEN 1 AND 3");
+                            t.HasCheckConstraint("ck_credit_tiers_interest_free_months", "interest_free_months BETWEEN 0 AND 3");
 
                             t.HasCheckConstraint("ck_credit_tiers_interest_rates", "(monthly_interest_rate IS NULL OR monthly_interest_rate BETWEEN 0 AND 1.64) AND (overdue_monthly_rate IS NULL OR overdue_monthly_rate BETWEEN 0 AND 1.64)");
                         });
@@ -1413,6 +1413,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("entry_number");
+
+                    b.PrimitiveCollection<DateOnly[]>("ExemptMonthStarts")
+                        .HasColumnType("date[]")
+                        .HasColumnName("exempt_month_starts");
 
                     b.Property<decimal>("FulfillmentValue")
                         .HasPrecision(18, 2)
@@ -2102,6 +2106,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.Property<DateOnly?>("RemindersStartDate")
                         .HasColumnType("date")
                         .HasColumnName("reminders_start_date");
+
+                    b.Property<string>("ScheduleRules")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("schedule_rules");
 
                     b.Property<int>("StaffRolloverLimit")
                         .HasColumnType("integer")
@@ -9286,6 +9294,14 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id")
                         .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("AcceptedSchedule")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("accepted_schedule");
+
+                    b.Property<Guid?>("AcceptedTierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("accepted_tier_id");
 
                     b.Property<string>("CancelReason")
                         .HasMaxLength(1000)

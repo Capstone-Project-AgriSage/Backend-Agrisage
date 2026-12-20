@@ -204,6 +204,25 @@ public class SalesReturnDatabaseTests
     }
 
     [RealDbFact]
+    public async Task Return_retry_after_upload_returns_one_document_and_rejects_changed_lines()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        var env = await Prepare(session);
+        var request = env.CustomerRequest(6) with { OperationKey = Guid.NewGuid() };
+        // This rollback fixture shares a single PostgreSQL connection. Exercise concurrent HTTP
+        // submissions with separate connections in the local browser suite.
+        var responses = new[] { await env.My(s => s.CreateAsync(request, Token)),
+            await env.My(s => s.CreateAsync(request, Token)) };
+        Assert.All(responses, response => Assert.True(response.RequiresStaffPickup));
+        Assert.Equal(responses[0].Id, responses[1].Id);
+        await Assert.ThrowsAsync<ConflictException>(() => env.My(s =>
+            s.CreateAsync(request with { Items = [env.Line(9)] }, Token)));
+        await using var db = session.NewContext();
+        Assert.Equal(1, await db.SalesReturns.CountAsync(r => r.OrderId == env.Order, Token));
+        Assert.False(await db.DebtEntries.AnyAsync(d => d.OrderId == env.Order, Token));
+    }
+
+    [RealDbFact]
     public async Task Split_pickup_cannot_return_more_than_one_source_even_when_order_item_has_capacity()
     {
         await using var session = await RealDb.Session.StartAsync(); var env = await Prepare(session, splitPickup: true);

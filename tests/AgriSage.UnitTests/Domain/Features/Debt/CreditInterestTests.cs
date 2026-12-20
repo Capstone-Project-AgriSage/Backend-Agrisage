@@ -11,6 +11,18 @@ public sealed class CreditInterestTests
     private const decimal Purchase = 10_000_000m;
     private static readonly DateOnly Received = new(2027, 1, 10);
 
+    [Fact]
+    public void Zero_free_months_charge_from_the_day_after_receipt_even_in_a_leap_year()
+    {
+        var received = new DateOnly(2028, 2, 29);
+        var terms = Split(2, 0);
+        var plan = CreditInterest.Schedule(terms, 1_000_001, received);
+        Assert.Equal(1_000_001m, plan.Sum(p => p.Principal));
+        Assert.Equal(15_000m, plan.Sum(p => p.Interest));
+        Assert.Equal(new DateOnly(2028, 3, 1), CreditInterest.MonthBegins(received, 1));
+        Assert.Equal(0m, CreditInterest.Schedule(CreditTerms.EndOfMonth(0, 1.5m), 1_000_001, received).Single().Interest);
+    }
+
     private static CreditTerms Split(int count, int free = 1) => CreditTerms.InInstallments(count, free, 1m, 1.5m);
 
     [Theory]
@@ -142,7 +154,7 @@ public sealed class CreditInterestTests
     public void Invalid_terms_are_rejected()
     {
         foreach (var count in new[] { 0, 1, 4, 5, 13 }) Assert.Throws<DomainException>(() => Split(count));
-        foreach (var free in new[] { 0, 4 }) Assert.Throws<DomainException>(() => Split(2, free));
+        foreach (var free in new[] { -1, 4 }) Assert.Throws<DomainException>(() => Split(2, free));
         foreach (var rate in new[] { -0.01m, 1.65m, 1.005m })
         {
             Assert.Throws<DomainException>(() => CreditTerms.InInstallments(2, 1, rate, 1.5m));

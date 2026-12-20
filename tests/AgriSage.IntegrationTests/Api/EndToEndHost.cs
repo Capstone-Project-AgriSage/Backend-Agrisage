@@ -16,6 +16,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using AgriSage.Api.Middleware;
+using Npgsql;
 
 namespace AgriSage.IntegrationTests.Api;
 
@@ -51,11 +54,18 @@ internal sealed class EndToEndHost : IAsyncDisposable
     public static EndToEndHost Start(StaffHttpTests.StaffApiFactory factory, CreditTestDatabase e, Action<IServiceCollection>? replace = null)
     {
         var clock = new MovableClock();
+        var output = TestContext.Current.TestOutputHelper;
         return new(e, factory.WithWebHostBuilder(builder =>
         {
             builder.UseSetting("PayOS:Mode", "Simulated");
             builder.ConfigureServices(services =>
             {
+                // Retain the real error handler and logger, but make unexpected
+                // HTTP500 causes visible in this test's TRX without SQL values,
+                // connection strings, request payloads or credentials.
+                services.AddSingleton<ILogger<GlobalExceptionHandler>>(sp =>
+                    new ErrorDiagnostics(sp.GetRequiredService<ILoggerFactory>()
+                        .CreateLogger<GlobalExceptionHandler>(), text => output?.WriteLine(text)));
                 services.RemoveAll<IDateTimeProvider>();
                 services.AddSingleton<IDateTimeProvider>(clock);
                 services.RemoveAll<IHostedService>();
@@ -73,6 +83,26 @@ internal sealed class EndToEndHost : IAsyncDisposable
                 replace?.Invoke(services);
             });
         }), clock);
+    }
+
+    private sealed class ErrorDiagnostics(ILogger<GlobalExceptionHandler> inner, Action<string> write)
+        : ILogger<GlobalExceptionHandler>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => inner.BeginScope(state);
+        public bool IsEnabled(LogLevel level) => inner.IsEnabled(level) || level >= LogLevel.Error;
+        public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            inner.Log(level, eventId, state, exception, formatter);
+            if (level < LogLevel.Error || exception is null) return;
+            for (var error = exception; error is not null; error = error.InnerException)
+            {
+                write("Unexpected HTTP500: " + error.GetType().FullName);
+                if (error is PostgresException pg)
+                    write($"PostgreSQL state={pg.SqlState}; table={pg.TableName}; constraint={pg.ConstraintName}");
+                if (error.StackTrace is { } stack) write(stack);
+            }
+        }
     }
 
     // A signed-in client; the real account validator needs a persisted session matching the user's security version.

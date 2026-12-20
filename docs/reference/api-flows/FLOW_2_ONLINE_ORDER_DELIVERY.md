@@ -795,3 +795,8 @@ Rules:
 | C-D9 | payOS amounts are whole VND; a fractional amount is refused (422) and that part is paid in cash |
 | F-D5 | Reports are Manage-only and owned by the flow whose data they read |
 | T-D1 | Live delivery location (F2.8, 2026-11-27, user): shared only during an IN_PROGRESS attempt, by its driver, also with the screen off; store staff and the order's Farmer see it (the Farmer only while the trip runs); the whole route is kept; no route planning; OpenStreetMap maps; polling every 15 s; existing permissions are reused, so the migration adds one table and no permission |
+
+
+### WF-05 and BM04 local clarification, 18 December 2026
+
+A CREDIT order requires creditPlan with explicit termsAccepted and the opaque termsKey from the current quote. Persist accepted rates, tier ID and schedule rules on creation. Reserve credit on confirmation. CREDIT remains one receipt only. Successful receipt posts principal and starts the schedule. A failed delivery does not post principal. Never move a posted due date to the date of another trip. See [alternatives and test cases](../../audits/credit-20261218.md).

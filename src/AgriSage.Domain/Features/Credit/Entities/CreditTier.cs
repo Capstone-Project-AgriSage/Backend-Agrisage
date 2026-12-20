@@ -18,7 +18,7 @@ public sealed class CreditTier : SoftDeletableEntity
         decimal defaultCreditLimit,
         int defaultPaymentTermDays,
         string? description = null,
-        int interestFreeMonths = CreditTerms.MinInterestFreeMonths)
+        int interestFreeMonths = CreditTerms.DefaultInterestFreeMonths)
     {
         StoreId = storeId;
         Code = Guard.NotNullOrWhiteSpace(code);

@@ -37,6 +37,7 @@ public sealed class MeDebtController(IDebtService service, IDebtExtensionService
         return await service.PrepayPreviewAsync(id, amount, token);
     }
     [HttpGet("api/me/debt/allocation-preview")]
-    public async Task<AllocationPreviewResponse> Preview([FromQuery] decimal amount, CancellationToken token) =>
-        await service.PreviewAsync(await service.OwnCustomerAsync(token), amount, token);
+    public async Task<AllocationPreviewResponse> Preview([FromQuery] decimal amount, CancellationToken token,
+        [FromQuery] Guid[]? entryIds = null, [FromQuery] decimal[]? parts = null) =>
+        await service.PreviewAsync(await service.OwnCustomerAsync(token), amount, token, entryIds, parts);
 }

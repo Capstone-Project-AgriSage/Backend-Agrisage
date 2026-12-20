@@ -8,8 +8,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Reports;
 
-// Sales report (task F1.8, FLOW_1 §10; design §35.22). Revenue is recognized when goods leave, so the
-// source is the POSTED SALE stock movements of the period (Vietnam days, on the posting time), not the orders:
+// Sales report (task F1.8, FLOW_1 §10; design §35.22). Counter/historical handovers recognize their posted SALE.
+// New deliveries recognize successful receipt, separately from physical issue (RecognizedSales.Query).
+// The period uses each recognition's Vietnam business day, not the order creation date:
 //   fulfilledValue = per (movement, order, product) round0(base quantity × the order's price per base unit of that product);
 //   a stock movement item names no order line, so the price per base unit is Σ line totals ÷ Σ base quantities of the
 //   order's lines of that product (the one line's own price, or the weighted average when the order sells the product in
@@ -30,7 +31,7 @@ public sealed class SalesReportService(IAgriSageDbContext context) : ISalesRepor
 
     private sealed record OrderInfo(Guid Id, Guid CreatedBy, CustomerType CustomerType, Guid? CustomerGroupId);
 
-    private sealed record Priced(Guid OrderId, DateOnly Day, Guid StoreProductId, decimal Value, decimal Cost);
+    private sealed record Priced(Guid OrderId, DateOnly Day, Guid StoreProductId, decimal Value, decimal Cost, decimal Discount);
 
     private sealed class Accumulator
     {
@@ -38,6 +39,7 @@ public sealed class SalesReportService(IAgriSageDbContext context) : ISalesRepor
 
         public decimal Fulfilled { get; set; }
 
+        public decimal Discount { get; set; }
         public decimal Cost { get; set; }
 
         public decimal Returns { get; set; }
@@ -75,9 +77,10 @@ public sealed class SalesReportService(IAgriSageDbContext context) : ISalesRepor
         var prices = (await context.OrderItems.AsNoTracking()
                 .Where(i => orderIds.Contains(i.OrderId))
                 .GroupBy(i => new { i.OrderId, i.StoreProductId })
-                .Select(g => new { g.Key.OrderId, g.Key.StoreProductId, Total = g.Sum(i => i.LineTotalAmount), Base = g.Sum(i => i.BaseQuantity) })
+                .Select(g => new { g.Key.OrderId, g.Key.StoreProductId, Total = g.Sum(i => i.LineTotalAmount),
+                    Discount = g.Sum(i => i.SuggestedUnitPrice > i.UnitPrice ? (i.SuggestedUnitPrice - i.UnitPrice) * i.Quantity : 0m), Base = g.Sum(i => i.BaseQuantity) })
                 .ToListAsync(cancellationToken))
-            .ToDictionary(p => (p.OrderId, p.StoreProductId), p => (p.Total, p.Base));
+            .ToDictionary(p => (p.OrderId, p.StoreProductId), p => (p.Total, p.Base, p.Discount));
 
         // One line per stock movement, order and product; multiply before dividing, then round (coding rule #61).
         var lines = sales
@@ -91,7 +94,8 @@ public sealed class SalesReportService(IAgriSageDbContext context) : ISalesRepor
 
                 return new Priced(
                     g.Key.OrderId, BusinessCalendar.Today(g.First().PostedAt), g.Key.StoreProductId, value,
-                    CostRounding.RoundMoney(g.Sum(s => s.Cost)));
+                    CostRounding.RoundMoney(g.Sum(s => s.Cost)),
+                    price.Base > 0 ? CostRounding.RoundMoney(quantity * price.Discount / price.Base) : 0m);
             })
             .ToList();
 
@@ -105,6 +109,7 @@ public sealed class SalesReportService(IAgriSageDbContext context) : ISalesRepor
             row.Orders.Add(line.OrderId);
             row.Fulfilled += line.Value;
             row.Cost += line.Cost;
+            row.Discount += line.Discount;
         }
 
         foreach (var line in returns)
@@ -121,7 +126,7 @@ public sealed class SalesReportService(IAgriSageDbContext context) : ISalesRepor
                 r.Value.Cost,
                 r.Value.Fulfilled - r.Value.Cost,
                 r.Value.Returns,
-                r.Value.Fulfilled - r.Value.Returns))
+                r.Value.Fulfilled - r.Value.Returns) { Discount = r.Value.Discount })
             .ToList();
 
         result = groupBy == "DAY"
@@ -134,7 +139,7 @@ public sealed class SalesReportService(IAgriSageDbContext context) : ISalesRepor
 
         return new SalesReportResponse(
             from, to, groupBy, result,
-            new SalesReportTotals(lines.Select(l => l.OrderId).Distinct().Count(), fulfilled, cost, fulfilled - cost, returned, fulfilled - returned));
+            new SalesReportTotals(lines.Select(l => l.OrderId).Distinct().Count(), fulfilled, cost, fulfilled - cost, returned, fulfilled - returned) { Discount = result.Sum(r => r.Discount) });
     }
 
     private static string KeyOf(string groupBy, DateOnly day, Guid orderId, Guid storeProductId, Dictionary<Guid, OrderInfo> orders) =>

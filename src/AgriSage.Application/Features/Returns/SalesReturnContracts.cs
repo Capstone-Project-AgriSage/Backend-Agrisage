@@ -8,7 +8,7 @@ public sealed record ReturnItemRequest(Guid OrderItemId, long ReturnedBaseQuanti
 public sealed record CreateReturnRequest(Guid OrderId, IReadOnlyList<ReturnItemRequest> Items,
     string? ReasonSummary = null, string? Note = null, string CollectionMethod = "STORE_DROP_OFF",
     Guid? PickupAddressId = null, DeliveryAddressRequest? PickupAddress = null,
-    string? EvidenceImageUrl = null);
+    string? EvidenceImageUrl = null, Guid? OperationKey = null);
 // scheduledAt / note (FLOW_4 §6 pickup attempts): the appointment the Farmer and the staff member see.
 public sealed record AssignReturnPickupRequest(Guid StoreMemberId, DateTimeOffset? ScheduledAt = null, string? Note = null);
 // Staff change how the goods reach the store; STAFF_PICKUP needs exactly one of pickupAddressId (the Farmer's own) or
@@ -68,7 +68,7 @@ public sealed record SalesReturnResponse(Guid Id, Guid StoreId, string ReturnNum
     Guid? CancelledBy, DateTimeOffset? CancelledAt, string? CancelReason, string? ReasonSummary, string? Note,
     decimal TotalReturnAmount, decimal TotalDebtAdjustment, decimal TotalRefundAmount,
     IReadOnlyList<SalesReturnItemResponse> Items, IReadOnlyList<RefundResponse> Refunds,
-    ReturnCollectionResponse? Collection = null, string? EvidenceImageUrl = null);
+    ReturnCollectionResponse? Collection = null, string? EvidenceImageUrl = null, bool RequiresStaffPickup = false);
 
 public interface ISalesReturnService
 {

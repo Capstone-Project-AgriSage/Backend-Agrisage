@@ -153,6 +153,7 @@ public static class DependencyInjection
         services.AddScoped<IAdvisoryDiagnosisReportService, AdvisoryDiagnosisReportService>();
         services.AddScoped<IMySalesReportService, MySalesReportService>();
         services.AddScoped<IInventoryReportService, InventoryReportService>();
+        services.AddScoped<FinancialStatementService>();
         services.AddScoped<IDebtReportService, DebtReportService>();
 
         services.AddScoped<DeliveryAccess>();

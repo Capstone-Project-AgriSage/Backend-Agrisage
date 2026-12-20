@@ -45,7 +45,7 @@ public sealed record ExchangeRefundBankResponse(string BankName, string AccountN
 public sealed record ExchangeReplacementResponse(Guid OrderId, string OrderNumber, string OrderStatus, string FulfillmentType,
     decimal RemainingToPay);
 public sealed record ExchangeListItem(Guid Id, Guid OrderId, string OrderNumber, string ReturnNumber, string CustomerName,
-    string Status, decimal ReplacementAmount, decimal? Difference, DateTimeOffset CreatedAt);
+    string Status, decimal ReplacementAmount, decimal? Difference, DateTimeOffset CreatedAt, decimal? CounterOutstanding = null);
 public sealed record ExchangeSummaryResponse(decimal ReceivedAmount, decimal RefundedAmount, decimal NetReceivedAmount);
 public sealed record ExchangeListResponse(IReadOnlyList<ExchangeListItem> Items, int Page, int PageSize,
     long TotalCount, ExchangeSummaryResponse Summary)
@@ -58,7 +58,7 @@ public sealed record ExchangeResponse(Guid Id, Guid OrderId, string OrderNumber,
     IReadOnlyList<ExchangeOriginalItemResponse> OriginalItems, IReadOnlyList<ExchangeLineResponse> Replacements, IReadOnlyList<ExchangeHistoryResponse> History,
     string Method = "IN_STORE", string? RefundMethod = null, ExchangeRefundBankResponse? RefundBank = null,
     ExchangeReplacementResponse? Replacement = null, ExchangeOneTripResponse? Settlement = null, bool CounterInspectionPending = false,
-    bool DeferredCounterSettlement = false);
+    bool DeferredCounterSettlement = false, decimal? CounterOutstanding = null);
 // 2026-12-07. originalSettlement CREDIT / ONLINE / CASH (null for exchanges made before). oneTrip: exchange at home in one
 // visit; paymentDueAt: the payOS deadline of a positive difference; doorDecidedByName / doorFailureReason: the video-call
 // decision at the door (doorProofUrl for staff only); transferDue: refund still to transfer by the store; cashAtDoor: cash

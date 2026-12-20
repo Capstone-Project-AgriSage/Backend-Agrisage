@@ -43,7 +43,8 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     [HttpGet("api/customers/{farmerProfileId:guid}/debt/transactions")]
     public Task<PagedResult<DebtTransactionResponse>> Transactions(Guid farmerProfileId, [FromQuery] DebtTransactionListRequest request, CancellationToken token) => service.TransactionsAsync(farmerProfileId, request, token);
     [HttpGet("api/customers/{farmerProfileId:guid}/debt/allocation-preview")]
-    public Task<AllocationPreviewResponse> Preview(Guid farmerProfileId, [FromQuery] decimal amount, CancellationToken token) => service.PreviewAsync(farmerProfileId, amount, token);
+    public Task<AllocationPreviewResponse> Preview(Guid farmerProfileId, [FromQuery] decimal amount, CancellationToken token,
+        [FromQuery] Guid[]? entryIds = null, [FromQuery] decimal[]? parts = null) => service.PreviewAsync(farmerProfileId, amount, token, entryIds, parts);
     [HttpGet("api/debt-entries/{id:guid}/payments")]
     public async Task<IReadOnlyList<PaymentResponse>> Payments(Guid id, CancellationToken token) => (await service.EntryAsync(id, token)).Payments;
     [HttpGet("api/debt-entries/{id:guid}/ledger")]

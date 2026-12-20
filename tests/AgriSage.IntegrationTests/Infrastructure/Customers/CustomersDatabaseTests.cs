@@ -413,10 +413,12 @@ public class CustomersDatabaseTests
     public async Task Failure_after_save_rolls_back_customer_identity_and_audit_in_an_owned_transaction()
     {
         // No outer transaction: the use case owns this one. The interceptor fails after SQL execution but before
-        // commit; every inserted row must disappear. Existing reference/bootstrap data is only read.
+        // commit; every inserted row must disappear. Bootstrap data lives in a disposable Local schema.
+        await using var database = new IsolatedBusinessDatabase();
+        await database.InitializeAsync(Token);
         var clock = new DateTimeProvider();
         var actor = new RealDb.MutableUser { Role = "ADMIN" };
-        var options = new DbContextOptionsBuilder<AgriSageDbContext>().UseNpgsql(RealDb.ConnectionString())
+        var options = new DbContextOptionsBuilder<AgriSageDbContext>().UseNpgsql(database.ConnectionString)
             .AddInterceptors(new SoftDeleteInterceptor(actor, clock), new AuditableEntityInterceptor(clock),
                 new ConcurrencyVersionInterceptor(), new FailAfterSave()).Options;
         var request = Request();
@@ -430,7 +432,7 @@ public class CustomersDatabaseTests
             customerId = e.Context.FarmerProfiles.Local.Single().Id;
         }
         await using var verification = new AgriSageDbContext(new DbContextOptionsBuilder<AgriSageDbContext>()
-            .UseNpgsql(RealDb.ConnectionString()).Options);
+            .UseNpgsql(database.ConnectionString).Options);
         Assert.False(await verification.Users.AnyAsync(u => u.Email == request.Email, Token));
         Assert.False(await verification.FarmerProfiles.AnyAsync(f => f.Id == customerId, Token));
         Assert.False(await verification.AuditLogs.AnyAsync(a => a.EntityId == customerId, Token));

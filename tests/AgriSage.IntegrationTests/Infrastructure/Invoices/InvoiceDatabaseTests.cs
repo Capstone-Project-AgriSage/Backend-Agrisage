@@ -81,7 +81,8 @@ public class InvoiceDatabaseTests
         var saved = await service.GetAsync(issued.Invoice.Id, Token);
         Assert.Equal("Test", saved.Snapshot.Store.Name); Assert.Equal(order.CustomerName, saved.CustomerName);
         Assert.Equal(pdf.Content, (await service.PdfAsync(saved.Id, Token)).Content);
-        Assert.Single((await service.ListAsync(new() { Search = order.OrderNumber }, Token)).Items);
+        var listed = Assert.Single((await service.ListAsync(new() { Search = order.OrderNumber }, Token)).Items);
+        Assert.Equal(saved.Snapshot.Order.CustomerType, listed.CustomerType);
         Assert.Equal(stockRows, await db.StockMovements.CountAsync(Token)); Assert.Equal(debtRows, await db.DebtTransactions.CountAsync(Token));
         store.ChangeStatus(StoreStatus.Inactive); db.Stores.Add(new Store("SECOND", "Second", "Address", "Province")); await db.SaveChangesAsync(Token);
         await Assert.ThrowsAsync<NotFoundException>(() => service.GetAsync(saved.Id, Token));

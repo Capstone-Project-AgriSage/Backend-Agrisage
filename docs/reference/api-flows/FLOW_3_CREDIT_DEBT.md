@@ -78,7 +78,7 @@ Migration `CreditPlanReview` (additive only). Follows the review of the credit p
   STORE_OWNER or ADMIN (`403` for staff); the order then records `overdue_credit_allowed_by/_at/_reason`, and the check at
   creation and at confirmation skips `OVERDUE_DEBT` for that order only. Credit limit and status are still checked.
 - **Reschedule instalments:** `POST /api/debt-entries/{id}/reschedule` (Manage, owner only, `DEBT.DUE_DATE`), body
-  `{ months (1-3), chargeInterest, reason, reasonCode }`; `reasonCode` must be a hardship code (as for a rollover). Only for an
+  `{ months (1-3), chargeInterest, reason, reasonCode, operationKey? }`; `reasonCode` must be a hardship code (as for a rollover). Only for an
   `INSTALLMENTS` purchase with no unpaid disputed payment: every unpaid payment of the purchase moves `months` later. With
   `chargeInterest = false` each payment earns no monthly interest after its own due date before the move
   (`debt_entries.interest_ends_on`), so the purchase costs the interest of the original schedule; late interest after the
@@ -249,7 +249,7 @@ Needs the migration `CustomerGroupDefaultCreditTier` (task F0.2, design §35.20)
 | POST | `/api/credit-tiers/{id}/activate`, `/deactivate` | Manage | — |
 
 `CreditTierResponse`: `id, code, name, description, defaultCreditLimit, defaultPaymentTermDays, isActive,
-profileCount, groups [{id, code, name}], interestFreeMonths`. `interestFreeMonths` is 1–3 (2026-12-15): a new tier
+profileCount, groups [{id, code, name}], interestFreeMonths`. `interestFreeMonths` is 0–3 (local revision of the 2026-12-15 rule): a new tier
 without it gets 1, an update without it keeps the saved value. Code unique per store; values ≥ 0; `defaultCreditLimit` at most 500,000,000 VND. Changing a tier never changes
 existing profiles' limits (the profile is authoritative, design §44) nor confirmed orders' terms (snapshot).
 Deactivating a tier that is still the default tier of a group → 422 (unlink it first).
@@ -415,8 +415,8 @@ order with unpaid value is a bug → exception): consume `unpaid` from the order
 
 | Method | Route | Roles | Query | Response |
 |---|---|---|---|---|
-| GET | `/api/customers/{farmerProfileId}/debt/allocation-preview` | Operate | `amount` | `200 AllocationPreviewResponse` |
-| GET | `/api/me/debt/allocation-preview` | FARMER | `amount` | `200 AllocationPreviewResponse` (own debt, before an online repayment) |
+| GET | `/api/customers/{farmerProfileId}/debt/allocation-preview` | Operate | `amount`, optional paired `entryIds` and `parts` | `200 AllocationPreviewResponse` |
+| GET | `/api/me/debt/allocation-preview` | FARMER | `amount`, optional paired `entryIds` and `parts` | `200 AllocationPreviewResponse` (own debt, before an online repayment) |
 
 `AllocationPreviewResponse`: `{ amount, allocations: [ { debtEntryId, entryNumber, dueDate,
 outstandingAmount, allocatedAmount } ], unallocatedAmount }` — oldest due date first (rule 27).
@@ -949,3 +949,61 @@ Legacy PENDING bank receipts without a bankTransactionCode cannot be confirmed u
 New bank-transfer record requests require bankTransactionCode (not free-text Reference). Nullable storage exists only to preserve legacy history. Request validation rejects new missing-code receipts, while owner confirmation can attach a verified code to an existing legacy PENDING receipt atomically. All four financial write APIs require updated clients; deploy FE and BE together after approval.
 
 Financial request hashing serializes typed DTO properties in declaration order and canonicalizes decimal numbers with invariant G29, so 50 / 50.0 / 50.00 replay the same monetary request. The UUID is scoped to the financial operation and active store, not to the actor or a heuristic customer/amount/time window. FE retains unresolved intent keys in sessionStorage within the tab, not across independent tabs.
+
+
+### API supplement, local 18 December 2026
+
+GET and PUT /api/debt-policy expose cutoffDay (1–31), minimumPrincipal (positive whole VND up to 12 digits), allowedMonths (nonempty unique subset of 2, 3, 6, 9, 12). Omitted values preserve the store settings. The maximum enabled installment term is the largest selected value. Quotes return cutoffDay, minInstallmentPrincipal and only enabled installment options. Treat termsKey as opaque. Refresh and require new consent on TERMS_CHANGED.
+
+POST /api/debt-entries/{id}/reschedule accepts an optional operationKey UUID. Reuse it on retry. Changed payload with the same key conflicts. The replay returns current details of the same entry. Clients omitting the key have no retry guarantee.
+
+GET /api/debt-entries/{id}/prepay-preview and GET /api/me/debt-entries/{id}/prepay-preview accept amount in whole VND. remainingPrincipal, remainingInterest and remainingTotal describe this installment after the simulated payment. upcomingInterestAfter and interestSaved cover the purchase, assuming subsequent on-time payments. Previews do not post transactions or guarantee a locked balance.
+
+### Optional installment limits
+
+PUT /api/debt-policy accepts installmentLimits with nullable integer fields maxMoves, maxAddedMonths and maxTotalMonths. Omitting the object preserves the existing settings. Send an object with three nulls to remove additional limits for new orders. Zero moves or zero added months prevents extensions. The total must cover the largest allowed installment count. Each order snapshots limits in accepted_schedule. Reschedule checks each unpaid installment before changing any dates. This applies to installment schedules only. Season rollovers retain their separate day-based policy.
+
+### Local verification update, 2026-12-19
+
+Both allocation previews accept repeated query keys. For a manual split send
+`?amount=100000&entryIds=<first>&entryIds=<second>&parts=40000&parts=60000`.
+Use distinct IDs from the same account. The two arrays are paired by position.
+Omit both for automatic allocation by due date, creation time and ID.
+The server simulates catch-up on detached balances and uses the same allocation
+and payment priority rules as posting. Automatic excess appears in
+`unallocatedAmount` and cannot be collected above the outstanding amount.
+
+Read `toPrincipal` and `toInterest` on each allocation and on the response.
+The latter includes overdue interest. `upcomingInterestBefore`,
+`upcomingInterestAfter` and `interestSaved` cover affected purchases only.
+Project all reductions on the same purchase together. A preview holds no
+reservation. Recheck balances when posting or confirming a payment.
+
+When a charged extension follows a free extension, preserve exempt month
+start dates per installment in `debt_entries.exempt_month_starts`. The dates
+follow the monthly anniversary of receipt. `interest_ends_on` still caps a
+trailing free period. Earlier rows remain nullable. The migration cannot
+reconstruct a gap already lost before deployment. Review any such accounts
+against signed schedules. Downgrade refuses to discard non-empty arrays.
+
+### Financial statement and return retries (19 December 2026)
+
+Use GET /api/reports/financial-statement with fromDate and toDate as local calendar dates.
+Use the same parameters on /api/reports/financial-statement/debt/export and
+/api/reports/financial-statement/revenue/export. Management authorization and REPORTS.READ apply.
+The server reads one store in a snapshot per request. Retain the same cutoff and avoid intervening writes when comparing exports.
+Customer movements include posted transactions before the exclusive upper bound of the period.
+Opening principal and interest include earlier postings. Closing debt excludes projected interest.
+Positions, collection seasons (including unassigned balances), aging and projected interest use snapshotDate.
+The sales report values fulfilled goods. Discount is the positive difference from suggested prices prorated to deliveries.
+Gross profit is before returns. Payment totals exclude exchange credit. Repayments are receipts, and only paid interest counts as interest collected.
+POS paid sales and counter receipts cover counter orders only.
+
+After POST /api/files/return-evidence succeeds, reuse the evidence URL and operationKey (UUID)
+for an identical POST /api/me/returns. A changed request with that key conflicts.
+Older clients may omit the key and do not gain replay protection.
+A customer-created return has requiresStaffPickup set to true. The owner assigns a driver,
+the driver records pickup proof, then the store receives, inspects and settles the return.
+Do not delete evidence on an ambiguous network error. First verify the result of the submission.
+For confirmed unused uploads, a manager can DELETE /api/files/delivery-proofs?key=... .
+An evidence URL must belong to the configured bucket. A referenced proof cannot be deleted.

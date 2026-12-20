@@ -257,6 +257,56 @@ public sealed class CreditPlanDatabaseTests
     }
 
     [CreditDbFact]
+    public async Task Returns_across_plans_never_reduce_posted_interest_or_more_than_unpaid_principal()
+    {
+        foreach (var terms in new[] { Six, CreditTerms.EndOfMonth(1, 1.5m), CreditTerms.SeasonEnd(1, 1m, 1.5m) })
+        foreach (var scenario in new[] { "partial", "full", "part-paid", "settled", "late" })
+        {
+            await using var e = await CreditTestDatabase.StartAsync(Token);
+            await Run(e, sp => sp.GetRequiredService<ICropSeasonService>().CreateAsync(DongXuan, Token));
+            var order = await ReceiveAsync(e, terms, 10);
+            if (scenario == "part-paid") await PayAsync(e, 8_000_000m);
+            if (scenario == "settled") await PayAsync(e, 10_000_000m);
+            if (scenario == "late")
+            {
+                On(e, (await BalancedAsync(e)).Min(x => x.DueDate).AddDays(5));
+                await JobAsync(e);
+            }
+            var before = await BalancedAsync(e);
+            var quantity = scenario == "full" ? 10 : 3;
+            var reduction = Math.Min(quantity * 1_000_000m, before.Sum(x => x.PrincipalOutstanding));
+            await ReturnAsync(e, order.Id, quantity, reduction);
+            var after = await BalancedAsync(e);
+            Assert.Equal(before.Sum(x => x.OutstandingAmount) - reduction, after.Sum(x => x.OutstandingAmount));
+            Assert.Equal(before.Sum(x => x.InterestOutstanding + x.OverdueInterestOutstanding),
+                after.Sum(x => x.InterestOutstanding + x.OverdueInterestOutstanding));
+            Assert.All(after, x => Assert.True(x.PrincipalOutstanding >= 0));
+        }
+    }
+
+    private static async Task ReturnAsync(CreditTestDatabase e, Guid orderId, int quantity, decimal principal)
+    {
+        using (var s = e.Scope())
+        {
+            var db = s.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            var order = await db.Orders.Include(o => o.Items).SingleAsync(o => o.Id == orderId, Token);
+            var movement = await db.StockMovements.Include(m => m.Items).SingleAsync(m => m.OrderId == order.Id, Token);
+            var r = new SalesReturn(order, "RT-TEST", e.User.UserId!.Value, e.Clock.UtcNow);
+            r.AddItem(order, order.Items.Single(), quantity, 0, e.LotId, "RETURN", originalStockMovementItemId: movement.Items.Single().Id);
+            r.Approve(e.User.UserId.Value, e.Clock.UtcNow);
+            r.MarkReceived(e.User.UserId.Value, e.Clock.UtcNow);
+            db.SalesReturns.Add(r);
+            await db.SaveChangesAsync(Token);
+            await using var tx = await db.BeginTransactionAsync(Token);
+            Assert.Equal(principal, await s.ServiceProvider.GetRequiredService<IDebtReturnPosting>()
+                .ApplyReturnAsync(order.Id, r.Id, r.TotalReturnAmount, e.User.UserId.Value, movement.Id, Token));
+            await db.SaveChangesAsync(Token);
+            await tx.CommitAsync(Token);
+        }
+
+    }
+
+    [CreditDbFact]
     public async Task Returned_goods_take_off_principal_and_the_rest_is_left_for_a_refund()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);

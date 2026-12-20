@@ -7,7 +7,11 @@ namespace AgriSage.Domain.Features.Debt;
 // credit tier at that moment, so a later change of either never changes an accepted purchase. Rates are percent per month.
 public sealed record CreditTerms
 {
-    public const int MinInterestFreeMonths = 1;
+    public CreditScheduleRules Rules { get; init; } = CreditScheduleRules.Legacy;
+    public Guid? TierId { get; init; }
+
+    public const int MinInterestFreeMonths = 0;
+    public const int DefaultInterestFreeMonths = 1;
     public const int MaxInterestFreeMonths = 3;
 
     // The smallest principal of one instalment, in VND.
@@ -66,10 +70,10 @@ public sealed record CreditTerms
     // season is due cannot wait for it: they are paid at the end of the month.
     public CreditTerms ForReceived(decimal principal, DateOnly receivedOn, DateOnly? seasonDue) => Plan switch
     {
-        CreditPlanType.Installments when principal < Installments * MinInstallmentPrincipal => new(Plan,
-            InstallmentCountsFor(principal).Where(count => count < Installments).DefaultIfEmpty(1).Max(),
-            InterestFreeMonths, MonthlyRate, OverdueMonthlyRate),
-        CreditPlanType.SeasonEnd when seasonDue is not { } due || due < receivedOn => EndOfMonth(InterestFreeMonths, OverdueMonthlyRate),
+        CreditPlanType.Installments when principal < Installments * Rules.MinimumPrincipal => new CreditTerms(Plan,
+            Rules.CountsFor(principal).Where(count => count < Installments).DefaultIfEmpty(1).Max(),
+            InterestFreeMonths, MonthlyRate, OverdueMonthlyRate) { Rules = Rules, TierId = TierId },
+        CreditPlanType.SeasonEnd when seasonDue is not { } due || due < receivedOn => EndOfMonth(InterestFreeMonths, OverdueMonthlyRate) with { Rules = Rules, TierId = TierId },
         _ => this,
     };
 

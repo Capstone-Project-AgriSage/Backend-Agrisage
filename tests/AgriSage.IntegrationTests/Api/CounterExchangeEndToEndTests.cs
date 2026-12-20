@@ -109,6 +109,16 @@ public class CounterExchangeEndToEndTests(StaffHttpTests.StaffApiFactory factory
         }
         exchange = await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete", completion, token), token);
         Assert.Equal("COMPLETED", exchange.GetProperty("status").GetString());
+        async Task CheckOutstanding(decimal expected)
+        {
+            var detail = await OkAsync(await owner.GetAsync($"/api/exchanges/{id}", token), token);
+            var page = await OkAsync(await owner.GetAsync($"/api/exchanges?orderId={orderId}", token), token);
+            Assert.Equal(expected, page.GetProperty("items")[0].GetProperty("counterOutstanding").GetDecimal());
+            Assert.Equal(difference > 0 ? expected : 0, detail.GetProperty("replacement").GetProperty("remainingToPay").GetDecimal());
+            Assert.True(detail.GetProperty("deferredCounterSettlement").GetBoolean());
+            Assert.Equal(expected, detail.GetProperty("counterOutstanding").GetDecimal());
+        }
+        await CheckOutstanding(Math.Abs(difference));
         var replacementId = exchange.GetProperty("replacementOrderId").GetGuid();
         Assert.All(exchange.GetProperty("return").GetProperty("refunds").EnumerateArray(), r => Assert.Equal("EXCHANGE_CREDIT", r.GetProperty("refundMethod").GetString()));
         var totals = await OkAsync(await owner.GetAsync($"/api/exchanges?orderId={orderId}", token), token);
@@ -119,7 +129,15 @@ public class CounterExchangeEndToEndTests(StaffHttpTests.StaffApiFactory factory
         if (difference > 0)
         {
             Assert.True(summary.GetProperty("canCollectExchangeDifference").GetBoolean());
-            await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash", new { paymentContext = "ORDER_PAYMENT", orderId = replacementId, amount = difference }, token), token);
+            var part = new { paymentContext = "ORDER_PAYMENT", orderId = replacementId, amount = difference / 2 };
+            await OkAsync(await owner.PostAsJsonAsync("/api/payments/cash", part, token), token);
+            await CheckOutstanding(difference / 2);
+            // Two distinct collection intents race for the last half. The loser must not post.
+            var race = await Task.WhenAll(owner.PostAsJsonAsync("/api/payments/cash", part, token),
+                owner.PostAsJsonAsync("/api/payments/cash", part, token));
+            await OkAsync(Assert.Single(race, response => response.IsSuccessStatusCode), token);
+            Assert.Single(race, response => response.StatusCode == HttpStatusCode.UnprocessableEntity);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await owner.PostAsJsonAsync("/api/payments/cash", part, token)).StatusCode);
             summary = await OkAsync(await owner.GetAsync($"/api/orders/{replacementId}/payments", token), token);
             Assert.Equal(0, summary.GetProperty("remainingToPay").GetDecimal());
         }
@@ -127,7 +145,15 @@ public class CounterExchangeEndToEndTests(StaffHttpTests.StaffApiFactory factory
         {
             var list = await OkAsync(await owner.GetAsync("/api/returns?includeExchangeRefunds=true", token), token);
             Assert.Contains(list.GetProperty("items").EnumerateArray(), r => r.GetProperty("id").GetGuid() == returnId);
-            var refund = await OkAsync(await owner.PostAsJsonAsync($"/api/returns/{returnId}/refunds", new { refundMethod = "CASH", amount = -difference, originalPaymentId = paid.GetProperty("id").GetGuid() }, token), token);
+            var request = new { refundMethod = "CASH", amount = -difference, originalPaymentId = paid.GetProperty("id").GetGuid() };
+            var route = $"/api/returns/{returnId}/refunds";
+            var race = await Task.WhenAll(owner.PostAsJsonAsync(route, request, token), owner.PostAsJsonAsync(route, request, token));
+            var refund = await OkAsync(Assert.Single(race, response => response.IsSuccessStatusCode), token);
+            Assert.Single(race, response => response.StatusCode == HttpStatusCode.UnprocessableEntity);
+            await CheckOutstanding(-difference);
+            var duplicate = await owner.PostAsJsonAsync($"/api/returns/{returnId}/refunds",
+                new { refundMethod = "CASH", amount = -difference, originalPaymentId = paid.GetProperty("id").GetGuid() }, token);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, duplicate.StatusCode);
             await OkAsync(await owner.PostAsJsonAsync($"/api/returns/{returnId}/refunds/{refund.GetProperty("id").GetGuid()}/complete", new { }, token), token);
         }
         using (var scope = e.Scope())
@@ -137,5 +163,8 @@ public class CounterExchangeEndToEndTests(StaffHttpTests.StaffApiFactory factory
             Assert.Equal(9, (await db.InventoryLotBalances.SingleAsync(b => b.InventoryLotId == newLotId, token)).QuantityOnHand);
         }
         await OkAsync(await owner.PostAsJsonAsync($"/api/exchanges/{id}/complete", completion, token), token);
+        await CheckOutstanding(0m);
+        totals = await OkAsync(await owner.GetAsync($"/api/exchanges?orderId={orderId}", token), token);
+        Assert.Equal(difference, totals.GetProperty("summary").GetProperty("netReceivedAmount").GetDecimal());
     }
 }

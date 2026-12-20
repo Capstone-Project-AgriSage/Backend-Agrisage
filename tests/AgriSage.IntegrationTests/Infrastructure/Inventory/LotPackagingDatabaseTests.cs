@@ -35,23 +35,34 @@ public sealed class PackagingDbFactAttribute : FactAttribute
     public PackagingDbFactAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
         : base(sourceFilePath, sourceLineNumber)
     {
-        if (!RealDb.Enabled || Environment.GetEnvironmentVariable("AGRISAGE_DB_TEST_SCHEMA") is not { Length: > 0 })
-            Skip = "Requires AGRISAGE_DB_TESTS=1 and an isolated AGRISAGE_DB_TEST_SCHEMA rehearsal.";
+        if (!RealDb.Enabled)
+            Skip = "Requires AGRISAGE_DB_TESTS=1 and loopback PostgreSQL; the fixture creates its own schema.";
     }
 }
 
-public class LotPackagingDatabaseTests
+public sealed class PackagingDatabaseFixture : IAsyncLifetime
 {
-    private static CancellationToken Token => TestContext.Current.CancellationToken;
-    private static readonly DateTimeProvider Clock = new();
-    private static DateOnly Today => BusinessCalendar.Today(Clock.UtcNow);
+    public IsolatedBusinessDatabase Database { get; } = new();
+    public async ValueTask InitializeAsync()
+    {
+        if (RealDb.Enabled)
+            await Database.InitializeAsync(TestContext.Current.CancellationToken);
+    }
+    public ValueTask DisposeAsync() => Database.DisposeAsync();
+}
+
+public class LotPackagingDatabaseTests(PackagingDatabaseFixture fixture) : IClassFixture<PackagingDatabaseFixture>
+{
+    private CancellationToken Token => TestContext.Current.CancellationToken;
+    private readonly DateTimeProvider Clock = new();
+    private DateOnly Today => BusinessCalendar.Today(Clock.UtcNow);
     private sealed record Fixture(RealDb.MutableUser Actor, Guid Store, Guid Product, Guid Bag, Guid Kg, Guid Lot, string Sku);
-    private static AgriSageDbContext Db(RealDb.MutableUser actor, params IInterceptor[] extra) =>
-        new(new DbContextOptionsBuilder<AgriSageDbContext>().UseNpgsql(RealDb.ConnectionString())
+    private AgriSageDbContext Db(RealDb.MutableUser actor, params IInterceptor[] extra) =>
+        new(new DbContextOptionsBuilder<AgriSageDbContext>().UseNpgsql(fixture.Database.ConnectionString)
             .AddInterceptors(new AuditableEntityInterceptor(Clock), new ConcurrencyVersionInterceptor())
             .AddInterceptors(extra).Options);
 
-    private static async Task<Fixture> Prepare(long whole = 20, long loose = 0, bool confirmed = true, decimal cost = 12500m)
+    private async Task<Fixture> Prepare(long whole = 20, long loose = 0, bool confirmed = true, decimal cost = 12500m)
     {
         var actor = new RealDb.MutableUser { Role = "STORE_OWNER" };
         await using var db = Db(actor);
@@ -73,12 +84,12 @@ public class LotPackagingDatabaseTests
         return new(actor, store, sp.Id, bag.Id, kg.Id, lot.Id, p.Sku);
     }
 
-    private static InventoryService Inventory(AgriSageDbContext db) => new(db, Clock, new RowLockService(db));
-    private static LotPackagingService Packaging(AgriSageDbContext db, Fixture f) => new(db, new RowLockService(db), f.Actor,
+    private InventoryService Inventory(AgriSageDbContext db) => new(db, Clock, new RowLockService(db));
+    private LotPackagingService Packaging(AgriSageDbContext db, Fixture f) => new(db, new RowLockService(db), f.Actor,
         Clock, new AuditTrail(db, f.Actor, Clock), Inventory(db), new PermissionEvaluator(db, f.Actor));
-    private static OrderConfirmer Confirmer(AgriSageDbContext db, Fixture f) => new(db, new RowLockService(db),
+    private OrderConfirmer Confirmer(AgriSageDbContext db, Fixture f) => new(db, new RowLockService(db),
         new StubOrderSettlementGuard(), f.Actor, Clock, new AuditTrail(db, f.Actor, Clock));
-    private static async Task<Order> Order(AgriSageDbContext db, Fixture f, bool bag, long quantity)
+    private async Task<Order> Order(AgriSageDbContext db, Fixture f, bool bag, long quantity)
     {
         var sp = await db.StoreProducts.SingleAsync(p => p.Id == f.Product, Token);
         var packaging = await db.ProductPackagings.SingleAsync(p => p.Id == (bag ? f.Bag : f.Kg), Token);
@@ -87,10 +98,10 @@ public class LotPackagingDatabaseTests
         order.AddItem(sp, packaging, f.Sku, "Packaging test", bag ? "Bag" : "Kg", quantity, bag ? 750000 : 15000);
         db.Orders.Add(order); await db.SaveChangesAsync(Token); return order;
     }
-    private static async Task<InventoryLotResponse> Read(Fixture f)
+    private async Task<InventoryLotResponse> Read(Fixture f)
     { await using var db = Db(f.Actor); return await Inventory(db).GetLotAsync(f.Lot, Token); }
 
-    private static async Task<Guid> ReceiveBags(Fixture f, string number, long count)
+    private async Task<Guid> ReceiveBags(Fixture f, string number, long count)
     {
         await using var db = Db(f.Actor);
         var supplier = new Supplier(f.Store, "Packaging receipt test", "PR-" + Guid.NewGuid().ToString("N")[..12]);

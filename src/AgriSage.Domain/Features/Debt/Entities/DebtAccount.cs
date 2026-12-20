@@ -108,8 +108,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
                     && e.SourceStockMovementId == purchase.Key.SourceStockMovementId && e.DeliveryAttemptId == purchase.Key.DeliveryAttemptId);
                 var sharing = counted.Concat(paid).ToList();
                 var accrued = CreditInterest.Accrue(first.Terms!, first.ReceivedOn!.Value,
-                    sharing.Select(e => new InstallmentBalance(e.InstallmentNumber, e.DueDate, e.PrincipalOutstanding, e.DeferredInterest,
-                        e.InterestEndsOn)).ToList(),
+                    sharing.Select(e => e.BalanceForInterest()).ToList(),
                     purchase.Key.InterestAccruedThrough!.Value, today);
                 foreach (var entry in sharing) entry.DeferInterest(accrued.Deferred[entry.InstallmentNumber]);
                 foreach (var month in accrued.Months)

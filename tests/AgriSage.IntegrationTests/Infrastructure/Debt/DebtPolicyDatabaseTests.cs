@@ -71,6 +71,8 @@ public sealed class DebtPolicyDatabaseTests
         var tiers = scope.ServiceProvider.GetRequiredService<AgriSage.Application.Features.Credit.ICustomerCreditService>();
 
         Assert.Equal(1, (await tiers.CreateTierAsync(new("REGULAR", "Thường", 1_000_000, 30), Token)).InterestFreeMonths);
+        var zero = await tiers.CreateTierAsync(new("ZERO", "Không miễn", 1_000_000, 30, InterestFreeMonths: 0), Token);
+        Assert.Equal(0, (await tiers.TierAsync(zero.Id, Token)).InterestFreeMonths);
         var vip = await tiers.CreateTierAsync(new("VIP-3", "VIP", 1_000_000, 30, InterestFreeMonths: 3), Token);
         Assert.Equal(3, vip.InterestFreeMonths);
         Assert.Equal(3, (await tiers.UpdateTierAsync(vip.Id, new("VIP mới", 2_000_000, 30), Token)).InterestFreeMonths);

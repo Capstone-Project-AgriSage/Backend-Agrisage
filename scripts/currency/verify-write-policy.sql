@@ -16,6 +16,15 @@ BEGIN
     RAISE EXCEPTION 'Fractional UPDATE was accepted';
   EXCEPTION WHEN check_violation THEN NULL; END;
   INSERT INTO currency_probe VALUES(3,100,16.666667,'whole dong');
+  INSERT INTO currency_probe VALUES(4,9007199254740991,0.000001,'exact client boundary');
+  BEGIN
+    INSERT INTO currency_probe VALUES(5,9007199254740992,0,'must fail');
+    RAISE EXCEPTION 'Inexact client amount was accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN
+    UPDATE currency_probe SET amount=-9007199254740992 WHERE id=3;
+    RAISE EXCEPTION 'Inexact client UPDATE was accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
   IF (SELECT cost FROM currency_probe WHERE id=3) <> 16.666667 THEN
     RAISE EXCEPTION 'Internal cost precision changed'; END IF;
   IF (SELECT amount FROM currency_probe WHERE id=1) <> 100.25 THEN

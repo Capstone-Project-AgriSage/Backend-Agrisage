@@ -17,6 +17,8 @@
   </ItemGroup>
 
   <ItemGroup Label="Infrastructure">
+    <!-- Pin the supported .NET10 security patch for the transitive SDK dependency (CVE-2026-128145). -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="QuestPDF" Version="2026.9.2" />
     <PackageVersion Include="StackExchange.Redis" Version="3.4.5" />
     <!-- Goods receipt Excel import/template (F4.3, decision F-D7, MIT). Used only in Infrastructure/Spreadsheets. -->

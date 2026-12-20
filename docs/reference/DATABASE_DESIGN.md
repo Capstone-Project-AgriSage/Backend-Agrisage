@@ -7393,8 +7393,31 @@ Existing fractional monetary values may receive unrelated metadata/status update
 or changed monetary value must be whole VND. This is prospective enforcement, not a claim that
 all legacy rows comply with the new policy.
 
+`20261215090000_ExactClientMoneyWriteSafety` additionally limits new or changed transaction
+amounts to an absolute value of 9,007,199,254,740,991 VND, the exact integer range shared
+by JavaScript and Dart web clients. It preserves unchanged historical values, physical
+numeric scales and six-decimal internal costs. Read-only historical invoice filters retain
+the full database range. Its Down migration restores the previous whole-VND guard;
+neither direction rewrites financial history.
+
 The Local COD repair scripts under `scripts/currency/` are narrowly scoped to the confirmed
 DL-20261210-0025 receipt (actual cash 1,200,000 VND, confirmed by the user). They validate exact
 original values, hold row locks, append four before/after audit entries, preserve transaction IDs,
 and provide a guarded rollback. They refuse any database except `currency_current_local`.
 Dev/Supabase deployment and data correction require a separate explicit approval.
+
+
+### Local credit schema supplement, 18 December 2026
+
+ZeroFreeMonths relaxes ck_credit_tiers_interest_free_months to 0–3 and keeps the database default 1. ConfigurableCreditSchedule adds nullable jsonb store_debt_policies.schedule_rules and orders.accepted_schedule (CutoffDay, MinimumPrincipal, AllowedMonths in ascending comma-separated form), plus nullable uuid orders.accepted_tier_id as a historical identifier. Legacy null rules resolve to day 20, 100000 VND and 2/3/6/9/12 months. No backfill. Rollback refuses populated snapshots. See [audit](../audits/credit-20261218.md).
+
+The optional Limits member in both schedule JSON objects contains MaxMoves, MaxAddedMonths and MaxTotalMonths. Existing rows without Limits have no additional monthly extension cap. No normalization or update of legacy rows is needed.
+
+### Credit extension history (2026-12-19)
+
+Migration `PreserveInterestBreaks` adds nullable `date[]` column
+`debt_entries.exempt_month_starts`. Each date is the first day of a monthly
+interest period excluded by a prior free extension. The current trailing cap
+remains in `interest_ends_on`. Null means there are no recorded closed gaps.
+The migration does not accrue interest or rewrite the ledger.
+See [credit flow](api-flows/FLOW_3_CREDIT_DEBT.md).

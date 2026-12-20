@@ -24,6 +24,16 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
             onTimeSeasonsForLimitRaise: 2, maxCreditTermDays: null, maxTotalExtensionDays: 365);
     }
 
+    public CreditScheduleRules? ScheduleRules { get; private set; }
+
+    public void ConfigureSchedule(int? day, long? minimum, int[]? months, InstallmentLimits? limits = null)
+    {
+        if (day is null && minimum is null && months is null && limits is null) return;
+        var previous = ScheduleRules ?? CreditScheduleRules.Legacy;
+        ScheduleRules = CreditScheduleRules.Create(day ?? previous.CutoffDay, minimum ?? previous.MinimumPrincipal, months ?? previous.Counts())
+            .WithLimits(limits ?? previous.Limits);
+    }
+
     public Guid StoreId { get; private set; }
 
     // CS-05: grace days after the harvest, proposed for a new season.

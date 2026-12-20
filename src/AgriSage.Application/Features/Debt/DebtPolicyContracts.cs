@@ -25,7 +25,12 @@ public sealed record DebtPolicyResponse(
     int? CreditSuspensionWarningDays = null,
     decimal MonthlyInterestRate = 0,
     decimal OverdueMonthlyRate = 0,
-    int OverdueCreditBlockDays = StoreDebtPolicy.DefaultOverdueCreditBlockDays);
+    int OverdueCreditBlockDays = StoreDebtPolicy.DefaultOverdueCreditBlockDays, int CutoffDay = 20, long MinimumPrincipal = 100000,
+    [property: System.Text.Json.Serialization.JsonIgnore] string? AllowedMonthsCsv = null,
+    InstallmentLimits? InstallmentLimits = null)
+{
+    public int[] AllowedMonths => (AllowedMonthsCsv ?? CreditScheduleRules.Legacy.AllowedMonths).Split(',').Select(int.Parse).ToArray();
+}
 
 // Replaces the whole policy (owner only). Version is the one last read (0 while the store has no policy).
 // Interest rates are percent per month; a client that omits one keeps the saved rate. OverdueCreditBlockDays: new credit is
@@ -44,7 +49,8 @@ public sealed record UpdateDebtPolicyRequest(
     int? CreditSuspensionWarningDays = null,
     decimal? MonthlyInterestRate = null,
     decimal? OverdueMonthlyRate = null,
-    int? OverdueCreditBlockDays = null);
+    int? OverdueCreditBlockDays = null, int? CutoffDay = null, long? MinimumPrincipal = null, int[]? AllowedMonths = null,
+    InstallmentLimits? InstallmentLimits = null);
 
 public interface IDebtPolicyService
 {
@@ -80,6 +86,12 @@ public sealed class UpdateDebtPolicyRequestValidator : AbstractValidator<UpdateD
         RuleFor(r => r.CreditSuspensionWarningDays).InclusiveBetween(1, DebtLimits.MaxTermDays).When(r => r.CreditSuspensionWarningDays.HasValue);
         RuleFor(r => r.MonthlyInterestRate).Must(rate => rate is null || CreditTerms.IsRate(rate.Value)).WithMessage(RateMessage);
         RuleFor(r => r.OverdueMonthlyRate).Must(rate => rate is null || CreditTerms.IsRate(rate.Value)).WithMessage(RateMessage);
+        RuleFor(r => r.InstallmentLimits).Must((r, limits) => limits is null || limits.ValidFor(r.AllowedMonths ?? []))
+            .WithMessage("Giới hạn phải không âm và tổng số tháng phải đủ cho tất cả kỳ hạn đã chọn.");
+        RuleFor(r => r.CutoffDay).InclusiveBetween(1, 31);
+        RuleFor(r => r.MinimumPrincipal).InclusiveBetween(1L, 999_999_999_999L);
+        RuleFor(r => r.AllowedMonths).Must(m => m is null || (m.Length > 0 && m.Distinct().Count() == m.Length
+            && m.All(CreditTerms.InstallmentCounts.Contains)));
         RuleFor(r => r.OverdueCreditBlockDays).InclusiveBetween(0, DebtLimits.MaxTermDays).When(r => r.OverdueCreditBlockDays.HasValue);
     }
 }

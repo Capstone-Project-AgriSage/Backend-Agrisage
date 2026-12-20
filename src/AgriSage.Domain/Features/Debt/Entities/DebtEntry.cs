@@ -149,6 +149,22 @@ public sealed class DebtEntry : SoftDeletableEntity
     // the added months (2026-12-18). Null: it earns until its due date.
     public DateOnly? InterestEndsOn { get; private set; }
 
+    // Month starts inside completed interest-free extensions, retained when charging resumes.
+    public DateOnly[]? ExemptMonthStarts { get; private set; }
+
+    public void ResumeAfterCurrentDueDate()
+    {
+        if (InterestEndsOn is not { } end || ReceivedOn is not { } received) return;
+        var exempt = new HashSet<DateOnly>(ExemptMonthStarts ?? []);
+        for (var m = 1; CreditInterest.MonthBegins(received, m) is var day && day <= DueDate; m++)
+            if (day > end) exempt.Add(day);
+        ExemptMonthStarts = exempt.Order().ToArray();
+        InterestEndsOn = null;
+    }
+
+    public InstallmentBalance BalanceForInterest(decimal principalReduction = 0) =>
+        new(InstallmentNumber, DueDate, PrincipalOutstanding - principalReduction, DeferredInterest, InterestEndsOn, ExemptMonthStarts);
+
     // The last day whose interest is posted; accruing again for it adds nothing.
     public DateOnly? InterestAccruedThrough { get; private set; }
 
@@ -321,14 +337,23 @@ public sealed class DebtEntry : SoftDeletableEntity
     }
 
     // Interest first, then principal.
-    private DebtSplit Settle(decimal amount)
+    public DebtSplit PreviewPayment(decimal amount)
     {
+        EnsureNotClosed();
+        Guard.PositiveMoney(amount);
+        EnsureWithinOutstanding(amount);
         var interest = Math.Min(amount, InterestOutstanding);
         var overdue = Math.Min(amount - interest, OverdueInterestOutstanding);
-        InterestOutstanding -= interest;
-        OverdueInterestOutstanding -= overdue;
-        OutstandingAmount -= amount;
         return new(amount - interest - overdue, interest, overdue);
+    }
+
+    private DebtSplit Settle(decimal amount)
+    {
+        var split = PreviewPayment(amount);
+        InterestOutstanding -= split.Interest;
+        OverdueInterestOutstanding -= split.OverdueInterest;
+        OutstandingAmount -= amount;
+        return split;
     }
 
     // Returned goods take off principal only: interest that already arose stays owed.

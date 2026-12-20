@@ -15,6 +15,24 @@ public class WholeDongPolicyTests
     [InlineData(0.01)] [InlineData(100.5)] [InlineData(10000000000000000)]
     public void Inputs_are_rejected_without_silent_rounding(decimal value) => Assert.False(CostRounding.IsMoney(value));
 
+    [Theory]
+    [InlineData(9007199254740991, true)]
+    [InlineData(-9007199254740991, true)]
+    [InlineData(9007199254740992, false)]
+    [InlineData(-9007199254740992, false)]
+    [InlineData(9999999999999999, false)]
+    public void Transaction_money_must_round_trip_through_all_clients(decimal value, bool valid) =>
+        Assert.Equal(valid, CostRounding.IsMoney(value));
+
+    [Theory]
+    [InlineData(0, 0.000001)]
+    [InlineData(1, 0)]
+    [InlineData(1, 16.666666)]
+    [InlineData(1, 16.666668)]
+    [InlineData(1, 20)]
+    public void A_later_return_cannot_absorb_a_historical_cost_error(long previousQuantity, decimal previousCost) =>
+        Assert.Throws<DomainException>(() => CostRounding.AllocateReturnedCost(100m, 6, previousQuantity, previousCost, 1));
+
     [Fact]
     public void Percentages_and_base_costs_keep_their_own_precision()
     {

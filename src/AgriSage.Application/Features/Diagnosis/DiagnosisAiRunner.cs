@@ -56,6 +56,9 @@ public sealed class DiagnosisAiRunner(
         {
             // Nothing to call and nothing to record against: the case fails until a model is configured and it is retried.
             logger.LogWarning("Diagnosis case {CaseNumber}: no ACTIVE AI model with an effective ACTIVE policy.", caseNumber);
+            if (failWhenUnavailable)
+                throw new AiServiceUnavailableException();
+
             var failed = await LoadCaseAsync(caseId, cancellationToken);
             failed.StartProcessing();
             failed.FailAi();

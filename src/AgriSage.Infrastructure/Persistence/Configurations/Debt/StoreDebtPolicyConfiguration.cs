@@ -4,6 +4,7 @@ using AgriSage.Domain.Features.Stores.Entities;
 using AgriSage.Infrastructure.Persistence.Configurations.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using AgriSage.Domain.Features.Debt;
 
 namespace AgriSage.Infrastructure.Persistence.Configurations.Debt;
 
@@ -16,6 +17,9 @@ internal sealed class StoreDebtPolicyConfiguration : EntityConfiguration<StoreDe
 
     protected override void ConfigureEntity(EntityTypeBuilder<StoreDebtPolicy> builder)
     {
+        builder.Property(x => x.ScheduleRules).HasColumnType("jsonb").HasConversion(
+            value => JsonSerializer.Serialize(value, (JsonSerializerOptions?)null),
+            json => JsonSerializer.Deserialize<CreditScheduleRules>(json, (JsonSerializerOptions?)null));
         builder.Property(policy => policy.DefaultGraceDays).HasDbDefault(30);
         // {"n2":-7,"n4":14,"n5":30} as in the policy document.
         builder.Property(policy => policy.ReminderOffsets).IsJson()

@@ -51,7 +51,7 @@ public class InvoiceFilterDatabaseTests
             var order = new Order(storeId ?? store.Id, "OD-FILTER-" + number, OrderSource.Counter, CustomerType.WalkIn,
                 user.Id, "Invoice customer " + number, SettlementType.FullPayment, FulfillmentType.Pickup);
             var invoice = new SalesInvoice(storeId ?? store.Id, order.Id, user.Id, "INV-FILTER-" + number, order.OrderNumber,
-                order.CustomerNameSnapshot, email, amount, at, "{}", [1]);
+                order.CustomerNameSnapshot, email, amount, at, "{\"order\":{\"customerType\":\"WALK_IN\"}}", [1]);
             db.AddRange(order, invoice);
             return invoice;
         }
@@ -82,6 +82,8 @@ public class InvoiceFilterDatabaseTests
         var page2 = await service.ListAsync(filter with { Page = 2 }, Token);
         Assert.Equal(4, page1.TotalCount); Assert.Equal(4, page2.TotalCount); Assert.Equal(4, page1.TotalPages);
         Assert.NotEqual(Assert.Single(page1.Items).Id, Assert.Single(page2.Items).Id);
+        Assert.Equal("WALK_IN", Assert.Single(page1.Items).CustomerType);
+        Assert.Equal("WALK_IN", Assert.Single(page2.Items).CustomerType);
         Assert.Equal(5, (await service.ListAsync(new() { ToDate = day }, Token)).TotalCount); // Includes the previous day.
         Assert.Equal(5, (await service.ListAsync(new() { FromDate = day }, Token)).TotalCount);
         Assert.Equal(2, (await service.ListAsync(filter with { PageSize = 10, MaxAmount = 200 }, Token)).TotalCount);

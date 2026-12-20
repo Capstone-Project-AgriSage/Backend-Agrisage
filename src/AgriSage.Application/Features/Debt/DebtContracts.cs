@@ -59,10 +59,11 @@ public sealed record DebtCancelRequest(string Reason, string? ReasonCode = null)
 // What paying Amount on this debt today does (2026-12-18): interest first, then principal; InterestSaved is the monthly
 // interest the purchase would no longer get when everything left is paid on time. Nothing is written.
 public sealed record DebtPrepayPreviewResponse(Guid EntryId, decimal Amount, decimal ToInterest, decimal ToPrincipal,
-    decimal UpcomingInterestBefore, decimal UpcomingInterestAfter, decimal InterestSaved);
+    decimal UpcomingInterestBefore, decimal UpcomingInterestAfter, decimal InterestSaved,
+    decimal RemainingPrincipal, decimal RemainingInterest, decimal RemainingTotal);
 // 2026-12-18: moves every unpaid payment of an instalment purchase later by Months (1-3). ChargeInterest false: no monthly
 // interest for the added months (each payment stops earning on its due date before the move). Hardship codes only.
-public sealed record DebtRescheduleRequest(int Months, bool ChargeInterest, string Reason, string? ReasonCode = null);
+public sealed record DebtRescheduleRequest(int Months, bool ChargeInterest, string Reason, string? ReasonCode = null, Guid? OperationKey = null);
 public sealed record DebtDueDateRequest(DateOnly NewDueDate, string Reason, string? ReasonCode = null);
 // F3.13: with CropSeasonId the debt belongs to that season (origin = collection) and DueDate may be left out: it then takes
 // the season's due date. DueDate stays required without a season.
@@ -117,8 +118,14 @@ public sealed record DebtEntryResponse(Guid Id, string EntryNumber, string Sourc
     DebtSeasonReference? CollectionSeason, DateOnly OriginalDueDate, int RolloverCount, bool IsRolledOver, string? DueState,
     bool NeedsDecision, decimal ReducedAmount = 0, DebtInterestInfo? Interest = null);
 public sealed record AllocationPreviewItem(Guid DebtEntryId, string EntryNumber, DateOnly DueDate,
-    decimal OutstandingAmount, decimal AllocatedAmount);
-public sealed record AllocationPreviewResponse(decimal Amount, IReadOnlyList<AllocationPreviewItem> Allocations, decimal UnallocatedAmount);
+    decimal OutstandingAmount, decimal AllocatedAmount, decimal ToInterest, decimal ToPrincipal);
+public sealed record AllocationPreviewResponse(decimal Amount, IReadOnlyList<AllocationPreviewItem> Allocations, decimal UnallocatedAmount,
+    decimal UpcomingInterestBefore, decimal UpcomingInterestAfter)
+{
+    public decimal ToPrincipal => Allocations.Sum(a => a.ToPrincipal);
+    public decimal ToInterest => Allocations.Sum(a => a.ToInterest);
+    public decimal InterestSaved => Math.Max(0, UpcomingInterestBefore - UpcomingInterestAfter);
+}
 public sealed record DebtDashboardResponse(decimal TotalOutstandingDebt, decimal TotalOverdueDebt, decimal CollectedToday,
     decimal CollectedThisMonth, int CustomersWithDebt, int CustomersWithOverdueDebt,
     IReadOnlyList<DebtAccountListItem> TopDebtors, IReadOnlyList<PaymentListItem> RecentDebtPayments,
@@ -141,7 +148,8 @@ public interface IDebtService
     Task<DebtAccountListSummary> AccountsSummaryAsync(DebtAccountListRequest request, CancellationToken token);
     Task<DebtAccountResponse> AccountAsync(Guid farmerId, CancellationToken token);
     Task<PagedResult<DebtTransactionResponse>> TransactionsAsync(Guid farmerId, DebtTransactionListRequest request, CancellationToken token);
-    Task<AllocationPreviewResponse> PreviewAsync(Guid farmerId, decimal amount, CancellationToken token);
+    Task<AllocationPreviewResponse> PreviewAsync(Guid farmerId, decimal amount, CancellationToken token,
+        Guid[]? entryIds = null, decimal[]? parts = null);
     Task<DebtEntryResponse> ActionAsync(Guid id, string action, string reason, decimal? amount, DateOnly? dueDate, CancellationToken token);
     Task<DebtEntryResponse> ActionAsync(Guid id, string action, string reason, decimal? amount, DateOnly? dueDate, string? reasonCode, CancellationToken token);
     Task<DebtEntryResponse> AdjustOnceAsync(Guid id, DebtAdjustmentRequest request, CancellationToken token) =>

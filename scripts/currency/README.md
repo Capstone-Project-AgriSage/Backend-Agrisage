@@ -46,3 +46,22 @@ The return-cost regression sells 18 base units with exact source cost 100 VND, t
 `verify-original-rows.py <qa-documents.json> <output.json>` compares every original numeric row with `currency_before_evidence_20261214`. After the known QA sales are compensated through business returns/refunds, every original numeric row must be identical. Appended order/payment/return/refund/stock rows must trace to the explicit QA order identities. A coarse whole-table digest comparison correctly flags appended QA history; do not waive whole financial tables to make it pass.
 
 Final Local evidence and acceptance limits: `docs/audits/currency-local-followup-20261214.md`. No historical fractional purchase quote or ambiguous cost chronology is normalized automatically. Existing issued PDFs and audit-log JSON remain evidence.
+
+The 2026-12-15 continuation is recorded in `docs/audits/currency-local-completion-20261215.md`.
+`ExactClientMoneyWriteSafety` limits new/changed transaction values to the shared exact JSON/client integer range
+±9,007,199,254,740,991, preserves unchanged legacy values, and leaves six-decimal costing intact. Read-only invoice
+filters still cover the historical DB range. `verify-write-policy.sql` now requires this migration as well.
+
+`review-history.py <original-manual-review.json> <output.json>` investigates every original queue entry, verifies the
+dedicated Docker container's loopback port, exports complete related lot ledgers and checks each chronological
+snapshot with exact decimals. It verifies supplied original upload hashes and receipt-line rounding residuals,
+but never infers a replacement price or applies a replay. A chronology mismatch does not prove the physical
+posting order. `digest-public-rows.sql` complements the numeric audit with complete-row hashes for all public
+tables; pair the before/after reports with a quiesced-writer backup and account explicitly for migration history.
+
+For an API/test process that must remain Local-only, explicitly set `Redis__Enabled=false` and
+`Redis__RequireLoopback=true`. `Redis:ConnectionString` is not a supported disable setting: the real configuration
+uses `Redis:Url` with `REDIS_URL` fallback, including User Secrets. Validate the effective options before using a
+helper. Catalog cache data keys now include PostgreSQL server/database/schema/role identity; password rotation
+does not change the data identity. The 2026-12-15 report records an inherited remote-cache incident and separates
+the affected runs from subsequent guarded Local reruns. No remote cache cleanup is authorized by these tools.

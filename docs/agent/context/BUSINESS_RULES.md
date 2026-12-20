@@ -101,3 +101,10 @@ When a lot's physical quantity reaches zero, its `total_cost_value` is explicitl
 
 A delivery refusal before successful fulfillment is a Delivery Incident, not a Sales Return.
 A Sales Return is a post-fulfillment operation.
+
+
+### Local credit supplement, 2026-12-18
+
+For new orders only, allow 0–3 free months (default 1). Zero free months starts the first interest month on the day after receipt. An explicit zero rate does not disable the other rate. A receipt after the configured cutoff moves the end-of-month date into the next month. Select installment terms from the store subset, require the minimum principal in each, and assign the whole-dong remainder to the last. A changed tier or schedule invalidates the quote. The accepted rules travel with the order. See [review](../../audits/credit-20261218.md).
+
+The owner can additionally cap the number of forward moves, cumulative months added and total installment duration for newly accepted orders. Blank fields preserve the original uncapped behavior beyond the existing per-operation guard. Rescheduling any unpaid installment outside the accepted caps rejects the entire move before writing.

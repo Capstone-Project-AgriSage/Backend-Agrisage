@@ -1,7 +1,7 @@
 -- Local reconciliation of immutable source documents against the current reporting policy.
 -- Scope: Vietnam calendar year 2026. Read only; no inference of undocumented historical prices.
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
-DO $$ BEGIN IF current_database() NOT IN ('currency_current_local','currency_client_e2e_20261214','currency_before_evidence_20261214') THEN RAISE EXCEPTION 'Explicit Local currency copy required'; END IF; END $$;
+DO $$ BEGIN IF current_database() NOT IN ('currency_current_local','currency_client_e2e_20261214','currency_before_evidence_20261214','currency_completion_e2e_20261215') THEN RAISE EXCEPTION 'Explicit Local currency copy required'; END IF; END $$;
 WITH scope AS (SELECT id FROM stores WHERE deleted_at IS NULL AND status='ACTIVE' ORDER BY created_at LIMIT 1),
 prices AS (SELECT order_id,store_product_id,sum(line_total_amount) AS value,sum(base_quantity) AS quantity FROM order_items WHERE deleted_at IS NULL GROUP BY order_id,store_product_id),
 recognized AS (

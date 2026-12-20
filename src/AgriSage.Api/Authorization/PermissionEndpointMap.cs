@@ -154,6 +154,8 @@ public static class PermissionEndpointMap
         ["Report.Returns"] = "REPORTS.READ",
         ["Report.Refunds"] = "REPORTS.READ",
         ["Report.Credit"] = "REPORTS.READ",
+        ["FinancialStatements.Read"] = "REPORTS.READ",
+        ["FinancialStatements.Export"] = "REPORTS.READ",
         ["Report.GetSales"] = "REPORTS.READ",
         ["RevenueReports.Revenue"] = "REPORTS.READ",
         ["RevenueReports.Summary"] = "REPORTS.READ",

@@ -2,6 +2,8 @@
 
   <PropertyGroup>
     <UserSecretsId>6846d3dd-c916-4f07-a77a-fc69a19797d2</UserSecretsId>
+    <!-- Refuse a framework-dependent launch on runtimes predating the December2026 security patch. -->
+    <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
   </PropertyGroup>
 
   <ItemGroup>

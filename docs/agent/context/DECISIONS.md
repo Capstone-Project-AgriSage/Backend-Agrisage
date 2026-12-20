@@ -163,3 +163,10 @@ names, temporary dev Store values and `--seed` activation were confirmed by the 
 
 If a task proposes changing one of these decisions, treat it as an architecture/business decision,
 not a normal implementation detail.
+
+
+### Local review supplement, 2026-12-18
+
+Preserve the 03 November and 15 December records above. The requester confirmed monthly interest spread evenly, one receipt for credit sales, and retention of posted interest on returns. Keep posted interest in credit utilisation and pause accrual for the disputed entry pending approval of alternatives. This does not constitute mentor approval for new rules.
+
+Local implementation for review adds zero free months, owner-defined cutoff, allowed installment counts and minimum principal per installment. Existing stores retain the original defaults. See [audit and open decisions](../../audits/credit-20261218.md).

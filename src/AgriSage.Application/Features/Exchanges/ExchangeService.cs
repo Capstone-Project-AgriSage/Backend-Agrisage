@@ -143,8 +143,9 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             .SumAsync(f => (decimal?)f.Amount, token) ?? 0m;
         var rows = await query.OrderByDescending(x => x.E.CreatedAt).ThenBy(x => x.E.Id).Skip(request.Skip).Take(request.PageSize)
             .Select(x => new { x.E.Id, x.E.OrderId, x.OrderNumber, x.ReturnNumber, x.CustomerNameSnapshot, x.E.Status, x.E.ReplacementAmount, x.E.Difference, x.E.CreatedAt }).ToListAsync(token);
+        var balances = await CounterBalancesAsync(store, rows.Select(x => x.Id).ToArray(), token);
         return new(rows.Select(x => new ExchangeListItem(x.Id, x.OrderId, x.OrderNumber, x.ReturnNumber, x.CustomerNameSnapshot,
-            EnumText.Format(x.Status), x.ReplacementAmount, x.Difference, x.CreatedAt)).ToList(), request.Page, request.PageSize,
+            EnumText.Format(x.Status), x.ReplacementAmount, x.Difference, x.CreatedAt, balances.GetValueOrDefault(x.Id))).ToList(), request.Page, request.PageSize,
             count, new(received, refunded, received - refunded));
     }
     public async Task<ExchangeResponse> GetAsync(Guid id, bool mine, CancellationToken token) =>
@@ -490,15 +491,42 @@ public sealed class ExchangeService(IAgriSageDbContext db, IRowLockService locks
             ExchangeOneTrip.CashDue(e));
         var bank = e.RefundBankName is null ? null
             : new ExchangeRefundBankResponse(e.RefundBankName, e.RefundBankAccountNumber!, e.RefundBankAccountHolder!);
+        var balances = await CounterBalancesAsync(store, [id], token);
+        var deferred = e.Method == ExchangeMethod.InStore && (e.Items.Count == 0 || balances.ContainsKey(id));
+        var outstanding = balances.GetValueOrDefault(id);
+        if (replacement != null && outstanding != null && e.Difference > 0)
+            replacement = replacement with { RemainingToPay = outstanding.Value };
         return new(e.Id, e.OrderId, r.OrderNumber, EnumText.Format(e.Status), e.Reason, e.ReplacementAmount, e.Difference,
             e.ReplacementOrderId, replacementOrder?.OrderNumber, e.SettlementReference, e.CreatedAt, e.CompletedAt,
             farmer == null ? r : FarmerReturnView.Redact(r), originalItems, e.Items.OrderBy(i => i.Id).Select(i => new ExchangeLineResponse(i.Id,
                 i.StoreProductId, i.ProductPackagingId, i.ProductName, i.PackagingName, i.Quantity, i.BaseQuantity, i.UnitPrice, i.LineTotal)).ToList(), history,
             EnumText.Format(e.Method), e.RefundMethod is { } refundMethod ? EnumText.Format(refundMethod) : null, bank, replacement,
             oneTripInfo, e.Method == ExchangeMethod.InStore && e.Status == ExchangeStatus.ReadyToComplete && r.Status == "RECEIVED",
-            e.Method == ExchangeMethod.InStore && (e.Items.Count == 0 || await db.AuditLogs.AsNoTracking().AnyAsync(a =>
-                a.EntityType == "EXCHANGE" && a.EntityId == id && a.Action == "EXCHANGE_CHOOSE_REPLACEMENTS", token)));
+            deferred, outstanding);
     }
+    // Only IDs from the authorized page/detail. Null before handover, zero once the full difference is settled.
+    private async Task<Dictionary<Guid, decimal?>> CounterBalancesAsync(Guid store, Guid[] ids, CancellationToken token)
+    {
+        if (ids.Length == 0) return [];
+        var rows = await db.SalesExchanges.AsNoTracking()
+            .Where(e => e.StoreId == store && ids.Contains(e.Id) && e.Method == ExchangeMethod.InStore &&
+                db.AuditLogs.Any(a => a.StoreId == store && a.EntityType == "EXCHANGE" &&
+                    a.EntityId == e.Id && a.Action == "EXCHANGE_CHOOSE_REPLACEMENTS"))
+            .Select(e => new
+            {
+                e.Id, e.Status, e.Difference, e.ReplacementOrderId,
+                Settled = e.Difference > 0
+                    ? db.Payments.Where(p => p.OrderId != null && p.OrderId == e.ReplacementOrderId &&
+                        p.PaymentMethod != PaymentMethod.ExchangeCredit && (p.Status == PaymentStatus.Paid ||
+                        p.Status == PaymentStatus.PartiallyRefunded || p.Status == PaymentStatus.Refunded)).Sum(p => p.Amount)
+                    : db.Refunds.Where(f => f.SalesReturnId == e.SalesReturnId && f.RefundMethod != RefundMethod.ExchangeCredit &&
+                        f.Status == RefundStatus.Completed).Sum(f => f.Amount)
+            }).ToListAsync(token);
+        return rows.ToDictionary(x => x.Id, x => x.Status == ExchangeStatus.Completed &&
+            x.ReplacementOrderId != null && x.Difference is decimal difference
+                ? (decimal?)Math.Max(0m, Math.Abs(difference) - x.Settled) : null);
+    }
+
     private Task CheckStockAsync(SalesExchange e, CancellationToken token) =>
         CheckStockDemandAsync(e.Items.Select(i => (i.StoreProductId, i.BaseQuantity)), token);
     private async Task CheckStockDemandAsync(IEnumerable<(Guid StoreProductId, long BaseQuantity)> items, CancellationToken token)

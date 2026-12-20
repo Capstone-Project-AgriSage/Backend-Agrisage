@@ -21,7 +21,11 @@ public sealed record SalesReportRow(
     decimal CostOfGoods,
     decimal GrossProfit,
     decimal ReturnValue,
-    decimal NetSales);
+    decimal NetSales)
+{
+    // Already deducted from FulfilledValue. Do not subtract a second time.
+    public decimal Discount { get; init; }
+}
 
 // OrderCount of the totals counts each order once, whichever rows it appears in; the money columns add up the rows.
 public sealed record SalesReportTotals(
@@ -30,7 +34,11 @@ public sealed record SalesReportTotals(
     decimal CostOfGoods,
     decimal GrossProfit,
     decimal ReturnValue,
-    decimal NetSales);
+    decimal NetSales)
+{
+    // Already deducted from FulfilledValue. Do not subtract a second time.
+    public decimal Discount { get; init; }
+}
 
 public sealed record SalesReportResponse(
     DateOnly FromDate,

@@ -30,7 +30,7 @@ public sealed class DynamicPermissionDatabaseTests
     private static async Task<Env> Setup(RealDb.Session session, AgriSageDbContext db)
     {
         var roles = await db.Roles.ToDictionaryAsync(r => r.Code, Token);
-        var store = await ActiveStore.GetIdAsync(db, Token);
+        var store = await RealDb.Session.EnsureActiveStoreAsync(db, Token);
         User Make(RoleCode code) => new(roles[code].Id, code.ToString(), "test-hash", $"{Guid.NewGuid():N}@example.test", null);
         var owner = Make(RoleCode.StoreOwner); var sale = Make(RoleCode.SalesStaff);
         db.AddRange(owner, sale, new StoreMember(store, owner.Id), new StoreMember(store, sale.Id));

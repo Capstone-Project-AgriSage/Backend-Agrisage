@@ -115,7 +115,9 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
         var header = await context.SalesReturns.AsNoTracking().Where(r => r.Id == id && r.StoreId == storeId
             && (farmerId == null || r.FarmerProfileId == farmerId)).SingleOrDefaultAsync(token) ?? throw new NotFoundException("Sales return", id);
         var order = await context.Orders.IgnoreQueryFilters().AsNoTracking().Where(o => o.Id == header.OrderId)
-            .Select(o => new { o.OrderNumber, o.CustomerNameSnapshot }).SingleAsync(token);
+            .Select(o => new { o.OrderNumber, o.CustomerNameSnapshot,
+                RequiresStaffPickup = context.FarmerProfiles.Any(f => f.Id == header.FarmerProfileId && f.UserId == header.RequestedBy)
+            }).SingleAsync(token);
         var items = await context.SalesReturnItems.AsNoTracking().Where(i => i.SalesReturnId == id).OrderBy(i => i.CreatedAt).ThenBy(i => i.Id)
             .Select(i => new
             {
@@ -167,6 +169,6 @@ public sealed class SalesReturnQueries(IAgriSageDbContext context, ReturnSources
                 i.OriginalStockMovementItemId, i.InventoryLotId, i.ReturnedBaseQuantity, i.SellingUnitPriceSnapshot,
                 i.ConversionToBaseSnapshot, i.ReturnValue, i.OriginalCogsUnitCost, i.ReturnInventoryCostValue, i.ReasonCode,
                 EnumText.Format(i.ConditionStatus), EnumText.Format(i.InventoryDisposition), i.InspectionNote,
-                i.ReturnStockMovementId, i.DebtAdjustmentTransactionId)).ToList(), refunds.Select(RefundResponse.From).ToList(), collection, header.EvidenceImageUrl);
+                i.ReturnStockMovementId, i.DebtAdjustmentTransactionId)).ToList(), refunds.Select(RefundResponse.From).ToList(), collection, header.EvidenceImageUrl, order.RequiresStaffPickup);
     }
 }

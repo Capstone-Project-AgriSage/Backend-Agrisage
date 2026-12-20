@@ -382,3 +382,19 @@ interface CreditLimitAlert {
 interface CreditEligibility { /* các trường cũ */ expectedCropSeason: SeasonRef | null; expectedDueDate: string | null; dueRule: DueRule | null }
 interface OrderSeasonFields { originSeason: SeasonRef | null; expectedDueDate: string | null }
 ```
+
+## Bổ sung nghiệm thu 19/12/2026
+
+### Chủ cửa hàng
+
+1. Mở Công nợ, chọn Báo cáo công nợ và đặt khoảng ngày ở phần thu nợ. Chọn Đối soát công nợ, kiểm tra gốc và lãi rồi chọn Xuất Excel công nợ. Bảng đầu dùng khoảng ngày. Ba bảng hạn mức, vụ thu và tuổi nợ là số liệu tại ngày xuất. Khoản ngoài vụ cũng được cộng vào dư nợ. Lãi dự kiến chưa ghi sổ không làm giảm hạn mức.
+2. Trên trang tổng quan quản lý, chọn kỳ, mở Đối soát doanh thu và chọn Xuất Excel doanh thu. File gồm các chỉ tiêu tổng và bán hàng theo ngày. Doanh thu thuần bằng giá trị giao sau giảm giá trừ giá trị đã trả. Giá vốn và lợi nhuận gộp hiển thị trước trả hàng. Tiền thu gồm cả thu nợ, tiền hoàn trình bày riêng. Tránh trừ chiết khấu lần thứ hai.
+3. Chỉ so cùng cửa hàng, kỳ và mốc ghi sổ. Hai file không nhận bộ lọc cục bộ của bảng khác. Khi có người ghi phiếu trong lúc xuất, tải lại cả hai báo cáo. Kiểm tra quyền quản lý và REPORTS.READ nếu bị từ chối.
+4. Khi khách đã quá hạn vượt ngưỡng, chủ cửa hàng nhập lý do cho riêng đơn. Không dùng lý do đó cho đơn tiếp theo. Tại chi tiết khoản nợ, kiểm lịch đã chốt trước khi giãn. Nếu miễn lãi, nhập lý do và số tiền tối đa bằng lãi còn phải thu. Luôn xem lại sổ sau khi ghi.
+
+### Nông dân và nhân viên
+
+- Khi trả một phần, kiểm tra số tiền được trừ ở mỗi kỳ, lãi, gốc và dự báo tiết kiệm. Chuyển sang chọn khoản để phân bổ thủ công. Bản xem trước không giữ số dư và không phải biên nhận.
+- Nông dân mở đơn đã nhận, chọn số quy cách nguyên, lý do, một ảnh JPEG, PNG hoặc WebP tối đa 5 MiB và địa chỉ lấy. Nếu lỗi mạng, kiểm tra danh sách phiếu trước khi lập lại. Trên cùng biểu mẫu, gửi lại cùng ảnh và nội dung để tái sử dụng mã thao tác.
+- Cửa hàng duyệt, phân công lấy hàng, nhân viên xác nhận với ảnh. Cửa hàng nhận, kiểm và chốt từng dòng. Với phiếu do nông dân tạo, chỉ nhân viên đến lấy. Chỉ ghi nhận đã hoàn sau khi thực trả. Giữ lãi đã ghi sổ khi trả hàng.
+- Hợp đồng kỹ thuật và giới hạn phiên bản nằm trong [FLOW_3](reference/api-flows/FLOW_3_CREDIT_DEBT.md). Xem [bằng chứng Local](audits/credit-handoff-e2e-20261219.md).

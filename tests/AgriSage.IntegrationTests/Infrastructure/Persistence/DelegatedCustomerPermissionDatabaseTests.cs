@@ -66,7 +66,7 @@ public sealed class DelegatedCustomerPermissionDatabaseTests
     private static async Task<Env> Setup(RealDb.Session session, AgriSageDbContext db)
     {
         var roles = await db.Roles.ToDictionaryAsync(r => r.Code, Token);
-        var store = await ActiveStore.GetIdAsync(db, Token);
+        var store = await RealDb.Session.EnsureActiveStoreAsync(db, Token);
         User Make(RoleCode role) => new(roles[role].Id, "Permission test " + role, "test-hash", $"{Tag()}@example.test", null);
         var owner = Make(RoleCode.StoreOwner); var sale = Make(RoleCode.SalesStaff); var customer = Make(RoleCode.Farmer);
         var farmer = new FarmerProfile(customer.Id);

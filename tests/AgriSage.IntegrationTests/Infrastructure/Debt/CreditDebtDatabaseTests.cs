@@ -166,6 +166,33 @@ public sealed class CreditDebtDatabaseTests
         Assert.Equal(3_000_000, (await verify.ServiceProvider.GetRequiredService<IDebtService>().AccountAsync(e.FarmerId, Token)).CurrentBalance);
     }
     [CreditDbFact]
+    public async Task Mixed_ages_show_all_overdue_balances_but_block_only_beyond_the_threshold()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        await e.FulfillAsync(5, Token);
+        using var scope = e.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        var original = await db.DebtEntries.SingleAsync(Token);
+        var account = await db.DebtAccounts.SingleAsync(Token);
+        var eligibility = scope.ServiceProvider.GetRequiredService<ICreditEligibilityService>();
+        e.Clock.UtcNow = BusinessCalendar.StartOfDay(original.DueDate.AddDays(7));
+        var extra = account.CreateManualAdjustmentEntry("DE-MIXED", 100_000m, original.DueDate.AddDays(6),
+            e.User.UserId!.Value, e.Clock.UtcNow);
+        db.AddRange(extra.Entry, extra.Transaction);
+        await db.SaveChangesAsync(Token);
+        var atLimit = await eligibility.CheckAsync(e.FarmerId, 1, Token);
+        Assert.True(atLimit.Eligible);
+        Assert.Equal(7, atLimit.OverdueCreditBlockDays);
+        Assert.Equal(5_100_000m, atLimit.OverdueAmount);
+        e.Clock.UtcNow = e.Clock.UtcNow.AddDays(1);
+        var afterLimit = await eligibility.CheckAsync(e.FarmerId, 1, Token);
+        Assert.False(afterLimit.Eligible);
+        Assert.Equal("OVERDUE_DEBT", afterLimit.ReasonCode);
+        Assert.Equal(atLimit.OverdueAmount, afterLimit.OverdueAmount);
+        Assert.Equal(atLimit.AvailableCredit, afterLimit.AvailableCredit);
+    }
+
+    [CreditDbFact]
     public async Task Due_today_is_not_overdue_and_overdue_debt_blocks_credit()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token); await e.FulfillAsync(5, Token);

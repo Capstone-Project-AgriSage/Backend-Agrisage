@@ -96,6 +96,8 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
 
     public int? CreditInstallments { get; private set; }
 
+    public CreditScheduleRules? AcceptedSchedule { get; private set; }
+    public Guid? AcceptedTierId { get; private set; }
     public int? CreditInterestFreeMonths { get; private set; }
 
     public decimal? CreditMonthlyRate { get; private set; }
@@ -118,6 +120,7 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
 
     public CreditTerms? AcceptedCreditTerms => CreditPlan is { } plan
         ? CreditTerms.Restore(plan, CreditInstallments!.Value, CreditInterestFreeMonths!.Value, CreditMonthlyRate!.Value, CreditOverdueMonthlyRate!.Value)
+            with { Rules = AcceptedSchedule ?? CreditScheduleRules.Legacy, TierId = AcceptedTierId }
         : null;
 
     // Origin season of a CREDIT order's debt (D9), fixed at confirmation; partial or late deliveries keep it.
@@ -251,6 +254,8 @@ public sealed class Order : SoftDeletableEntity, IHasConcurrencyVersion
         if (SettlementType != SettlementType.Credit) throw new DomainException("Only a CREDIT order has credit terms.");
         CreditPlan = terms.Plan;
         CreditInstallments = terms.Installments;
+        AcceptedSchedule = terms.Rules;
+        AcceptedTierId = terms.TierId;
         CreditInterestFreeMonths = terms.InterestFreeMonths;
         CreditMonthlyRate = terms.MonthlyRate;
         CreditOverdueMonthlyRate = terms.OverdueMonthlyRate;

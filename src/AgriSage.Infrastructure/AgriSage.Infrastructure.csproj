@@ -21,6 +21,7 @@
     <PackageReference Include="QuestPDF" />
     <PackageReference Include="payOS" />
     <PackageReference Include="Anthropic" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="StackExchange.Redis" />
   </ItemGroup>
 

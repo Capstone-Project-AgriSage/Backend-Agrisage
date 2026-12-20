@@ -1,6 +1,7 @@
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Domain.Features.Debt.Enums;
+using AgriSage.Domain.Features.Debt.Entities;
 using AgriSage.Domain.Features.Payments.Entities;
 using AgriSage.Domain.Features.Payments.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -26,28 +27,9 @@ public sealed class DebtRepaymentPosting(IAgriSageDbContext db, IRowLockService 
         var entries = await db.DebtEntries.Where(e => e.DebtAccountId == account.Id && e.OutstandingAmount > 0
             && e.Status != DebtEntryStatus.Paid && e.Status != DebtEntryStatus.Cancelled)
             .OrderBy(e => e.DueDate).ThenBy(e => e.CreatedAt).ThenBy(e => e.Id).ToListAsync(token);
-        var allocations = requested?.ToList() ?? [];
-        if (requested == null)
-        {
-            var left = payment.UnallocatedAmount;
-            foreach (var entry in entries)
-            {
-                if (left == 0) break;
-                var amount = Math.Min(left, entry.OutstandingAmount);
-                allocations.Add(new(entry.Id, amount));
-                left -= amount;
-            }
-        }
-        if (allocations.Count == 0 || allocations.Select(a => a.DebtEntryId).Distinct().Count() != allocations.Count
-            || allocations.Sum(a => a.Amount) != payment.UnallocatedAmount)
+        var allocations = Split(entries, payment.UnallocatedAmount, requested);
+        if (allocations.Sum(a => a.Amount) != payment.UnallocatedAmount)
             throw new BusinessRuleException("Allocations must uniquely target open debts and cover the entire payment.");
-        // Validate every target before mutating any entry.
-        foreach (var allocation in allocations)
-        {
-            var entry = entries.SingleOrDefault(e => e.Id == allocation.DebtEntryId);
-            if (entry == null || allocation.Amount <= 0 || allocation.Amount > entry.OutstandingAmount)
-                throw new BusinessRuleException("Debt allocation exceeds the customer's current outstanding debt.");
-        }
         var result = new List<DebtAllocationResult>();
         foreach (var a in allocations)
         {
@@ -59,5 +41,33 @@ public sealed class DebtRepaymentPosting(IAgriSageDbContext db, IRowLockService 
         }
         await db.CloseSettledAsync(entries, clock.UtcNow, token);
         return result;
+    }
+
+    // Both callers load in the same database order (due date, created time, UUID).
+    internal static List<RequestedDebtAllocation> Split(IReadOnlyList<DebtEntry> entries, decimal amount,
+        IReadOnlyList<RequestedDebtAllocation>? requested)
+    {
+        if (requested is null)
+        {
+            var result = new List<RequestedDebtAllocation>();
+            foreach (var entry in entries)
+            {
+                if (amount == 0) break;
+                if (entry.OutstandingAmount <= 0) continue;
+                var take = Math.Min(amount, entry.OutstandingAmount);
+                result.Add(new(entry.Id, take));
+                amount -= take;
+            }
+            return result;
+        }
+
+        var byId = entries.ToDictionary(e => e.Id);
+        if (requested.Count == 0 || requested.Select(a => a.DebtEntryId).Distinct().Count() != requested.Count
+            || requested.Any(a => a.Amount <= 0 || !Credit.CreditMoney.Valid(a.Amount)
+                || !byId.TryGetValue(a.DebtEntryId, out var target) || a.Amount > target.OutstandingAmount))
+            throw new BusinessRuleException("Debt allocation exceeds the customer's current outstanding debt.");
+        if (requested.Sum(a => a.Amount) != amount)
+            throw new BusinessRuleException("Allocations must uniquely target open debts and cover the entire payment.");
+        return requested.ToList();
     }
 }
