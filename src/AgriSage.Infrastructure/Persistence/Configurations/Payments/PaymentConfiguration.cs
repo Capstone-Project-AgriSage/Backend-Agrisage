@@ -30,6 +30,7 @@ internal sealed class PaymentConfiguration : EntityConfiguration<Payment>
         builder.Property(payment => payment.ProviderMetadata).IsJson();
         builder.Property(payment => payment.ConfirmationSource).HasMaxLength(30);
         builder.Property(payment => payment.Note).HasMaxLength(1000);
+        builder.Property(payment => payment.ProofFileUrl).HasMaxLength(1000);
 
         builder.Ignore(payment => payment.UnallocatedAmount);
 

@@ -46,7 +46,7 @@ public sealed class CropSeasonExtendDebtDatabaseTests
                 ApplyNewDueDateToCollectingDebts: true, Reason: "Lũ làm trễ thu hoạch", ReasonCode: "KHO_KHAN"), Token));
 
     private static async Task<Guid> DebtAsync(CreditTestDatabase e, Guid farmer, Guid season, decimal amount = 1_000_000m) =>
-        (await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(farmer, new(amount, null, "Nợ vụ", season), Token))).Id;
+        (await Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(farmer, new(amount, null, "Nợ vụ", season), Token))).Id;
 
     private static async Task<Guid> SecondFarmerAsync(CreditTestDatabase e)
     {

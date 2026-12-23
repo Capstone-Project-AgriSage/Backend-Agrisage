@@ -49,7 +49,7 @@ public sealed class CropSeasonClosingDatabaseTests
     // A debt of the season (what F3.13 will record at delivery), entered as a manual debt for exact amounts.
     private static async Task<Guid> DebtAsync(CreditTestDatabase e, Guid farmer, decimal amount, Guid? season, DateOnly due)
     {
-        var entry = await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(farmer, new(amount, due, "Đơn chịu"), Token));
+        var entry = await Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(farmer, new(amount, due, "Đơn chịu"), Token));
         using var s = e.Scope();
         await s.ServiceProvider.GetRequiredService<AgriSageDbContext>().Database.ExecuteSqlInterpolatedAsync(
             $"UPDATE debt_entries SET origin_crop_season_id = {season}, collection_crop_season_id = {season}, original_due_date = due_date WHERE id = {entry.Id}", Token);
@@ -262,7 +262,7 @@ public sealed class CropSeasonClosingDatabaseTests
         await db.SaveChangesAsync(Token);
 
         var manual = Run(e, sp => sp.GetRequiredService<IDebtService>()
-            .ManualAsync(e.FarmerId, new(400_000m, new DateOnly(2027, 5, 30), "Nợ cũ", dx.Id), Token));
+            .ReviewedManualAsync(e.FarmerId, new(400_000m, new DateOnly(2027, 5, 30), "Nợ cũ", dx.Id), Token));
         await Task.Delay(TimeSpan.FromSeconds(2), Token);
         Assert.False(manual.IsCompleted);
         await tx.CommitAsync(Token);

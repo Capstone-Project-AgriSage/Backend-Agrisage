@@ -25,7 +25,12 @@ public sealed class DeliveryProofUsage(IAgriSageDbContext context) : IProofPhoto
                 return true;
         }
 
-        return await context.Refunds.IgnoreQueryFilters().AsNoTracking()
+        if (await context.DebtEntries.IgnoreQueryFilters().AsNoTracking().AnyAsync(e => e.ProofFileUrl != null
+            && (e.ProofFileUrl.EndsWith(suffix) || e.ProofFileUrl.Contains(query) || e.ProofFileUrl.Contains(fragment)), cancellationToken)) return true;
+        return await context.Payments.IgnoreQueryFilters().AsNoTracking()
+                   .AnyAsync(p => p.ProofFileUrl != null
+                       && (p.ProofFileUrl.EndsWith(suffix) || p.ProofFileUrl.Contains(query) || p.ProofFileUrl.Contains(fragment)), cancellationToken)
+               || await context.Refunds.IgnoreQueryFilters().AsNoTracking()
                    .AnyAsync(r => r.ProofFileUrl != null
                        && (r.ProofFileUrl.EndsWith(suffix) || r.ProofFileUrl.Contains(query) || r.ProofFileUrl.Contains(fragment)),
                        cancellationToken)

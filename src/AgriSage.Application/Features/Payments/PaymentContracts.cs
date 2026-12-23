@@ -86,7 +86,7 @@ public sealed record PaymentResponse(
     DateTimeOffset? CancelledAt,
     string? Note,
     decimal UnallocatedAmount,
-    IReadOnlyList<PaymentAllocationResponse> Allocations, string? Reference = null, string? BankTransactionCode = null);
+    IReadOnlyList<PaymentAllocationResponse> Allocations, string? Reference = null, string? BankTransactionCode = null, string? ProofFileUrl = null);
 
 public sealed record PaymentListItem(
     Guid Id,

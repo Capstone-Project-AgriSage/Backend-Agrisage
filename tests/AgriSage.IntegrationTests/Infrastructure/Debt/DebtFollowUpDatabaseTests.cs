@@ -22,7 +22,7 @@ public sealed class DebtFollowUpDatabaseTests
     private static async Task OweAsync(CreditTestDatabase e, int days)
     {
         using (var s = e.Scope())
-            await s.ServiceProvider.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(3_000_000, Today(e).AddDays(1), "Nợ vụ trước"), Token);
+            await s.ServiceProvider.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, new(3_000_000, Today(e).AddDays(1), "Nợ vụ trước"), Token);
         e.Clock.UtcNow = e.Clock.UtcNow.AddDays(days);
     }
 
@@ -175,13 +175,14 @@ public sealed class DebtFollowUpDatabaseTests
         }
 
         var before = await DashboardAsync();
-        Assert.Equal(new DebtFollowUpDashboard(7, 1, 1, 0), before.FollowUp);
+        Assert.Equal(new DebtFollowUpDashboard(7, 1, 1, 0), before.FollowUp! with { DuePromises = null });
         Assert.Null(Assert.Single(before.NeedsDecision).LastFollowUp);
 
         await RecordAsync(e, new("PHONE_CALL", "NO_ANSWER", ContactedAt: e.Clock.UtcNow.AddHours(-2)));
         await RecordAsync(e, new("MESSAGE", "PROMISED", "Nhắn Zalo", PromisedDate: Today(e).AddDays(1)));
         var after = await DashboardAsync();
-        Assert.Equal(new DebtFollowUpDashboard(7, 1, 0, 0), after.FollowUp);
+        Assert.Empty(after.FollowUp!.DuePromises!);
+        Assert.Equal(new DebtFollowUpDashboard(7, 1, 0, 0), after.FollowUp! with { DuePromises = null });
         var last = Assert.Single(after.NeedsDecision).LastFollowUp!;
         Assert.Equal(("MESSAGE", "PROMISED", Today(e).AddDays(1), "WAITING"), (last.Channel, last.Outcome, last.PromisedDate, last.PromiseStatus));
         Assert.False(string.IsNullOrEmpty(last.ByName));
@@ -198,21 +199,30 @@ public sealed class DebtFollowUpDatabaseTests
             Assert.Null(Assert.Single((await s.ServiceProvider.GetRequiredService<IDebtService>().OwnEntriesAsync(new(), Token)).Items).LastFollowUp);
         (e.User.UserId, e.User.Role) = owner;
 
+        // On the promised day it already appears in the follow-up list, before becoming broken.
+        e.Clock.UtcNow = e.Clock.UtcNow.AddDays(1);
+        var dueToday = Assert.Single((await DashboardAsync()).FollowUp!.DuePromises!);
+        Assert.Equal(e.FarmerId, dueToday.FarmerProfileId);
+        Assert.Equal(Today(e), dueToday.PromisedDate);
+        Assert.Equal(3_000_000, dueToday.PromisedAmount);
+        e.Clock.UtcNow = e.Clock.UtcNow.AddDays(-1);
+
         // Two days on, the promise is broken and nobody has followed it up: it counts.
         e.Clock.UtcNow = e.Clock.UtcNow.AddDays(2);
         var broken = await DashboardAsync();
-        Assert.Equal(new DebtFollowUpDashboard(7, 1, 0, 1), broken.FollowUp);
+        Assert.Equal(new DebtFollowUpDashboard(7, 1, 0, 1), broken.FollowUp! with { DuePromises = null });
         Assert.Equal("BROKEN", Assert.Single(broken.NeedsDecision).LastFollowUp!.PromiseStatus);
+        Assert.Single(broken.FollowUp!.DuePromises!);
 
         // A later record takes over (here one correcting a wrong promise): the broken promise no longer counts.
         await RecordAsync(e, new("OTHER", "OTHER", "Lần trước ghi nhầm, khách chưa hứa ngày nào"));
         var corrected = await DashboardAsync();
-        Assert.Equal(new DebtFollowUpDashboard(7, 1, 0, 0), corrected.FollowUp);
+        Assert.Equal(new DebtFollowUpDashboard(7, 1, 0, 0), corrected.FollowUp! with { DuePromises = null });
         Assert.Equal("OTHER", Assert.Single(corrected.NeedsDecision).LastFollowUp!.Outcome);
 
         // Eight days on, nobody has reminded the customer within the week.
         e.Clock.UtcNow = e.Clock.UtcNow.AddDays(8);
-        Assert.Equal(new DebtFollowUpDashboard(7, 1, 1, 0), (await DashboardAsync()).FollowUp);
+        Assert.Equal(new DebtFollowUpDashboard(7, 1, 1, 0), (await DashboardAsync()).FollowUp! with { DuePromises = null });
 
         // A disputed debt is not one to remind of, as on "Cần quyết định".
         using (var s = e.Scope())
@@ -220,6 +230,6 @@ public sealed class DebtFollowUpDatabaseTests
             var entryId = await s.ServiceProvider.GetRequiredService<AgriSageDbContext>().DebtEntries.Select(x => x.Id).SingleAsync(Token);
             await s.ServiceProvider.GetRequiredService<IDebtService>().ActionAsync(entryId, "DISPUTE", "Khách nói đã trả tiền mặt", null, null, null, Token);
         }
-        Assert.Equal(new DebtFollowUpDashboard(7, 0, 0, 0), (await DashboardAsync()).FollowUp);
+        Assert.Equal(new DebtFollowUpDashboard(7, 0, 0, 0), (await DashboardAsync()).FollowUp! with { DuePromises = null });
     }
 }

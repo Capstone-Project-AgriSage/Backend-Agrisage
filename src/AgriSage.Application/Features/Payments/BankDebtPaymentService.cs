@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace AgriSage.Application.Features.Payments;
 
 public sealed record BankDebtPaymentRequest(Guid FarmerProfileId, decimal Amount,
-    DateTimeOffset? PaymentDate = null, string? Note = null, string? Reference = null, Guid? OperationKey = null, string? BankTransactionCode = null);
+    DateTimeOffset? PaymentDate = null, string? Note = null, string? Reference = null, Guid? OperationKey = null, string? BankTransactionCode = null, string? ProofFileUrl = null);
 public sealed record RejectDebtPaymentRequest(string Reason);
 public sealed class BankDebtPaymentRequestValidator : AbstractValidator<BankDebtPaymentRequest>
 {
@@ -21,6 +21,7 @@ public sealed class BankDebtPaymentRequestValidator : AbstractValidator<BankDebt
         RuleFor(r => r.Note).MaximumLength(1000);
         RuleFor(r => r.Reference).MaximumLength(150);
         RuleFor(r => r.BankTransactionCode).NotEmpty().MaximumLength(150);
+        RuleFor(r => r.ProofFileUrl).MaximumLength(1000).Must(Texts.IsHttpsUrl).When(r => !string.IsNullOrWhiteSpace(r.ProofFileUrl));
     }
 }
 public sealed class RejectDebtPaymentRequestValidator : AbstractValidator<RejectDebtPaymentRequest>
@@ -64,10 +65,11 @@ public sealed class BankDebtPaymentService(IAgriSageDbContext db, IRowLockServic
             request.Amount, at, request.FarmerProfileId, actor, Texts.Clean(request.Note));
         payment.SetBankTransferReference(request.Reference);
         payment.SetBankTransactionCode(bankCode);
+        payment.SetBankTransferProof(request.ProofFileUrl);
         db.Payments.Add(payment);
         replay?.Record(payment.Id, clock.UtcNow);
         audit.Record("DEBT_PAYMENT_RECORDED", "PAYMENT", payment.Id, store,
-            newValues: new { payment.Amount, request.Reference, payment.BankTransactionCode, payment.PayerFarmerProfileId, Status = "PENDING" });
+            newValues: new { payment.Amount, request.Reference, payment.BankTransactionCode, payment.ProofFileUrl, payment.PayerFarmerProfileId, Status = "PENDING" });
         await db.SaveChangesAsync(token);
         await tx.CommitAsync(token);
         return await queries.GetAsync(payment.Id, null, token);

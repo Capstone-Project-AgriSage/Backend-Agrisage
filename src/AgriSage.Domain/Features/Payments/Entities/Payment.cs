@@ -127,6 +127,19 @@ public sealed class Payment : SoftDeletableEntity
 
     public string? BankTransactionCode { get; private set; }
 
+    public string? ProofFileUrl { get; private set; }
+
+    public void SetBankTransferProof(string? url)
+    {
+        EnsureStatus(PaymentStatus.Pending);
+        if (PaymentMethod != PaymentMethod.BankTransfer || PaymentContext != PaymentContext.DebtRepayment)
+            throw new DomainException("Only a bank debt receipt accepts transfer evidence.");
+        var value = string.IsNullOrWhiteSpace(url) ? null : url.Trim();
+        if (value is not null && (value.Length > 1000 || !Uri.TryCreate(value, UriKind.Absolute, out var parsed) || parsed.Scheme != Uri.UriSchemeHttps))
+            throw new DomainException("Transfer evidence must be an HTTPS image URL of at most 1000 characters.");
+        ProofFileUrl = value;
+    }
+
     public void SetBankTransactionCode(string? code)
     {
         EnsureStatus(PaymentStatus.Pending);

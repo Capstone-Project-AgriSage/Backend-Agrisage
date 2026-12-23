@@ -47,7 +47,9 @@ public sealed record DebtFollowUpSummary(
 
 // Owner dashboard: customers with undisputed overdue debt, those of them not reminded within WindowDays, and customers whose
 // latest reminder is a promise that has passed unpaid (nobody has followed it up since).
-public sealed record DebtFollowUpDashboard(int WindowDays, int OverdueCustomerCount, int NotContactedCount, int BrokenPromiseCount);
+public sealed record DueDebtPromise(Guid FarmerProfileId, string? FullName, string? PhoneNumber, DateOnly PromisedDate, decimal PromisedAmount, decimal CurrentBalance);
+public sealed record DebtFollowUpDashboard(int WindowDays, int OverdueCustomerCount, int NotContactedCount, int BrokenPromiseCount,
+    IReadOnlyList<DueDebtPromise>? DuePromises = null);
 
 public interface IDebtFollowUpService
 {

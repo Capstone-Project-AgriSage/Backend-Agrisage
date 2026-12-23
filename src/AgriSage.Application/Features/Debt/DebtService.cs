@@ -201,7 +201,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
                 a.OldCropSeasonId, a.NewCropSeasonId, actors.GetValueOrDefault(a.CreatedBy)?.FullName,
                 actors.GetValueOrDefault(a.CreatedBy) is { } actor ? EnumText.Format(actor.Code) : null)).ToList(),
             transactions.Select(MapTransaction).ToList(), history, entry.CreatedAt, summary.OriginSeason, summary.CollectionSeason,
-            summary.OriginalDueDate, summary.RolloverCount, summary.IsRolledOver, summary.DueState, summary.NeedsDecision, row.Reduced, summary.Interest);
+            summary.OriginalDueDate, summary.RolloverCount, summary.IsRolledOver, summary.DueState, summary.NeedsDecision, row.Reduced, summary.Interest, entry.IncurredOn, entry.IsOpeningDebt, entry.ProofFileUrl, entry.SourceType == DebtEntrySourceType.ManualAdjustment ? entry.ReceivedOn?.AddDays(1) : null, entry.SourceType == DebtEntrySourceType.ManualAdjustment ? entry.MonthlyInterestRate : null);
     }
 
     public async Task<DebtAccountResponse> AccountAsync(Guid farmerId, CancellationToken token)
@@ -313,8 +313,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         decimal before = 0, after = 0;
         // Simulate all reductions together. Summing independent savings double-counts deferred interest.
         foreach (var purchase in entries.Where(e => e.PlanType is not null and not CreditPlanType.EndOfMonth
-            && e.SourceStockMovementId != null && e.Status != DebtEntryStatus.Disputed)
-            .GroupBy(e => (e.SourceStockMovementId, e.DeliveryAttemptId)))
+            && e.Status != DebtEntryStatus.Disputed)
+            .GroupBy(e => (e.SourceStockMovementId, e.DeliveryAttemptId, ManualId: e.SourceStockMovementId == null ? e.Id : (Guid?)null)))
         {
             if (!purchase.Any(e => reductions.ContainsKey(e.Id))) continue;
             var first = purchase.First();
@@ -539,6 +539,12 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
     {
         var actor = await access.OwnerActorAsync("DEBT.MANUAL", token);
         if (string.IsNullOrWhiteSpace(request.Reason)) throw new BusinessRuleException("Manual debt requires a reason.");
+        if (request.IncurredOn is not { } incurred || incurred == default || incurred > Today)
+            throw new BusinessRuleException("Nhập ngày phát sinh nợ hợp lệ, không sau hôm nay.");
+        if (request.IsOpeningDebt && string.IsNullOrWhiteSpace(request.ProofFileUrl))
+            throw new BusinessRuleException("Nợ cũ chuyển sang cần ảnh chứng từ.");
+        if (request.ChargeInterest && (request.InterestStartsOn is not { } interestDay || interestDay < incurred))
+            throw new BusinessRuleException("Ngày tính lãi không được trước ngày phát sinh nợ.");
         var store = await ActiveStore.GetIdAsync(db, token);
         await using var tx = await db.BeginTransactionAsync(token);
         // A debt put into a season shares the store lock with closing it (store first, then Farmer: the order everywhere),
@@ -552,6 +558,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         await access.FindAsync(farmerId, token);
         var account = await db.DebtAccounts.SingleOrDefaultAsync(a => a.StoreId == store && a.FarmerProfileId == farmerId, token);
         if (account == null) { account = new DebtAccount(store, farmerId); db.DebtAccounts.Add(account); }
+        if (request.ExpectedBalance is null || request.ExpectedBalance != account.CurrentBalance)
+            throw new ConflictException("Dư nợ đã thay đổi. Đóng hộp thoại và tải lại để xem lại trước khi ghi.");
         var number = await DocumentNumbers.NextAsync(db.DebtEntries.IgnoreQueryFilters().AsNoTracking().Select(e => e.EntryNumber),
             DocumentNumbers.DebtEntry, Today, token);
         // F3.13: a manual debt may belong to a season (open, of this store). Without a given due date it takes the season's
@@ -582,15 +590,21 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
             due = request.DueDate ?? throw new BusinessRuleException("A due date is required without a season.");
         }
 
-        if (!DebtLimits.WithinDueDateRange(due, Today))
+        if (due < incurred || due > Today.AddDays(DebtLimits.MaxHorizonDays))
             throw new BusinessRuleException("The due date must be within three years of today.");
 
+        if (request.ChargeInterest && request.InterestStartsOn > due)
+            throw new BusinessRuleException("Ngày tính lãi không được sau hạn trả.");
+        // The monthly engine starts charging on the day after its base date.
+        DebtEntryPlan? manualPlan = request.ChargeInterest
+            ? new(CreditTerms.SeasonEnd(0, request.MonthlyInterestRate, 0), 1, request.InterestStartsOn!.Value.AddDays(-1)) : null;
         var posting = account.CreateManualAdjustmentEntry(number, request.Amount, due, actor, clock.UtcNow, note: request.Reason.Trim(),
-            originCropSeasonId: season?.Id, dueBasis: basis);
+            originCropSeasonId: season?.Id, dueBasis: basis, plan: manualPlan, incurredOn: incurred,
+            isOpeningDebt: request.IsOpeningDebt, proofFileUrl: request.ProofFileUrl);
         db.DebtEntries.Add(posting.Entry); db.DebtTransactions.Add(posting.Transaction);
         replay?.Record(posting.Entry.Id, clock.UtcNow);
         audit.Record("DEBT_MANUAL_ENTRY", "DEBT_ENTRY", posting.Entry.Id, store,
-            newValues: new { request.Amount, DueDate = due, CropSeasonId = season?.Id }, reason: request.Reason);
+            newValues: new { request.Amount, DueDate = due, CropSeasonId = season?.Id, request.IncurredOn, request.IsOpeningDebt, request.ProofFileUrl, request.ChargeInterest, request.InterestStartsOn, request.MonthlyInterestRate, request.ExpectedBalance, BalanceAfter = account.CurrentBalance }, reason: request.Reason);
         await db.SaveChangesAsync(token); await tx.CommitAsync(token);
         return await EntryAsync(posting.Entry.Id, token);
     }
@@ -691,11 +705,12 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
     {
         var sources = rows.Where(e => e.Plan is not null and not CreditPlanType.EndOfMonth && e.Outstanding > 0 && e.Movement is not null)
             .Select(e => e.Movement).Distinct().ToList();
+        var manualIds = rows.Where(e => e.Plan is not null && e.Outstanding > 0 && e.Movement == null).Select(e => e.Id).ToList();
         var result = new Dictionary<Guid, decimal>();
-        if (sources.Count == 0) return result;
-        var entries = await db.DebtEntries.AsNoTracking().Where(e => sources.Contains(e.SourceStockMovementId) && e.PlanType != null
+        if (sources.Count == 0 && manualIds.Count == 0) return result;
+        var entries = await db.DebtEntries.AsNoTracking().Where(e => (sources.Contains(e.SourceStockMovementId) || manualIds.Contains(e.Id)) && e.PlanType != null
             && e.Status != DebtEntryStatus.Cancelled && e.Status != DebtEntryStatus.Disputed).ToListAsync(token);
-        foreach (var purchase in entries.GroupBy(e => (e.SourceStockMovementId, e.DeliveryAttemptId)))
+        foreach (var purchase in entries.GroupBy(e => (e.SourceStockMovementId, e.DeliveryAttemptId, ManualId: e.SourceStockMovementId == null ? e.Id : (Guid?)null)))
         {
             if (purchase.Where(e => e.OutstandingAmount > 0).Max(e => e.InterestAccruedThrough) is not { } through) continue;
             var first = purchase.First();

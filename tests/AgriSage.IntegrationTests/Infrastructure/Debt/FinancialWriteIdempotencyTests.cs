@@ -29,10 +29,12 @@ public sealed class FinancialWriteIdempotencyTests
         await Assert.ThrowsAsync<ConflictException>(() => Cash(cash with { Amount = 50_001m }));
 
         var manual = new ManualDebtEntryRequest(100_000m, new DateOnly(2027, 1, 1), "Imported opening balance", OperationKey: Guid.NewGuid());
+        using (var reviewScope = e.Scope())
+            manual = manual with { IncurredOn = new DateOnly(2020, 1, 1), ExpectedBalance = (await reviewScope.ServiceProvider.GetRequiredService<IDebtService>().AccountAsync(e.FarmerId, Token)).CurrentBalance };
         async Task<Guid> Manual(ManualDebtEntryRequest request)
         {
             using var scope = e.Scope();
-            return (await scope.ServiceProvider.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, request, Token)).Id;
+            return (await scope.ServiceProvider.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, request, Token)).Id;
         }
         var entries = await Task.WhenAll(Manual(manual), Manual(manual));
         Assert.Equal(entries[0], entries[1]);

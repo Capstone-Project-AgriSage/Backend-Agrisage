@@ -33,7 +33,7 @@ public sealed class DebtFollowUpHttpTests(StaffHttpTests.StaffApiFactory factory
         // Nothing owed yet: nothing to remind (422). Then 2 000 000 owed.
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await staff.PostAsJsonAsync(route, new { channel = "PHONE_CALL", outcome = "NO_ANSWER" }, token)).StatusCode);
         using (var s = e.Scope())
-            await s.ServiceProvider.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(2_000_000, today.AddDays(10), "Nợ cũ"), token);
+            await s.ServiceProvider.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, new(2_000_000, today.AddDays(10), "Nợ cũ"), token);
 
         // Sale staff log a visit with a promise; the owner reads it.
         var created = await staff.PostAsJsonAsync(route, new

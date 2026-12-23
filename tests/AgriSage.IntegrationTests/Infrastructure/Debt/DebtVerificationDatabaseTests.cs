@@ -47,7 +47,7 @@ public sealed class DebtVerificationDatabaseTests
     }
 
     private static Task<DebtEntryResponse> ManualAsync(CreditTestDatabase e, Guid farmer, decimal amount, DateOnly due) =>
-        Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(farmer, new(amount, due, "Đơn chịu"), Token));
+        Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(farmer, new(amount, due, "Đơn chịu"), Token));
 
     private static Task<DebtEntryResponse> ActionAsync(CreditTestDatabase e, Guid entry, string action, decimal? amount, DateOnly? due, string? code) =>
         Run(e, sp => sp.GetRequiredService<IDebtService>().ActionAsync(entry, action, "Ghi chú của chủ", amount, due, code, Token));

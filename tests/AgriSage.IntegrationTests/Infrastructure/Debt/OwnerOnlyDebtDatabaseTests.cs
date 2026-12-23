@@ -104,7 +104,7 @@ public sealed class OwnerOnlyDebtDatabaseTests
         }
         await Refused(p => p.GetRequiredService<IDebtService>().ActionAsync(entryId, "ADJUST", "reason", 100, null, "KHAC", Token), "adjust");
         await Refused(p => p.GetRequiredService<IDebtService>().ActionAsync(entryId, "CANCEL", "reason", null, null, "KHAC", Token), "cancel");
-        await Refused(p => p.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(500_000, new DateOnly(2026, 12, 1), "reason"), Token), "manual entry");
+        await Refused(p => p.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, new(500_000, new DateOnly(2026, 12, 1), "reason"), Token), "manual entry");
         await Refused(p => p.GetRequiredService<IBankDebtPaymentService>().ConfirmAsync(paymentId, Token), "bank confirm");
         await Refused(p => p.GetRequiredService<IBankDebtPaymentService>().RejectAsync(paymentId, new("reason"), Token), "bank reject");
         await Refused(p => p.GetRequiredService<ICustomerCreditService>().StatusAsync(e.FarmerId, "SUSPENDED", new("reason"), Token), "credit suspend");
@@ -189,7 +189,7 @@ public sealed class OwnerOnlyDebtDatabaseTests
         // The owner confirms a transfer they recorded themselves: the policy asks for the right role, not for two people.
         await bank.ConfirmAsync(confirmed.Id, Token);
         await bank.RejectAsync(rejected.Id, new("Wrong reference"), Token);
-        await debt.ManualAsync(e.FarmerId, new(200_000, new DateOnly(2026, 12, 1), "Old balance"), Token);
+        await debt.ReviewedManualAsync(e.FarmerId, new(200_000, new DateOnly(2026, 12, 1), "Old balance"), Token);
         await debt.ActionAsync(entryId, "ADJUST", "Price correction", 100_000, null, "KHAC", Token);
         await debt.ActionAsync(entryId, "CHANGE_DUE_DATE", "Harvest delayed", null, new DateOnly(2028, 12, 1), "KHAC", Token);
         var credit = s.ServiceProvider.GetRequiredService<ICustomerCreditService>();

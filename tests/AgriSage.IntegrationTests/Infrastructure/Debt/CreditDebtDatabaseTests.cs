@@ -50,7 +50,7 @@ public sealed class CreditDebtDatabaseTests
     public async Task Concurrent_confirmations_reserve_only_one_of_two_orders_above_remaining_limit()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);
-        using (var s = e.Scope()) await s.ServiceProvider.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId,
+        using (var s = e.Scope()) await s.ServiceProvider.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId,
             new(10_000_000, BusinessCalendar.Today(e.Clock.UtcNow).AddDays(10), "existing AR"), Token);
         var a = await e.OrderAsync(8, Token); var b = await e.OrderAsync(8, Token);
         async Task<bool> Confirm(Guid id)

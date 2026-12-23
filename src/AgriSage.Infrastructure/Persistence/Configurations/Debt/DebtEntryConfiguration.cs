@@ -15,6 +15,10 @@ internal sealed class DebtEntryConfiguration : EntityConfiguration<DebtEntry>
 
     protected override void ConfigureEntity(EntityTypeBuilder<DebtEntry> builder)
     {
+        builder.Property(entry => entry.ProofFileUrl).HasMaxLength(1000);
+        builder.Property(entry => entry.IsOpeningDebt).HasDbDefault(false);
+        builder.HasCheck("manual_evidence", "NOT is_opening_debt OR (incurred_on IS NOT NULL AND proof_file_url IS NOT NULL)");
+        builder.HasCheck("incurred_date", "incurred_on IS NULL OR incurred_on <= due_date");
         builder.Property(entry => entry.EntryNumber).HasMaxLength(50);
         builder.Property(entry => entry.SourceType).HasMaxLength(30);
         builder.Property(entry => entry.FulfillmentValue).IsMoney();

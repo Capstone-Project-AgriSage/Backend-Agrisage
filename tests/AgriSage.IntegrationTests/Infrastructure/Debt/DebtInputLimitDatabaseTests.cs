@@ -21,7 +21,7 @@ public sealed class DebtInputLimitDatabaseTests
         await using var e = await CreditTestDatabase.StartAsync(Token);
         var today = new DateOnly(2026, 10, 5); // the test clock, Vietnam day
         Task<DebtEntryResponse> Manual(DateOnly due) => Run(e, sp =>
-            sp.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(1_000_000m, due, "Nợ cũ"), Token));
+            sp.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, new(1_000_000m, due, "Nợ cũ"), Token));
 
         await Assert.ThrowsAsync<BusinessRuleException>(() => Manual(new DateOnly(1990, 1, 1)));
         await Assert.ThrowsAsync<BusinessRuleException>(() => Manual(new DateOnly(9999, 12, 31)));

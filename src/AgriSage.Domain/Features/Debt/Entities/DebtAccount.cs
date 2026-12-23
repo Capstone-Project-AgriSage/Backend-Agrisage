@@ -98,13 +98,14 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         var open = entries.Where(e => e.PlanType is not null && e.InterestAccruedThrough < today
             && e.Status is not (DebtEntryStatus.Paid or DebtEntryStatus.Cancelled)).ToList();
         foreach (var entry in open) EnsureOwns(entry);
-        foreach (var purchase in open.GroupBy(e => (e.SourceStockMovementId, e.DeliveryAttemptId, e.InterestAccruedThrough)))
+        foreach (var purchase in open.GroupBy(e => (e.SourceStockMovementId, e.DeliveryAttemptId, e.InterestAccruedThrough, ManualId: e.SourceStockMovementId == null ? e.Id : (Guid?)null)))
         {
             var counted = purchase.Where(e => e.Status != DebtEntryStatus.Disputed).OrderBy(e => e.DueDate).ThenBy(e => e.InstallmentNumber).ToList();
             if (counted.Count > 0)
             {
                 var first = counted[0];
                 var paid = entries.Where(e => e.PlanType is not null && e.Status == DebtEntryStatus.Paid
+                    && (purchase.Key.ManualId == null || e.Id == purchase.Key.ManualId)
                     && e.SourceStockMovementId == purchase.Key.SourceStockMovementId && e.DeliveryAttemptId == purchase.Key.DeliveryAttemptId);
                 var sharing = counted.Concat(paid).ToList();
                 var accrued = CreditInterest.Accrue(first.Terms!, first.ReceivedOn!.Value,
@@ -117,7 +118,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
                     var entry = counted.First(e => e.PrincipalOutstanding > 0 && e.DueDate >= month.BeganOn);
                     entry.AddInterest(month.Amount);
                     posted.Add(Post(DebtTransactionType.Interest, month.Amount, entry.Id, occurredAt, null,
-                        note: $"Lãi tháng {month.Month}", split: new(0, month.Amount, 0)));
+                        note: $"LĂ£i thĂ¡ng {month.Month}", split: new(0, month.Amount, 0)));
                 }
 
                 foreach (var late in accrued.Overdue)
@@ -126,7 +127,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
                     var added = entry.AddOverdueInterest(late.Amount);
                     if (added > 0)
                         posted.Add(Post(DebtTransactionType.OverdueInterest, added, entry.Id, occurredAt, null,
-                            note: $"Lãi quá hạn {late.Days} ngày", split: new(0, 0, added)));
+                            note: $"LĂ£i quĂ¡ háº¡n {late.Days} ngĂ y", split: new(0, 0, added)));
                 }
             }
 
@@ -146,7 +147,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         Guid? orderId = null,
         string? note = null,
         Guid? originCropSeasonId = null,
-        string? dueBasis = null)
+        string? dueBasis = null, DebtEntryPlan? plan = null, DateOnly? incurredOn = null, bool isOpeningDebt = false, string? proofFileUrl = null)
     {
         var entry = new DebtEntry(
             Id,
@@ -158,7 +159,8 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             createdBy,
             orderId,
             originCropSeasonId: originCropSeasonId,
-            dueBasis: dueBasis);
+            dueBasis: dueBasis, plan: plan);
+        if (incurredOn is { } day) entry.SetManualEvidence(day, isOpeningDebt, proofFileUrl);
 
         var transaction = Post(
             DebtTransactionType.AdjustmentIn,
@@ -171,7 +173,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         return new DebtPosting(entry, transaction);
     }
 
-    // One PAYMENT transaction per DEBT allocation (Payment → Payment Allocation → Debt Transaction).
+    // One PAYMENT transaction per DEBT allocation (Payment â†’ Payment Allocation â†’ Debt Transaction).
     public DebtTransaction ApplyPayment(
         DebtEntry entry,
         PaymentAllocation allocation,

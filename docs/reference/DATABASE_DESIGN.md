@@ -2402,6 +2402,7 @@ cancelled_at            timestamptz NULL
 
 created_by              uuid NULL FK users.id
 note                    varchar(1000) NULL
+proof_file_url          varchar(1000) NULL -- uploaded bank-transfer evidence; nullable for legacy receipts
 
 created_at              timestamptz NOT NULL
 updated_at              timestamptz NOT NULL
@@ -3411,6 +3412,9 @@ This makes credit-limit checks efficient without losing ledger traceability.
 ---
 
 ## 49. `debt_entries`
+
+Manual entries additionally retain nullable `incurred_on` (date), `proof_file_url` (varchar(1000)), and `is_opening_debt` (boolean, default false). Legacy entries keep null dates/evidence. New manual entries require an incurred date; opening balances require evidence. Interest-bearing manual entries use a separate one-payment SeasonEnd plan with explicit monthly rate and start date in `received_on`, zero free months and zero overdue rate; the existing monthly accrual rules apply. Each manual entry is its own interest group. Posting time remains the actual audit/ledger time.
+
 
 
 Represents one concrete Accounts Receivable obligation.

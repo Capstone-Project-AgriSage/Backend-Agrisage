@@ -173,7 +173,7 @@ public sealed class DebtDueBySeasonDatabaseTests
         var dx = await Season(e, DongXuan);
         At(e, 2026, 12, 6);
         Task<DebtEntryResponse> Manual(ManualDebtEntryRequest request) =>
-            Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, request, Token));
+            Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, request, Token));
         Task<DebtEntry> Stored(Guid id) => Run(e, async sp => await sp.GetRequiredService<AgriSageDbContext>().DebtEntries.AsNoTracking().SingleAsync(x => x.Id == id, Token));
 
         var bySeason = await Manual(new(500_000m, null, "Ghi nợ cũ", dx.Id));

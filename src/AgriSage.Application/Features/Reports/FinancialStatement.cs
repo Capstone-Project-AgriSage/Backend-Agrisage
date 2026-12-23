@@ -92,10 +92,10 @@ public sealed class FinancialStatementService(IAgriSageDbContext db, IDateTimePr
         var entries = from e in db.DebtEntries.AsNoTracking() join a in accounts on e.DebtAccountId equals a.Id
                       where e.Status != DebtEntryStatus.Cancelled select new { Entry = e, a.FarmerProfileId };
         var plans = await entries.Where(x => x.Entry.PlanType != null && x.Entry.PlanType != CreditPlanType.EndOfMonth
-            && x.Entry.SourceStockMovementId != null && x.Entry.Status != DebtEntryStatus.Disputed
+            && x.Entry.Status != DebtEntryStatus.Disputed
             && (x.Entry.OutstandingAmount > 0 || x.Entry.DeferredInterest > 0)).ToListAsync(token);
         var projected = new Dictionary<Guid, decimal>();
-        foreach (var purchase in plans.GroupBy(x => (x.FarmerProfileId, x.Entry.SourceStockMovementId, x.Entry.DeliveryAttemptId)))
+        foreach (var purchase in plans.GroupBy(x => (x.FarmerProfileId, x.Entry.SourceStockMovementId, x.Entry.DeliveryAttemptId, ManualId: x.Entry.SourceStockMovementId == null ? x.Entry.Id : (Guid?)null)))
         {
             var parts = purchase.Select(x => x.Entry).ToList();
             var first = parts[0];

@@ -135,6 +135,17 @@ public sealed class DebtFollowUpQueries(IAgriSageDbContext db)
             .Where(f => latest.Contains(f.Id) && f.Outcome == DebtFollowUpOutcome.Promised)).ToListAsync(token);
         var broken = latestPromises.Count(r => Status(r, today) == DebtPromiseStatus.Broken);
 
-        return new(WindowDays, overdueCount, notContacted, broken);
+        var due = latestPromises.Where(r => r.PromisedDate <= today && Status(r, today) is DebtPromiseStatus.Waiting or DebtPromiseStatus.Broken)
+            .OrderBy(r => r.PromisedDate).ToList();
+        var ids = due.Select(r => r.AccountId).ToList();
+        var customers = await (from a in accounts where ids.Contains(a.Id)
+            join f in db.FarmerProfiles.AsNoTracking() on a.FarmerProfileId equals f.Id
+            join u in db.Users.AsNoTracking() on f.UserId equals u.Id
+            select new { a.Id, a.FarmerProfileId, u.FullName, u.PhoneNumber }).ToDictionaryAsync(a => a.Id, token);
+        return new(WindowDays, overdueCount, notContacted, broken, due.Select(r => {
+            var c = customers[r.AccountId];
+            return new DueDebtPromise(c.FarmerProfileId, c.FullName, c.PhoneNumber, r.PromisedDate!.Value,
+                Math.Max(0, DebtFollowUpPolicy.PromiseTarget(r.PromisedAmount, r.OutstandingAmount, r.OverdueAmount) - r.PaidSince), r.Balance);
+        }).ToList());
     }
 }

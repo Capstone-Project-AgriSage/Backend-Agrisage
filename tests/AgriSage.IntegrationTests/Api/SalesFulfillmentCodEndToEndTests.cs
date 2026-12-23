@@ -50,7 +50,7 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
         {
             // A COD shortage must not be added to an existing customer receivable.
             await OkAsync(await owner.PostAsJsonAsync($"/api/customers/{e.FarmerId}/debt/manual-entries",
-                new { amount = 350_000, dueDate = "2026-12-01", reason = "Opening balance" }, token), token);
+                new { amount = 350_000, dueDate = "2026-12-01", reason = "Opening balance", incurredOn = "2020-01-01", expectedBalance = 0 }, token), token);
         }
         var key = Guid.NewGuid();
         var creditPlan = settlement == "CREDIT" ? await EndOfMonthPlanAsync(owner, e.FarmerId, token) : null;

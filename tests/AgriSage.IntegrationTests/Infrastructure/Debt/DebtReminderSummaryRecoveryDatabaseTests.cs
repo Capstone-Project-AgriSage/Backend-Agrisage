@@ -105,14 +105,14 @@ public sealed partial class DebtReminderSummaryRecoveryDatabaseTests
 
         At(e, 2026, 11, 4);                                                                  // day D: two groups reach N3
         foreach (var farmer in new[] { e.FarmerId, other })
-            await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(farmer, new(500_000m, new DateOnly(2026, 11, 4), "Nợ"), Token));
+            await Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(farmer, new(500_000m, new DateOnly(2026, 11, 4), "Nợ"), Token));
         await RunFailingAsync(e, batch: 1);
         Assert.Empty(await SummariesAsync(e));
         var farmerNotices = await NoticesAsync(e);
         Assert.Equal(2, farmerNotices.Count);
 
         At(e, 2026, 11, 5);                                                                  // day D+1: one new group, and a new member
-        await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(300_000m, new DateOnly(2026, 11, 5), "Nợ"), Token));
+        await Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, new(300_000m, new DateOnly(2026, 11, 5), "Nợ"), Token));
         Guid newStaff;
         using (var s = e.Scope())
         {
@@ -154,7 +154,7 @@ public sealed partial class DebtReminderSummaryRecoveryDatabaseTests
         var due = new DateOnly(2026, 11, 4);                                               // N3 today for both customers
         var other = await SecondFarmerAsync(e);
         foreach (var farmer in new[] { e.FarmerId, other })
-            await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(farmer, new(500_000m, due, "Nợ"), Token));
+            await Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(farmer, new(500_000m, due, "Nợ"), Token));
         using (var s = e.Scope())
             await ReminderStartHelper.EnsureAsync(s.ServiceProvider.GetRequiredService<AgriSageDbContext>(), e.StoreId, Token);
 

@@ -1452,6 +1452,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("fulfillment_value");
 
+                    b.Property<DateOnly?>("IncurredOn")
+                        .HasColumnType("date")
+                        .HasColumnName("incurred_on");
+
                     b.Property<int>("InstallmentCount")
                         .HasColumnType("integer")
                         .HasDefaultValue(1)
@@ -1485,6 +1489,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasDefaultValue(0m)
                         .HasColumnName("interest_outstanding");
+
+                    b.Property<bool>("IsOpeningDebt")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_opening_debt");
 
                     b.Property<decimal?>("MonthlyInterestRate")
                         .HasPrecision(5, 2)
@@ -1546,6 +1555,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasDefaultValue(0m)
                         .HasColumnName("prepayment_applied_amount");
+
+                    b.Property<string>("ProofFileUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("proof_file_url");
 
                     b.Property<DateOnly?>("ReceivedOn")
                         .HasColumnType("date")
@@ -1621,9 +1635,13 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_debt_entries_fulfillment_value", "fulfillment_value >= 0");
 
+                            t.HasCheckConstraint("ck_debt_entries_incurred_date", "incurred_on IS NULL OR incurred_on <= due_date");
+
                             t.HasCheckConstraint("ck_debt_entries_installment", "installment_number BETWEEN 1 AND installment_count");
 
                             t.HasCheckConstraint("ck_debt_entries_interest_outstanding", "interest_outstanding BETWEEN 0 AND interest_amount");
+
+                            t.HasCheckConstraint("ck_debt_entries_manual_evidence", "NOT is_opening_debt OR (incurred_on IS NOT NULL AND proof_file_url IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_debt_entries_original_amount", "original_amount >= 0");
 
@@ -10098,6 +10116,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("payment_number");
+
+                    b.Property<string>("ProofFileUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("proof_file_url");
 
                     b.Property<string>("Provider")
                         .HasMaxLength(30)

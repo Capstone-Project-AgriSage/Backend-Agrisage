@@ -155,8 +155,8 @@ public sealed class DelegatedCustomerPermissionDatabaseTests
         var env = await Setup(session, db);
         var due = BusinessCalendar.Today(DateTimeOffset.UtcNow).AddDays(30);
         env.As(env.Owner);
-        var entry = await env.Debt.ManualAsync(env.Farmer.Id, new(300, due, "Opening debt"), Token);
-        var cancelled = await env.Debt.ManualAsync(env.Farmer.Id, new(10, due, "Another debt"), Token);
+        var entry = await env.Debt.ReviewedManualAsync(env.Farmer.Id, new(300, due, "Opening debt"), Token);
+        var cancelled = await env.Debt.ReviewedManualAsync(env.Farmer.Id, new(10, due, "Another debt"), Token);
         // F3.21 part 2: none of these can be granted to Sale staff any more.
         foreach (var code in new[] { "DEBT.MANUAL", "DEBT.ADJUST", "DEBT.CANCEL", "BANK_PAYMENTS.REJECT", "BANK_PAYMENTS.CONFIRM" })
             await Assert.ThrowsAsync<ForbiddenException>(() => env.Configure(new PermissionOverride(code, true)));
@@ -167,7 +167,7 @@ public sealed class DelegatedCustomerPermissionDatabaseTests
         // Only this test's entries: the shared database may be written by other tests at the same time.
         Task<int> LedgerAsync() => db.DebtTransactions.AsNoTracking().CountAsync(t => t.DebtEntryId == entry.Id || t.DebtEntryId == cancelled.Id, Token);
         var ledgerBefore = await LedgerAsync();
-        await Assert.ThrowsAsync<ForbiddenException>(() => env.Debt.ManualAsync(env.Farmer.Id, new(50, due, "Staff debt"), Token));
+        await Assert.ThrowsAsync<ForbiddenException>(() => env.Debt.ReviewedManualAsync(env.Farmer.Id, new(50, due, "Staff debt"), Token));
         await Assert.ThrowsAsync<ForbiddenException>(() => env.Debt.ActionAsync(entry.Id, "ADJUST", "Correction", 50, null, "KHAC", Token));
         await Assert.ThrowsAsync<ForbiddenException>(() => env.Debt.ActionAsync(cancelled.Id, "CANCEL", "Cancel erroneous debt", null, null, "KHAC", Token));
         await Assert.ThrowsAsync<ForbiddenException>(() => env.Bank.RejectAsync(payment.Id, new("Declined bank receipt"), Token));

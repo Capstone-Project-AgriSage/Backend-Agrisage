@@ -67,7 +67,9 @@ public sealed record DebtRescheduleRequest(int Months, bool ChargeInterest, stri
 public sealed record DebtDueDateRequest(DateOnly NewDueDate, string Reason, string? ReasonCode = null);
 // F3.13: with CropSeasonId the debt belongs to that season (origin = collection) and DueDate may be left out: it then takes
 // the season's due date. DueDate stays required without a season.
-public sealed record ManualDebtEntryRequest(decimal Amount, DateOnly? DueDate, string Reason, Guid? CropSeasonId = null, Guid? OperationKey = null);
+public sealed record ManualDebtEntryRequest(decimal Amount, DateOnly? DueDate, string Reason, Guid? CropSeasonId = null, Guid? OperationKey = null,
+    DateOnly? IncurredOn = null, bool IsOpeningDebt = false, string? ProofFileUrl = null, bool ChargeInterest = false,
+    DateOnly? InterestStartsOn = null, decimal MonthlyInterestRate = 0, decimal? ExpectedBalance = null);
 public sealed record DebtAccountResponse(Guid Id, Guid FarmerProfileId, string Status, decimal CurrentBalance,
     decimal OverdueAmount, int OpenEntryCount, DateOnly? OldestDueDate, DateTimeOffset? LastTransactionAt, long Version,
     IReadOnlyList<DebtCollectionGroup> Groups);
@@ -116,7 +118,7 @@ public sealed record DebtEntryResponse(Guid Id, string EntryNumber, string Sourc
     OrderResponse? Order, IReadOnlyList<DebtActionResponse> Actions, IReadOnlyList<DebtTransactionResponse> Transactions,
     IReadOnlyList<PaymentResponse> Payments, DateTimeOffset CreatedAt, DebtSeasonReference? OriginSeason,
     DebtSeasonReference? CollectionSeason, DateOnly OriginalDueDate, int RolloverCount, bool IsRolledOver, string? DueState,
-    bool NeedsDecision, decimal ReducedAmount = 0, DebtInterestInfo? Interest = null);
+    bool NeedsDecision, decimal ReducedAmount = 0, DebtInterestInfo? Interest = null, DateOnly? IncurredOn = null, bool IsOpeningDebt = false, string? ProofFileUrl = null, DateOnly? InterestStartsOn = null, decimal? ManualMonthlyInterestRate = null);
 public sealed record AllocationPreviewItem(Guid DebtEntryId, string EntryNumber, DateOnly DueDate,
     decimal OutstandingAmount, decimal AllocatedAmount, decimal ToInterest, decimal ToPrincipal);
 public sealed record AllocationPreviewResponse(decimal Amount, IReadOnlyList<AllocationPreviewItem> Allocations, decimal UnallocatedAmount,
@@ -221,6 +223,15 @@ public sealed class ManualDebtEntryRequestValidator : AbstractValidator<ManualDe
 {
     public ManualDebtEntryRequestValidator()
     {
+        RuleFor(r => r.IncurredOn).NotNull().NotEqual(default(DateOnly));
+        RuleFor(r => r.ProofFileUrl).NotEmpty().When(r => r.IsOpeningDebt);
+        RuleFor(r => r.ProofFileUrl).MaximumLength(1000).Must(AgriSage.Application.Common.Texts.IsHttpsUrl).When(r => !string.IsNullOrEmpty(r.ProofFileUrl));
+        RuleFor(r => r.InterestStartsOn).NotNull().NotEqual(default(DateOnly)).When(r => r.ChargeInterest);
+        RuleFor(r => r.MonthlyInterestRate).Must(r => r > 0 && AgriSage.Domain.Features.Debt.CreditTerms.IsRate(r)).When(r => r.ChargeInterest);
+        RuleFor(r => r.MonthlyInterestRate).Equal(0).When(r => !r.ChargeInterest);
+        RuleFor(r => r.InterestStartsOn).Null().When(r => !r.ChargeInterest);
+        RuleFor(r => r.ExpectedBalance).NotNull().GreaterThanOrEqualTo(0);
+
         RuleFor(r => r.Amount).Must(a => a > 0 && Credit.CreditMoney.Valid(a));
         RuleFor(r => r.Reason).NotEmpty().MaximumLength(1000);
         RuleFor(r => r.DueDate).NotNull().When(r => r.CropSeasonId is null);

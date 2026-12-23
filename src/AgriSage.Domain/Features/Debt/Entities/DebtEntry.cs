@@ -89,6 +89,18 @@ public sealed class DebtEntry : SoftDeletableEntity
         InterestAccruedThrough = plan.ReceivedOn;
     }
 
+    public DateOnly? IncurredOn { get; private set; }
+    public bool IsOpeningDebt { get; private set; }
+    public string? ProofFileUrl { get; private set; }
+
+    internal void SetManualEvidence(DateOnly incurredOn, bool opening, string? proof)
+    {
+        if (SourceType != DebtEntrySourceType.ManualAdjustment || incurredOn > DueDate)
+            throw new DomainException("Invalid manual debt dates.");
+        if (opening && string.IsNullOrWhiteSpace(proof)) throw new DomainException("Opening debt requires evidence.");
+        IncurredOn = incurredOn; IsOpeningDebt = opening; ProofFileUrl = proof;
+    }
+
     public Guid DebtAccountId { get; private set; }
 
     public string EntryNumber { get; private set; } = null!;

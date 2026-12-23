@@ -134,7 +134,7 @@ grantable; such grants have no effect.
   (`CreatedAt`, `DueDate`, `OutstandingAmount`, `DaysOverdue`) with `descending`.
 - Debt detail adds confirmed totalPaid, customer credit figures, order products and payment history.
 - `GET /api/debt-entries/{id}/payments`, `/ledger` (Operate) expose histories.
-- `POST /api/payments/bank-transfer` (Operate), `{ farmerProfileId, amount, paymentDate?, note?, reference? }`
+- `POST /api/payments/bank-transfer` (Operate), `{ farmerProfileId, amount, paymentDate?, note?, reference?, bankTransactionCode, proofFileUrl? }`
   creates a DEBT_REPAYMENT Payment PENDING; no allocation or debt reduction yet.
   `POST /api/payments/{id}/confirm` and `/reject` (Manage); reject requires `{ reason }` and maps to FAILED.
   Confirmation allocates oldest due first under the customer lock. Repeated confirmation returns the
@@ -1007,3 +1007,10 @@ the driver records pickup proof, then the store receives, inspects and settles t
 Do not delete evidence on an ambiguous network error. First verify the result of the submission.
 For confirmed unused uploads, a manager can DELETE /api/files/delivery-proofs?key=... .
 An evidence URL must belong to the configured bucket. A referenced proof cannot be deleted.
+
+### Bank debt receipt photo
+
+`proofFileUrl` is returned on payment detail and kept after confirmation/rejection. Upload a JPEG, PNG or WebP (up to 5 MB) through the existing staff `POST /api/files/delivery-proofs` endpoint. New management forms require a photo; the API field remains nullable for legacy clients and receipts. Saved proof photos cannot be deleted. A photo never confirms payment: the owner must reconcile the bank statement and transaction code before posting.
+
+### Manual debt review and evidence (2026-12-23)
+Manual entry requests add incurredOn, isOpeningDebt, proofFileUrl, chargeInterest, interestStartsOn, monthlyInterestRate and expectedBalance. New entries require incurredOn <= today, due >= incurredOn; opening debt requires an uploaded proof URL. Owner permission DEBT.MANUAL remains mandatory. expectedBalance is checked under the farmer lock; stale reviews are rejected. Interest starts on the selected date using existing monthly rules, no overdue surcharge, independent per manual entry. The UI requires review before submission.

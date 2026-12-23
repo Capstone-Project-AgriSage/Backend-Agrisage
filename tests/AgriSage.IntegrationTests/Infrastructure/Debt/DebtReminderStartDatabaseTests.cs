@@ -31,7 +31,7 @@ public sealed class DebtReminderStartDatabaseTests
         Run(e, async sp => { await sp.GetRequiredService<OperationalAlertsService>().DebtRemindersAsync(100, Token); return 0; });
 
     private static Task<AgriSage.Application.Features.Debt.DebtEntryResponse> DebtAsync(CreditTestDatabase e, decimal amount, DateOnly due, Guid? season = null) =>
-        Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(e.FarmerId, new(amount, due, "Nợ cũ", season), Token));
+        Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, new(amount, due, "Nợ cũ", season), Token));
 
     private static async Task<List<string>> ReminderKeysAsync(CreditTestDatabase e)
     {

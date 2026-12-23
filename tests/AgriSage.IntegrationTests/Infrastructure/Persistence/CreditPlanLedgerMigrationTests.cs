@@ -29,7 +29,7 @@ public sealed class CreditPlanLedgerMigrationTests
         await using var e = await CreditTestDatabase.StartAsync(token);
         using (var s = e.Scope())
             await s.ServiceProvider.GetRequiredService<AgriSage.Application.Features.Debt.IDebtService>()
-                .ManualAsync(e.FarmerId, new(1_000_000m, new DateOnly(2026, 12, 1), "Nợ cũ"), token);
+                .ReviewedManualAsync(e.FarmerId, new(1_000_000m, new DateOnly(2026, 12, 1), "Nợ cũ"), token);
 
         using var scope = e.Scope();
         var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();

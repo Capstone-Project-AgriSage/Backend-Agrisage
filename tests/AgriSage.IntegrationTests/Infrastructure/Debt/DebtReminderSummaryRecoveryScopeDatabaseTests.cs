@@ -44,7 +44,7 @@ public sealed partial class DebtReminderSummaryRecoveryDatabaseTests
     {
         var other = await SecondFarmerAsync(e);
         foreach (var farmer in new[] { e.FarmerId, other })
-            await Run(e, sp => sp.GetRequiredService<IDebtService>().ManualAsync(farmer, new(500_000m, due, "Nợ"), Token));
+            await Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(farmer, new(500_000m, due, "Nợ"), Token));
     }
 
     private static async Task StartRemindersAsync(CreditTestDatabase e)

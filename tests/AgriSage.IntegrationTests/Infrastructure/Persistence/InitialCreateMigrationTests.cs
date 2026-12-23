@@ -89,7 +89,11 @@ public class InitialCreateMigrationTests
                 "20261218032933_CreditPlanReview",
                 "20261218120000_ZeroFreeMonths",
                 "20261218162311_ConfigurableCreditSchedule",
-                "20261218170606_PreserveInterestBreaks"
+                "20261218170606_PreserveInterestBreaks",
+                "20261222163044_CustomerCreditPreference",
+                "20261222163539_CreditTierRestrictions",
+                "20261223155811_BankDebtPaymentProof",
+                "20261223160353_ManualDebtEvidence"
             ],
             context.Database.GetMigrations());
     }
