@@ -38,6 +38,8 @@ internal sealed class StoreDebtPolicyConfiguration : EntityConfiguration<StoreDe
         builder.HasIndex(policy => policy.StoreId, "ux_store_debt_policies_store_id")
             .HasDatabaseName("ux_store_debt_policies_store_id").IsUnique().HasFilter("deleted_at IS NULL");
 
+        builder.Property(p => p.DefaultFreeMonths).HasDefaultValue(1).HasSentinel(-1);
+        builder.HasCheck("default_free_months", "default_free_months BETWEEN 0 AND 3");
         builder.HasCheck("interest_rates", "monthly_interest_rate BETWEEN 0 AND 1.64 AND overdue_monthly_rate BETWEEN 0 AND 1.64");
         builder.HasCheck("overdue_credit_block_days", "overdue_credit_block_days BETWEEN 0 AND 365");
         builder.HasCheck("default_grace_days", "default_grace_days BETWEEN 0 AND 365");

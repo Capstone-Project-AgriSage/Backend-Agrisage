@@ -50,6 +50,7 @@ public sealed class DebtDemoSeederDatabaseTests
         using var s = e.Scope();
         var db = s.ServiceProvider.GetRequiredService<AgriSageDbContext>();
         var today = AgriSage.Application.Common.BusinessCalendar.Today(e.Clock.UtcNow);
+        Assert.True(await db.Users.AnyAsync(u => u.PhoneNumber == "0900000001" && u.PhoneVerified, Token));
         var seasons = await db.CropSeasons.AsNoTracking().Where(c => c.Code.StartsWith("DEMO")).OrderBy(c => c.Code).ToListAsync(Token);
         Assert.Equal(["Collecting", "Open"], seasons.Select(c => c.PhaseOn(today).ToString()));
         var a = seasons[0];

@@ -16,6 +16,35 @@ public class CreditTests
         new(Guid.NewGuid(), Guid.NewGuid(), creditLimit, StaffId, Now);
 
     [Fact]
+    public void Customer_discount_requires_valid_expiry_and_can_be_revoked()
+    {
+        var profile = CreateProfile();
+        var today = new DateOnly(2026, 12, 22);
+        profile.SetPreference(0m, 6, today, today);
+        Assert.Throws<DomainException>(() => profile.SetPreference(0.5m, null, null, today));
+        Assert.Throws<DomainException>(() => profile.SetPreference(0.5m, null, today.AddDays(-1), today));
+        Assert.Throws<DomainException>(() => profile.SetPreference(null, 4, today, today));
+        Assert.Throws<DomainException>(() => profile.SetPreference(0.123m, 6, today, today));
+        Assert.Equal(0m, profile.PreferredMonthlyRate);
+        profile.SetPreference(null, null, null, today);
+        Assert.Null(profile.PreferenceUntil);
+        Assert.Null(profile.PreferredMonthlyRate);
+        Assert.Null(profile.PreferredMonths);
+    }
+
+    [Fact]
+    public void Tier_restrictions_are_canonical_and_reject_invalid_or_duplicate_terms()
+    {
+        var tier = new CreditTier(Guid.NewGuid(), "A", "A", 10_000_000, 30);
+        tier.SetRestrictions([6, 3], 0, true);
+        Assert.Throws<DomainException>(() => tier.SetRestrictions([3, 3], 1, true));
+        Assert.Throws<DomainException>(() => tier.SetRestrictions([4], 1, true));
+        Assert.Throws<DomainException>(() => tier.SetRestrictions(null, -1, true));
+        Assert.Equal("3,6", tier.AllowedInstallments);
+        Assert.Equal(0, tier.StaffExtensionLimit);
+    }
+
+    [Fact]
     public void Reservation_follows_the_partial_delivery_example()
     {
         // Database design §XVI case B: reserve 50M, deliver 20M, then 30M.

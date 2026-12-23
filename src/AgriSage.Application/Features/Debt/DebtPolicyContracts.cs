@@ -27,7 +27,7 @@ public sealed record DebtPolicyResponse(
     decimal OverdueMonthlyRate = 0,
     int OverdueCreditBlockDays = StoreDebtPolicy.DefaultOverdueCreditBlockDays, int CutoffDay = 20, long MinimumPrincipal = 100000,
     [property: System.Text.Json.Serialization.JsonIgnore] string? AllowedMonthsCsv = null,
-    InstallmentLimits? InstallmentLimits = null)
+    InstallmentLimits? InstallmentLimits = null, int DefaultFreeMonths = 1)
 {
     public int[] AllowedMonths => (AllowedMonthsCsv ?? CreditScheduleRules.Legacy.AllowedMonths).Split(',').Select(int.Parse).ToArray();
 }
@@ -50,7 +50,7 @@ public sealed record UpdateDebtPolicyRequest(
     decimal? MonthlyInterestRate = null,
     decimal? OverdueMonthlyRate = null,
     int? OverdueCreditBlockDays = null, int? CutoffDay = null, long? MinimumPrincipal = null, int[]? AllowedMonths = null,
-    InstallmentLimits? InstallmentLimits = null);
+    InstallmentLimits? InstallmentLimits = null, int? DefaultFreeMonths = null);
 
 public interface IDebtPolicyService
 {
@@ -88,6 +88,8 @@ public sealed class UpdateDebtPolicyRequestValidator : AbstractValidator<UpdateD
         RuleFor(r => r.OverdueMonthlyRate).Must(rate => rate is null || CreditTerms.IsRate(rate.Value)).WithMessage(RateMessage);
         RuleFor(r => r.InstallmentLimits).Must((r, limits) => limits is null || limits.ValidFor(r.AllowedMonths ?? []))
             .WithMessage("Giới hạn phải không âm và tổng số tháng phải đủ cho tất cả kỳ hạn đã chọn.");
+        RuleFor(r => r.Reason).NotEmpty().When(r => r.DefaultFreeMonths.HasValue);
+        RuleFor(r => r.DefaultFreeMonths).InclusiveBetween(0, 3);
         RuleFor(r => r.CutoffDay).InclusiveBetween(1, 31);
         RuleFor(r => r.MinimumPrincipal).InclusiveBetween(1L, 999_999_999_999L);
         RuleFor(r => r.AllowedMonths).Must(m => m is null || (m.Length > 0 && m.Distinct().Count() == m.Length

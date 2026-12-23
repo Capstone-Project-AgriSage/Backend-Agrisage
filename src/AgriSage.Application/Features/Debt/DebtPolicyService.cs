@@ -56,7 +56,16 @@ public sealed class DebtPolicyService(
         policy.UpdateInterestRates(request.MonthlyInterestRate ?? policy.MonthlyInterestRate,
             request.OverdueMonthlyRate ?? policy.OverdueMonthlyRate);
         policy.UpdateOverdueCreditBlockDays(request.OverdueCreditBlockDays ?? policy.OverdueCreditBlockDays);
+        if (request.DefaultFreeMonths is { } free) policy.SetDefaultFreeMonths(free);
         policy.ConfigureSchedule(request.CutoffDay, request.MinimumPrincipal, request.AllowedMonths, request.InstallmentLimits);
+        if (request.AllowedMonths is { } months)
+        {
+            var tiers = await db.CreditTiers.AsNoTracking().Where(t => t.StoreId == store && t.AllowedInstallments != null)
+                .Select(t => new { t.Code, t.AllowedInstallments }).ToListAsync(token);
+            foreach (var tier in tiers)
+                if (!tier.AllowedInstallments!.Split(',').Select(int.Parse).Intersect(months).Any())
+                    throw new BusinessRuleException($"Hạng {tier.Code} cần ít nhất một kỳ hạn phù hợp.");
+        }
         var after = Snapshot.Of(policy);
         if (created || before != after)
         {
@@ -75,7 +84,7 @@ public sealed class DebtPolicyService(
         isDefault, p.RemindersStartDate, p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays,
         p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays, (p.ScheduleRules ?? CreditScheduleRules.Legacy).CutoffDay,
         (p.ScheduleRules ?? CreditScheduleRules.Legacy).MinimumPrincipal, (p.ScheduleRules ?? CreditScheduleRules.Legacy).AllowedMonths,
-        p.ScheduleRules?.Limits);
+        p.ScheduleRules?.Limits, p.DefaultFreeMonths);
 
     // Record equality tells whether the save changed anything; the audit stores it as old and new values.
     private sealed record Snapshot(
@@ -90,10 +99,10 @@ public sealed class DebtPolicyService(
         int? CreditSuspensionWarningDays,
         decimal MonthlyInterestRate,
         decimal OverdueMonthlyRate,
-        int OverdueCreditBlockDays, CreditScheduleRules? ScheduleRules)
+        int OverdueCreditBlockDays, CreditScheduleRules? ScheduleRules, int DefaultFreeMonths)
     {
         public static Snapshot Of(StoreDebtPolicy p) => new(p.DefaultGraceDays, p.ReminderOffsets, p.StaffRolloverLimit,
             p.OwnerReviewAfterRollovers, p.OnTimeSeasonsForLimitRaise, p.MaxCreditTermDays, p.MaxTotalExtensionDays,
-            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays, p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays, p.ScheduleRules);
+            p.MaxExtensionDaysPerRollover, p.CreditSuspensionWarningDays, p.MonthlyInterestRate, p.OverdueMonthlyRate, p.OverdueCreditBlockDays, p.ScheduleRules, p.DefaultFreeMonths);
     }
 }

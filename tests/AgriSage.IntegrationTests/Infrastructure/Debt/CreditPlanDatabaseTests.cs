@@ -81,7 +81,50 @@ public sealed class CreditPlanDatabaseTests
         var dashboard = await s.ServiceProvider.GetRequiredService<IDebtService>().DashboardAsync(Token);
         Assert.Equal((balance, balance), (dashboard.TotalOutstandingDebt,
             dashboard.PrincipalOutstanding + dashboard.InterestOutstanding + dashboard.OverdueInterestOutstanding));
+        var check = await s.ServiceProvider.GetRequiredService<ICreditEligibilityService>().CheckAsync(e.FarmerId, 1m, Token);
+        Assert.Equal(Math.Max(0m, check.CreditLimit - entries.Sum(x => x.PrincipalOutstanding) - check.ReservedCredit), check.AvailableCredit);
         return entries;
+    }
+
+    [CreditDbFact]
+    public async Task Owner_preference_is_versioned_audited_expires_and_preserves_accepted_terms()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        Task<CreditOffer> Offer() => Run(e, sp => CreditPlans.OfferAsync(sp.GetRequiredService<AgriSageDbContext>(),
+            e.StoreId, e.FarmerId, BusinessCalendar.Today(e.Clock.UtcNow), Token));
+        var updatedTier = await Run(e, sp => sp.GetRequiredService<ICustomerCreditService>().UpdateTierAsync(e.TierId,
+            new("Standard", 20_000_000, 30, Restrictions: new([3, 6], 0, true), Reason: "Season terms"), Token));
+        Assert.Equal([3, 6], updatedTier.Restrictions!.Months);
+        using (var setup = e.Scope())
+        {
+            var setupDb = setup.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+            var policy = new StoreDebtPolicy(e.StoreId);
+            policy.SetDefaultFreeMonths(0);
+            setupDb.StoreDebtPolicies.Add(policy);
+            await setupDb.SaveChangesAsync(Token);
+        }
+        var original = await Offer();
+        Assert.Equal([3, 6], original.Rules.Counts());
+        Assert.Equal(0, original.InterestFreeMonths);
+        var profile = await Run(e, sp => sp.GetRequiredService<ICustomerCreditService>().GetAsync(e.FarmerId, Token));
+        var request = new CustomerCreditLimitRequest(profile.CreditLimit, "Season discount",
+            Preference: new(0m, 3, Received), Version: profile.Version);
+        Task<CreditSummaryResponse> Save() => Run(e, sp => sp.GetRequiredService<ICustomerCreditService>().LimitAsync(e.FarmerId, request, Token));
+        e.User.Role = "SALES_STAFF";
+        await Assert.ThrowsAsync<ForbiddenException>(Save);
+        e.User.Role = "STORE_OWNER";
+        Assert.Equal(request.Preference, (await Save()).Preference);
+        await Assert.ThrowsAsync<ConflictException>(Save);
+        var offer = await Offer();
+        Assert.Equal(0m, offer.MonthlyRate);
+        Assert.Equal([3], offer.Rules.Counts());
+        var order = await ReceiveAsync(e, offer.Terms(CreditPlanType.Installments, 3), 3);
+        On(e, Received.AddDays(1));
+        Assert.Equal(original.TermsKey, (await Offer()).TermsKey);
+        using var scope = e.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        Assert.Equal(1, await db.AuditLogs.CountAsync(a => a.Action == "CREDIT_PREFERENCE_CHANGED", Token));
+        Assert.All(await db.DebtEntries.Where(x => x.OrderId == order.Id).ToListAsync(Token), x => Assert.Equal(0m, x.MonthlyInterestRate));
     }
 
     [CreditDbFact]

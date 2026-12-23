@@ -777,6 +777,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnName("id")
                         .HasDefaultValueSql("gen_random_uuid()");
 
+                    b.Property<string>("AllowedInstallments")
+                        .HasColumnType("text")
+                        .HasColumnName("allowed_installments");
+
                     b.Property<string>("Code")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -837,6 +841,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(5,2)")
                         .HasColumnName("overdue_monthly_rate");
 
+                    b.Property<int?>("StaffExtensionLimit")
+                        .HasColumnType("integer")
+                        .HasColumnName("staff_extension_limit");
+
                     b.Property<Guid>("StoreId")
                         .HasColumnType("uuid")
                         .HasColumnName("store_id");
@@ -844,6 +852,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
+
+                    b.Property<bool>("UseStoreFreeMonths")
+                        .HasColumnType("boolean")
+                        .HasColumnName("use_store_free_months");
 
                     b.HasKey("Id")
                         .HasName("pk_credit_tiers");
@@ -861,6 +873,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_credit_tiers_interest_free_months", "interest_free_months BETWEEN 0 AND 3");
 
                             t.HasCheckConstraint("ck_credit_tiers_interest_rates", "(monthly_interest_rate IS NULL OR monthly_interest_rate BETWEEN 0 AND 1.64) AND (overdue_monthly_rate IS NULL OR overdue_monthly_rate BETWEEN 0 AND 1.64)");
+
+                            t.HasCheckConstraint("ck_credit_tiers_staff_extension_limit", "staff_extension_limit IS NULL OR staff_extension_limit >= 0");
                         });
                 });
 
@@ -910,6 +924,19 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(1000)")
                         .HasColumnName("note");
 
+                    b.Property<DateOnly?>("PreferenceUntil")
+                        .HasColumnType("date")
+                        .HasColumnName("preference_until");
+
+                    b.Property<decimal?>("PreferredMonthlyRate")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("preferred_monthly_rate");
+
+                    b.Property<int?>("PreferredMonths")
+                        .HasColumnType("integer")
+                        .HasColumnName("preferred_months");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -946,6 +973,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.ToTable("farmer_credit_profiles", null, t =>
                         {
                             t.HasCheckConstraint("ck_farmer_credit_profiles_credit_limit", "credit_limit >= 0");
+
+                            t.HasCheckConstraint("ck_farmer_credit_profiles_preference", "(preference_until IS NOT NULL) = (preferred_monthly_rate IS NOT NULL OR preferred_months IS NOT NULL) AND (preferred_monthly_rate IS NULL OR preferred_monthly_rate BETWEEN 0 AND 1.64) AND (preferred_months IS NULL OR preferred_months IN (2,3,6,9,12))");
 
                             t.HasCheckConstraint("ck_farmer_credit_profiles_status", "status IN ('ACTIVE', 'SUSPENDED', 'BLOCKED')");
                         });
@@ -2045,6 +2074,12 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("credit_suspension_warning_days");
 
+                    b.Property<int>("DefaultFreeMonths")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("default_free_months");
+
                     b.Property<int>("DefaultGraceDays")
                         .HasColumnType("integer")
                         .HasDefaultValue(30)
@@ -2144,6 +2179,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.ToTable("store_debt_policies", null, t =>
                         {
                             t.HasCheckConstraint("ck_store_debt_policies_credit_suspension_warning_days", "credit_suspension_warning_days IS NULL OR credit_suspension_warning_days BETWEEN 1 AND 365");
+
+                            t.HasCheckConstraint("ck_store_debt_policies_default_free_months", "default_free_months BETWEEN 0 AND 3");
 
                             t.HasCheckConstraint("ck_store_debt_policies_default_grace_days", "default_grace_days BETWEEN 0 AND 365");
 

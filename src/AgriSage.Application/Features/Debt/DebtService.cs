@@ -1,6 +1,7 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Customers;
 using AgriSage.Application.Features.Orders;
@@ -171,6 +172,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var row = await Rows(store).SingleOrDefaultAsync(e => e.Id == id, token) ?? throw new NotFoundException("Debt entry", id);
         var entry = await db.DebtEntries.AsNoTracking().Include(e => e.Actions).SingleAsync(e => e.Id == id, token);
         var account = await db.DebtAccounts.AsNoTracking().SingleAsync(a => a.Id == row.AccountId, token);
+        var principal = await CreditPrincipal.ForStore(db, account.StoreId).Where(x => x.FarmerId == account.FarmerProfileId).SumAsync(x => x.Amount, token);
         var profile = await db.FarmerCreditProfiles.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store && p.FarmerProfileId == row.FarmerId, token);
         var reserved = await db.CreditReservations.AsNoTracking().Where(r => r.StoreId == store
             && db.FarmerCreditProfiles.Any(p => p.Id == r.FarmerCreditProfileId && p.FarmerProfileId == row.FarmerId && p.StoreId == store)
@@ -191,7 +193,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
             entry.DeliveryAttemptId, entry.SourceStockMovementId, entry.FulfillmentValue, entry.PrepaymentAppliedAmount,
             entry.OriginalAmount, row.Paid, entry.OutstandingAmount, entry.DueDate, summary.IsOverdue, summary.OverdueDays,
             EnumText.Format(entry.Status), new(row.FarmerId, row.FullName, row.Phone, profile?.CreditLimit ?? 0,
-                account.CurrentBalance, reserved, Math.Max(0, profile?.CalculateAvailableCredit(account.CurrentBalance, reserved) ?? 0)),
+                account.CurrentBalance, reserved, Math.Max(0, profile?.CalculateAvailableCredit(principal, reserved) ?? 0)),
             row.OrderId is { } order ? await orders.GetAsync(order, token) : null,
             entry.Actions.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).Select(a => new DebtActionResponse(a.Id, EnumText.Format(a.ActionType),
                 a.Reason, a.AdjustmentAmount, a.OldDueDate, a.NewDueDate, a.CreatedBy, a.CreatedAt,
@@ -434,6 +436,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         await locks.LockFarmerProfileAsync(row.FarmerId, token);
         // Simulate collection on detached entities so a preview never posts interest.
         var account = await db.DebtAccounts.AsNoTracking().SingleAsync(a => a.Id == row.AccountId, token);
+        var principal = await CreditPrincipal.ForStore(db, account.StoreId).Where(x => x.FarmerId == account.FarmerProfileId).SumAsync(x => x.Amount, token);
         var target = await db.DebtEntries.AsNoTracking().SingleAsync(e => e.Id == id && e.DebtAccountId == account.Id, token);
         if (target.Status is DebtEntryStatus.Cancelled or DebtEntryStatus.Paid)
             throw new BusinessRuleException("Khoản nợ này không thể thanh toán.");
@@ -649,8 +652,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
     private IQueryable<AlertRow> CreditLimitAlerts(Guid store) =>
         from p in db.FarmerCreditProfiles.AsNoTracking()
         where p.StoreId == store && p.Status == FarmerCreditProfileStatus.Active && p.CreditLimit > 0
-        let balance = db.DebtAccounts.Where(a => a.StoreId == store && a.FarmerProfileId == p.FarmerProfileId)
-            .Sum(a => (decimal?)a.CurrentBalance) ?? 0m
+        let balance = CreditPrincipal.ForStore(db, store).Where(x => x.FarmerId == p.FarmerProfileId).Sum(x => x.Amount)
         let reserved = db.CreditReservations.Where(r => r.StoreId == store && r.FarmerCreditProfileId == p.Id
                 && (r.Status == CreditReservationStatus.Active || r.Status == CreditReservationStatus.PartiallyConsumed))
             .Sum(r => (decimal?)(r.AmountReserved - r.AmountConsumed - r.AmountReleased)) ?? 0m

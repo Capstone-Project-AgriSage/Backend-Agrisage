@@ -49,10 +49,12 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
         var paid = await context.DebtTransactions.AsNoTracking().Where(t => accounts.Contains(t.DebtAccountId)
             && t.TransactionType == AgriSage.Domain.Features.Debt.Enums.DebtTransactionType.Payment
             && t.Status == AgriSage.Domain.Features.Debt.Enums.DebtTransactionStatus.Posted).SumAsync(t => (decimal?)-t.AmountDelta, token) ?? 0;
+        var principal = await CreditPrincipal.ForStore(context, store).Where(x => x.FarmerId == farmerId).SumAsync(x => x.Amount, token);
         return new CreditSummaryResponse(p.Id, farmerId, EnumText.Format(p.Status), p.CreditTier is { } tier
             ? new CustomerReference(tier.Id, tier.Code, tier.Name) : null, p.CreditLimit, p.CreditTier?.DefaultPaymentTermDays,
-            outstanding, reserved, Math.Max(0, p.CalculateAvailableCredit(outstanding, reserved)), p.ApprovedBy, p.ApprovedAt, p.Note, p.Version,
-            enabled, overdue, overdue > 0, paid, await open.CountAsync(token), await open.Select(e => (DateOnly?)e.DueDate).MinAsync(token));
+            outstanding, reserved, Math.Max(0, p.CalculateAvailableCredit(principal, reserved)), p.ApprovedBy, p.ApprovedAt, p.Note, p.Version,
+            enabled, overdue, overdue > 0, paid, await open.CountAsync(token), await open.Select(e => (DateOnly?)e.DueDate).MinAsync(token),
+            p.PreferenceUntil is null ? null : new CreditPreference(p.PreferredMonthlyRate, p.PreferredMonths, p.PreferenceUntil));
     }
 
     public Task<CreditSummaryResponse> CreateAsync(Guid farmerId, CreateCustomerCreditRequest request, CancellationToken token) =>
@@ -67,6 +69,28 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
             var p = await FindProfileAsync(farmerId, store, ct);
             var tier = request.CreditTierId ?? p.CreditTierId;
             if (tier != p.CreditTierId && tier is { } tierId) await writes.RequireTierAsync(tierId, store, ct);
+            if (request.Preference is { } preference)
+            {
+                await writes.OwnerActorAsync("CREDIT.UPDATE", ct);
+                if (request.Version != p.Version) throw new ConflictException("Credit profile changed. Reload it before saving.");
+                if (string.IsNullOrWhiteSpace(request.Reason)) throw new BusinessRuleException("A reason is required.");
+                var policy = await context.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(x => x.StoreId == store, ct)
+                    ?? new Domain.Features.Debt.Entities.StoreDebtPolicy(store);
+                var rate = await context.CreditTiers.Where(x => x.StoreId == store && x.Id == tier)
+                    .Select(x => x.MonthlyInterestRate).SingleOrDefaultAsync(ct) ?? policy.MonthlyInterestRate;
+                var allowed = await context.CreditTiers.Where(x => x.StoreId == store && x.Id == tier)
+                    .Select(x => x.AllowedInstallments).SingleOrDefaultAsync(ct);
+                if (preference.Months is { } term && allowed != null && !allowed.Split(',').Select(int.Parse).Contains(term))
+                    throw new BusinessRuleException("Kỳ hạn không thuộc hạng tín dụng.");
+                if (preference.MonthlyRate > rate || (preference.Months is { } months &&
+                    !(policy.ScheduleRules ?? Domain.Features.Debt.CreditScheduleRules.Legacy).Counts().Contains(months)))
+                    throw new BusinessRuleException("Lãi ưu đãi hoặc kỳ hạn vượt chính sách cho phép.");
+                var before = new CreditPreference(p.PreferredMonthlyRate, p.PreferredMonths, p.PreferenceUntil);
+                p.SetPreference(preference.MonthlyRate, preference.Months, preference.Until, BusinessCalendar.Today(clock.UtcNow));
+                if (before != preference)
+                    audit.Record("CREDIT_PREFERENCE_CHANGED", "CREDIT_PROFILE", p.Id, store,
+                        PreferenceSnapshot(before), PreferenceSnapshot(preference), request.Reason.Trim());
+            }
             if (request.CreditLimit != p.CreditLimit || tier != p.CreditTierId)
                 writes.ChangeLimit(p, request.CreditLimit, tier, request.Reason);
         }, false, "CREDIT.UPDATE", token);
@@ -148,8 +172,14 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
         var tier = new CreditTier(store, code, request.Name.Trim(), request.DefaultCreditLimit, request.DefaultPaymentTermDays, Texts.Clean(request.Description),
             request.InterestFreeMonths);
         tier.SetInterestRates(request.InterestRates?.MonthlyInterestRate, request.InterestRates?.OverdueMonthlyRate);
+        if (request.Restrictions is { } limits)
+        {
+            if (string.IsNullOrWhiteSpace(request.Reason)) throw new BusinessRuleException("Cần lý do thiết lập chính sách hạng.");
+            tier.SetRestrictions(limits.Months, limits.StaffExtensions, limits.UseStoreFreeMonths);
+        }
+        await ValidateTermsAsync(tier, token);
         context.CreditTiers.Add(tier);
-        audit.Record("CREDIT_TIER_CREATED", "CREDIT_TIER", tier.Id, store, newValues: Snapshot(tier));
+        audit.Record("CREDIT_TIER_CREATED", "CREDIT_TIER", tier.Id, store, newValues: Snapshot(tier), reason: request.Reason);
         await SaveAsync(token);
         await tx.CommitAsync(token);
         return await TierAsync(tier.Id, token);
@@ -158,11 +188,16 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
     public Task<CreditTierResponse> UpdateTierAsync(Guid id, UpdateCreditTierRequest request, CancellationToken token) =>
         MutateTierAsync(id, (tier, _) =>
         {
+            if (request.Restrictions is { } limits)
+            {
+                if (string.IsNullOrWhiteSpace(request.Reason)) throw new BusinessRuleException("Cần lý do sửa chính sách hạng.");
+                tier.SetRestrictions(limits.Months, limits.StaffExtensions, limits.UseStoreFreeMonths);
+            }
             tier.Update(request.Name.Trim(), Texts.Clean(request.Description), request.DefaultCreditLimit, request.DefaultPaymentTermDays,
                 request.InterestFreeMonths ?? tier.InterestFreeMonths);
             if (request.InterestRates is { } rates) tier.SetInterestRates(rates.MonthlyInterestRate, rates.OverdueMonthlyRate);
             return Task.CompletedTask;
-        }, "CREDIT_TIERS.UPDATE", token);
+        }, "CREDIT_TIERS.UPDATE", token, request.Reason);
 
     public Task<CreditTierResponse> SetTierActiveAsync(Guid id, bool active, CancellationToken token) =>
         MutateTierAsync(id, async (tier, ct) =>
@@ -189,7 +224,16 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
         return await GetAsync(farmerId, token);
     }
 
-    private async Task<CreditTierResponse> MutateTierAsync(Guid id, Func<CreditTier, CancellationToken, Task> change, string permission, CancellationToken token)
+    private async Task ValidateTermsAsync(CreditTier tier, CancellationToken token)
+    {
+        if (tier.AllowedInstallments is not { } allowed) return;
+        var policy = await context.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == tier.StoreId, token);
+        var counts = (policy?.ScheduleRules ?? Domain.Features.Debt.CreditScheduleRules.Legacy).Counts();
+        if (!allowed.Split(',').Select(int.Parse).Intersect(counts).Any())
+            throw new BusinessRuleException("Cần ít nhất một kỳ hạn được cửa hàng cho phép.");
+    }
+
+    private async Task<CreditTierResponse> MutateTierAsync(Guid id, Func<CreditTier, CancellationToken, Task> change, string permission, CancellationToken token, string? reason = null)
     {
         await writes.ActorAsync(permission, token, manage: true);
         var store = await ActiveStore.GetIdAsync(context, token);
@@ -199,7 +243,8 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
             ?? throw new NotFoundException("Credit tier", id);
         var before = Snapshot(tier);
         await change(tier, token);
-        audit.Record("CREDIT_TIER_UPDATED", "CREDIT_TIER", id, store, before, Snapshot(tier));
+        if (tier.IsActive) await ValidateTermsAsync(tier, token);
+        audit.Record("CREDIT_TIER_UPDATED", "CREDIT_TIER", id, store, before, Snapshot(tier), reason);
         await SaveAsync(token);
         await tx.CommitAsync(token);
         return await TierAsync(id, token);
@@ -218,7 +263,8 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
             .Select(g => new { Tier = g.DefaultCreditTierId!.Value, Reference = new CustomerReference(g.Id, g.Code, g.Name) }).ToListAsync(token);
         return tiers.Select(t => new CreditTierResponse(t.Id, t.Code, t.Name, t.Description, t.DefaultCreditLimit,
             t.DefaultPaymentTermDays, t.IsActive, counts.GetValueOrDefault(t.Id), groups.Where(g => g.Tier == t.Id).Select(g => g.Reference).ToList(),
-            t.InterestFreeMonths, t.MonthlyInterestRate, t.OverdueMonthlyRate)).ToList();
+            t.InterestFreeMonths, t.MonthlyInterestRate, t.OverdueMonthlyRate,
+            new TierRestrictions(t.AllowedInstallments?.Split(',').Select(int.Parse).ToArray(), t.StaffExtensionLimit, t.UseStoreFreeMonths))).ToList();
     }
 
     private async Task SaveAsync(CancellationToken token)
@@ -227,5 +273,8 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
         catch (DbUpdateException e) when (databaseErrors.IsUniqueViolation(e))
         { throw new ConflictException("Credit tier or customer credit profile already exists."); }
     }
-    private static object Snapshot(CreditTier t) => new { t.Code, t.Name, t.DefaultCreditLimit, t.DefaultPaymentTermDays, t.InterestFreeMonths, t.MonthlyInterestRate, t.OverdueMonthlyRate, t.IsActive };
+    private static object PreferenceSnapshot(CreditPreference preference) =>
+        new { PreferredMonthlyRate = preference.MonthlyRate, PreferredMonths = preference.Months, PreferenceUntil = preference.Until };
+
+    private static object Snapshot(CreditTier t) => new { t.Code, t.Name, t.DefaultCreditLimit, t.DefaultPaymentTermDays, t.InterestFreeMonths, t.MonthlyInterestRate, t.OverdueMonthlyRate, t.AllowedInstallments, t.StaffExtensionLimit, t.UseStoreFreeMonths, t.IsActive };
 }

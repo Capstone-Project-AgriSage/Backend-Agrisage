@@ -13,6 +13,7 @@ internal sealed class CreditTierConfiguration : EntityConfiguration<CreditTier>
 
     protected override void ConfigureEntity(EntityTypeBuilder<CreditTier> builder)
     {
+        builder.HasCheck("staff_extension_limit", "staff_extension_limit IS NULL OR staff_extension_limit >= 0");
         builder.Property(tier => tier.Code).HasMaxLength(30);
         builder.Property(tier => tier.Name).HasMaxLength(100);
         builder.Property(tier => tier.Description).HasMaxLength(500);

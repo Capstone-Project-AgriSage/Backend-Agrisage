@@ -62,6 +62,21 @@ public sealed class FarmerCreditProfile : SoftDeletableEntity, IHasConcurrencyVe
 
     public string? Note { get; private set; }
 
+    public decimal? PreferredMonthlyRate { get; private set; }
+    public int? PreferredMonths { get; private set; }
+    public DateOnly? PreferenceUntil { get; private set; }
+
+    public void SetPreference(decimal? rate, int? months, DateOnly? until, DateOnly today)
+    {
+        if ((rate.HasValue || months.HasValue) != until.HasValue || until < today ||
+            (rate is { } value && !Debt.CreditTerms.IsRate(value)) ||
+            (months is { } count && !Debt.CreditTerms.InstallmentCounts.Contains(count)))
+            throw new DomainException("Invalid credit preference or expiry.");
+        PreferredMonthlyRate = rate;
+        PreferredMonths = months;
+        PreferenceUntil = until;
+    }
+
     public long Version { get; private set; }
 
     public IReadOnlyCollection<CreditLimitHistory> LimitHistories => _limitHistories.AsReadOnly();

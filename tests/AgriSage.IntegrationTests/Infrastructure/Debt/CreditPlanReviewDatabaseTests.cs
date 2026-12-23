@@ -340,6 +340,8 @@ public sealed class CreditPlanReviewDatabaseTests
         // "Tổng dư nợ" everywhere.
         Assert.All(new[] { owed.OutstandingAmount, customers.CurrentBalance, aging.Total, exposure.Outstanding, groups.Sum(g => g.Outstanding) },
             total => Assert.Equal(d.TotalOutstandingDebt, total));
+        Assert.Equal(d.PrincipalOutstanding + exposure.ReservedCredit, exposure.Exposure);
+        Assert.Equal(Math.Max(0, exposure.CreditLimit - exposure.Exposure), exposure.AvailableCredit);
         // Its parts, as the card shows them, are the list's unpaid parts.
         Assert.Equal((d.PrincipalOutstanding, d.InterestOutstanding, d.OverdueInterestOutstanding),
             (owed.PrincipalOutstanding, owed.InterestOutstanding, owed.OverdueInterestOutstanding));

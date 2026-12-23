@@ -40,6 +40,20 @@ public sealed class CreditTier : SoftDeletableEntity
     public int DefaultPaymentTermDays { get; private set; }
 
     // First months of an instalment or season-end purchase without interest (Thường 1, Thân thiết 2, VIP 3).
+    public string? AllowedInstallments { get; private set; }
+    public int? StaffExtensionLimit { get; private set; }
+    public bool UseStoreFreeMonths { get; private set; }
+
+    public void SetRestrictions(int[]? months, int? extensions, bool useStoreFreeMonths)
+    {
+        if (extensions < 0 || months is { Length: 0 } || (months != null &&
+            (months.Distinct().Count() != months.Length || months.Any(n => !CreditTerms.InstallmentCounts.Contains(n)))))
+            throw new DomainException("Invalid tier restrictions.");
+        AllowedInstallments = months is null ? null : string.Join(",", months.Order());
+        StaffExtensionLimit = extensions;
+        UseStoreFreeMonths = useStoreFreeMonths;
+    }
+
     public int InterestFreeMonths { get; private set; }
 
     // The tier's own rates in percent a month (2026-12-18); null uses the store's. 0 means no interest of that kind, so the

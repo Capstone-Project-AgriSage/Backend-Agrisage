@@ -51,8 +51,11 @@ public sealed class DebtRolloverService(
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
             ?? new StoreDebtPolicy(store);
 
+        var staffLimit = owner ? null : await db.FarmerCreditProfiles.AsNoTracking()
+            .Where(p => p.StoreId == store && p.FarmerProfileId == farmer && p.CreditTier != null)
+            .Select(p => p.CreditTier!.StaffExtensionLimit).SingleOrDefaultAsync(token);
         // CS-08: Sale staff extend while the entry has fewer rollovers than the store allows; then the owner decides.
-        if (!owner && !policy.StaffMayRollOver(entry.RolloverCount))
+        if (!owner && (!policy.StaffMayRollOver(entry.RolloverCount) || entry.RolloverCount >= staffLimit))
         {
             throw new ForbiddenException(
                 $"Debt entry '{entry.EntryNumber}' was already extended {entry.RolloverCount} time(s); the store owner decides further extensions.");
@@ -147,6 +150,11 @@ public sealed class DebtRolloverService(
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
             ?? new StoreDebtPolicy(store);
 
+        var farmerIds = farmers.Values.Distinct().ToArray();
+        var limits = await db.FarmerCreditProfiles.AsNoTracking()
+            .Where(p => p.StoreId == store && farmerIds.Contains(p.FarmerProfileId) && p.CreditTier != null)
+            .Select(p => new { p.FarmerProfileId, p.CreditTier!.StaffExtensionLimit })
+            .ToDictionaryAsync(p => p.FarmerProfileId, p => p.StaffExtensionLimit, token);
         var rolled = new List<CropSeasonRolledOverEntry>();
         var skipped = (requested ?? []).Where(id => !farmers.ContainsKey(id))
             .Select(id => new CropSeasonSkippedEntry(id, null, "NOT_FOUND")).ToList();
@@ -158,7 +166,7 @@ public sealed class DebtRolloverService(
                 : entry.OutstandingAmount == 0 || entry.Status is DebtEntryStatus.Paid or DebtEntryStatus.Cancelled ? "NOTHING_OWED"
                 : entry.Status == DebtEntryStatus.Disputed ? "DISPUTED"
                 : target.PaymentDueDate <= entry.DueDate ? "NOT_LATER"
-                : !owner && !policy.StaffMayRollOver(entry.RolloverCount) ? "NEEDS_OWNER"
+                : !owner && (!policy.StaffMayRollOver(entry.RolloverCount) || entry.RolloverCount >= limits.GetValueOrDefault(farmers[entry.Id])) ? "NEEDS_OWNER"
                 : exceeds && (!owner || !request.OverrideExtensionLimit) ? "EXCEEDS_TOTAL_EXTENSION"
                 : exceedsRollover && (!owner || !request.OverrideExtensionLimit) ? "EXCEEDS_ROLLOVER_EXTENSION"
                 : null;

@@ -92,15 +92,29 @@ public sealed record CreditPlanSchedule(CreditTerms Terms, IReadOnlyList<Planned
 // Shared by the quote, the order, its response and the debt posting, so the customer is shown what will be booked.
 public static class CreditPlans
 {
-    public static async Task<CreditOffer> OfferAsync(IAgriSageDbContext db, Guid storeId, Guid farmerId, CancellationToken token)
+    public static async Task<CreditOffer> OfferAsync(IAgriSageDbContext db, Guid storeId, Guid farmerId, DateOnly today, CancellationToken token)
     {
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == storeId, token) ?? new StoreDebtPolicy(storeId);
         // The customer's tier gives the free months and may replace the store's rates (2026-12-18).
         var tier = await db.FarmerCreditProfiles.AsNoTracking().Where(p => p.StoreId == storeId && p.FarmerProfileId == farmerId && p.CreditTier != null)
-            .Select(p => new { p.CreditTier!.Id, p.CreditTier.InterestFreeMonths, p.CreditTier.MonthlyInterestRate, p.CreditTier.OverdueMonthlyRate })
+            .Select(p => new { p.CreditTier!.Id, p.CreditTier.AllowedInstallments, p.CreditTier.UseStoreFreeMonths, p.CreditTier.InterestFreeMonths, p.CreditTier.MonthlyInterestRate, p.CreditTier.OverdueMonthlyRate })
             .SingleOrDefaultAsync(token);
-        return new CreditOffer(tier?.InterestFreeMonths ?? CreditTerms.DefaultInterestFreeMonths, tier?.MonthlyInterestRate ?? policy.MonthlyInterestRate,
-            tier?.OverdueMonthlyRate ?? policy.OverdueMonthlyRate) { Rules = policy.ScheduleRules ?? CreditScheduleRules.Legacy, TierId = tier?.Id };
+        var preference = await db.FarmerCreditProfiles.AsNoTracking()
+            .Where(p => p.StoreId == storeId && p.FarmerProfileId == farmerId && p.PreferenceUntil >= today)
+            .Select(p => new { p.PreferredMonthlyRate, p.PreferredMonths }).SingleOrDefaultAsync(token);
+        var rules = policy.ScheduleRules ?? CreditScheduleRules.Legacy;
+        if (tier?.AllowedInstallments is { } allowed)
+        {
+            var counts = rules.Counts().Intersect(allowed.Split(',').Select(int.Parse)).ToArray();
+            if (counts.Length == 0) throw new BusinessRuleException("Kỳ hạn của hạng không còn phù hợp chính sách cửa hàng.");
+            rules = rules with { AllowedMonths = string.Join(",", counts) };
+        }
+        var rate = tier?.MonthlyInterestRate ?? policy.MonthlyInterestRate;
+        if (preference?.PreferredMonthlyRate is { } discount) rate = Math.Min(rate, discount);
+        if (preference?.PreferredMonths is { } months && rules.Counts().Contains(months))
+            rules = rules with { AllowedMonths = months.ToString(CultureInfo.InvariantCulture) };
+        return new CreditOffer(tier is null || tier.UseStoreFreeMonths ? policy.DefaultFreeMonths : tier.InterestFreeMonths, rate,
+            tier?.OverdueMonthlyRate ?? policy.OverdueMonthlyRate) { Rules = rules, TierId = tier?.Id };
     }
 
     // seasonId: the season the order belongs to (or would join). A season closed or due before the goods arrive is not used.
@@ -124,7 +138,7 @@ public static class CreditPlans
             throw new BusinessRuleException("Only a CREDIT order has a credit plan.");
         if (!EnumText.TryParse<CreditPlanType>(choice.Plan, out var plan)) throw new BusinessRuleException("Unknown credit plan.");
         if (!choice.TermsAccepted) throw Refuse("TERMS_NOT_ACCEPTED", "Khách cần đồng ý điều khoản mua chịu trước khi đặt đơn.");
-        var offer = await OfferAsync(db, order.StoreId, farmer, token);
+        var offer = await OfferAsync(db, order.StoreId, farmer, BusinessCalendar.Today(at), token);
         if (choice.TermsKey != offer.TermsKey)
             throw Refuse("TERMS_CHANGED", "Điều khoản mua chịu vừa thay đổi. Vui lòng xem lại lịch trả rồi đồng ý lại.");
         var installments = choice.Installments ?? 1;
@@ -178,7 +192,7 @@ public sealed class CreditPlanService(IAgriSageDbContext db, ICreditEligibilityS
         var today = BusinessCalendar.Today(clock.UtcNow);
         if (!await db.FarmerProfiles.AsNoTracking().AnyAsync(f => f.Id == farmerId, token)) throw new NotFoundException("Customer", farmerId);
         var check = await eligibility.CheckAsync(farmerId, amount, token);
-        var offer = await CreditPlans.OfferAsync(db, store, farmerId, token);
+        var offer = await CreditPlans.OfferAsync(db, store, farmerId, today, token);
         var season = await DebtDueLookup.OpenSeasonOnAsync(db, store, today, token);
 
         var plans = new List<CreditPlanOption> { await OptionAsync(CreditPlanType.EndOfMonth, 1, null) };

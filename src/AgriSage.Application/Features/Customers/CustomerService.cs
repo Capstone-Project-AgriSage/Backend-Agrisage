@@ -1,6 +1,7 @@
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
+using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Payments;
 using AgriSage.Domain.Features.Credit.Enums;
@@ -32,6 +33,7 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
         public long Orders { get; init; }
         public decimal Purchases { get; init; }
         public decimal Debt { get; init; }
+        public decimal Principal { get; init; }
         public decimal Limit { get; init; }
         public bool CreditEnabled { get; init; }
         public decimal Reserved { get; init; }
@@ -298,6 +300,7 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
 
     private async Task<IQueryable<Row>> RowsAsync(Guid storeId, CancellationToken token)
     {
+        var principal = CreditPrincipal.ForStore(context, storeId);
         var defaultGroup = await context.CustomerGroups.AsNoTracking().Where(g => g.StoreId == storeId && g.IsActive && g.IsDefault)
             .Select(g => (Guid?)g.Id).FirstOrDefaultAsync(token);
         return context.FarmerProfiles.AsNoTracking().Where(f => f.User.Role.Code == RoleCode.Farmer)
@@ -310,6 +313,7 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
                 Orders = context.Orders.LongCount(o => o.StoreId == storeId && o.FarmerProfileId == f.Id && o.Status != OrderStatus.Cancelled),
                 Purchases = context.Orders.Where(o => o.StoreId == storeId && o.FarmerProfileId == f.Id && o.Status == OrderStatus.Completed)
                     .Sum(o => (decimal?)o.TotalAmount) ?? 0m,
+                Principal = principal.Where(x => x.FarmerId == f.Id).Sum(x => x.Amount),
                 Debt = context.DebtAccounts.Where(a => a.StoreId == storeId && a.FarmerProfileId == f.Id).Select(a => (decimal?)a.CurrentBalance).FirstOrDefault() ?? 0m,
                 Limit = context.FarmerCreditProfiles.Where(p => p.StoreId == storeId && p.FarmerProfileId == f.Id).Select(p => (decimal?)p.CreditLimit).FirstOrDefault() ?? 0m,
                 CreditEnabled = f.User.Status == UserStatus.Active
@@ -335,7 +339,7 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
     private static CustomerResponse Map(Row r, Dictionary<Guid, CustomerReference> groups) => new(
         r.Id, r.UserId, null, r.FullName, r.Phone, r.Email, "REGISTERED", r.GroupId is { } id ? groups.GetValueOrDefault(id) : null,
         EnumText.Format(r.Status), r.Notes, r.Orders, r.Purchases, r.Debt, r.Limit, r.CreditEnabled,
-        r.Reserved, Math.Max(0, r.Limit - r.Debt - r.Reserved), r.Term, r.CreatedAt, r.UpdatedAt);
+        r.Reserved, Math.Max(0, r.Limit - r.Principal - r.Reserved), r.Term, r.CreatedAt, r.UpdatedAt);
 
     private async Task<CustomerDebtSummaryResponse> SummaryAsync(Guid id, Guid storeId, Row row, CancellationToken token)
     {
@@ -350,7 +354,7 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
             .SumAsync(t => (decimal?)-t.AmountDelta, token) ?? 0m;
         var open = context.DebtEntries.AsNoTracking().Where(e => accounts.Contains(e.DebtAccountId) && e.OutstandingAmount > 0);
         return new CustomerDebtSummaryResponse(row.Debt, row.Debt, null, overdue, paid, row.Limit, row.Reserved,
-            Math.Max(0, row.Limit - row.Debt - row.Reserved), await open.CountAsync(token),
+            Math.Max(0, row.Limit - row.Principal - row.Reserved), await open.CountAsync(token),
             await open.Select(e => (DateOnly?)e.DueDate).MinAsync(token), overdue > 0);
     }
 

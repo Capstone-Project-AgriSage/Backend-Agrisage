@@ -90,6 +90,8 @@ public sealed class DebtDemoSeeder(AgriSageDbContext context, IPasswordHashServi
         DebtEntry Add(string name, string phone, decimal amount, CropSeason season, string number, CreditTier tier)
         {
             var user = new User(roles[RoleCode.Farmer].Id, name, hash, $"{number.ToLowerInvariant()}@agrisage.demo", phone);
+            // Synthetic local accounts must not trigger an SMS during device tests.
+            user.MarkPhoneVerified();
             var farmer = new FarmerProfile(user.Id);
             var account = new DebtAccount(store.Id, farmer.Id);
             var posting = account.CreateManualAdjustmentEntry(number, amount, season.PaymentDueDate, owner.Id, now,

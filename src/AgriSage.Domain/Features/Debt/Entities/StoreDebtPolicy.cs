@@ -42,6 +42,14 @@ public sealed class StoreDebtPolicy : SoftDeletableEntity, IHasConcurrencyVersio
     public DebtReminderOffsets ReminderOffsets { get; private set; } = DebtReminderOffsets.Default;
 
     // CS-08: Sale staff may roll an entry over while it has fewer rollovers than this; then the owner decides.
+    public int DefaultFreeMonths { get; private set; } = CreditTerms.DefaultInterestFreeMonths;
+
+    public void SetDefaultFreeMonths(int value)
+    {
+        if (!CreditTerms.IsInterestFreeMonths(value)) throw new DomainException("Invalid free months.");
+        DefaultFreeMonths = value;
+    }
+
     public int StaffRolloverLimit { get; private set; }
 
     // CS-08: from this many rollovers the entry appears in "Cần quyết định" for the owner.

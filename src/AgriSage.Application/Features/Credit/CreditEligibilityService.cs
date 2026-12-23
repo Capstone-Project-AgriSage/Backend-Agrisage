@@ -60,7 +60,8 @@ public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimePro
             && e.OutstandingAmount > 0 && e.DueDate < blockingBefore && e.Status != DebtEntryStatus.Disputed, token);
         var debt = account?.CurrentBalance ?? 0m;
         var limit = profile?.CreditLimit ?? 0m;
-        var available = profile?.CalculateAvailableCredit(debt, reserved) ?? 0m;
+        var principal = await CreditPrincipal.ForStore(db, store).Where(x => x.FarmerId == customerId).SumAsync(x => x.Amount, token);
+        var available = profile?.CalculateAvailableCredit(principal, reserved) ?? 0m;
         var reason = customer == null ? "CUSTOMER_NOT_FOUND"
             : customer.Status != UserStatus.Active ? "CUSTOMER_INACTIVE"
             : profile?.Status != FarmerCreditProfileStatus.Active || account?.Status != DebtAccountStatus.Active ? "CREDIT_DISABLED"

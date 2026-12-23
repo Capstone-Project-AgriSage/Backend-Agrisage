@@ -19,6 +19,8 @@ internal sealed class FarmerCreditProfileConfiguration : EntityConfiguration<Far
         builder.Property(profile => profile.Note).HasMaxLength(1000);
         builder.Property(profile => profile.Version).HasDbDefault(0L);
 
+        builder.Property(profile => profile.PreferredMonthlyRate).HasPrecision(5, 2);
+        builder.HasCheck("preference", "(preference_until IS NOT NULL) = (preferred_monthly_rate IS NOT NULL OR preferred_months IS NOT NULL) AND (preferred_monthly_rate IS NULL OR preferred_monthly_rate BETWEEN 0 AND 1.64) AND (preferred_months IS NULL OR preferred_months IN (2,3,6,9,12))");
         builder.Ignore(profile => profile.CanUseCredit);
 
         builder.HasReference<FarmerCreditProfile, Store>(profile => profile.StoreId);
