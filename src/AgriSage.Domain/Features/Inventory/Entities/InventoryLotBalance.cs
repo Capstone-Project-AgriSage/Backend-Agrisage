@@ -229,6 +229,36 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         return change;
     }
 
+    internal bool CanIssueUnreserved(long quantity, InventoryPackagingKind kind)
+    {
+        if (!PackagingConfirmed || kind is not (InventoryPackagingKind.Whole or InventoryPackagingKind.Loose))
+            return quantity <= AvailableQuantity;
+        return kind == InventoryPackagingKind.Whole
+            ? PackagesHolding(quantity) <= AvailableWholeBaseQuantity / StockPackagingConversion!.Value
+            : quantity <= AvailableLooseBaseQuantity || PackagesToOpenFor(quantity) > 0;
+    }
+
+    // Known goods leave a counted lot (a damaged package or loose units): the counts follow and stay confirmed. When only
+    // part of a whole package is lost, that package is open and the rest of it is loose stock.
+    internal LotBalanceChange IssueUnreserved(long quantity, InventoryPackagingKind kind)
+    {
+        Guard.Positive(quantity);
+        if (!PackagingConfirmed || kind is not (InventoryPackagingKind.Whole or InventoryPackagingKind.Loose))
+            return DecreaseAtAverageCost(quantity, fromReserved: false);
+        if (!CanIssueUnreserved(quantity, kind))
+            throw new DomainException("Không đủ bao nguyên hoặc hàng lẻ chưa giữ chỗ để xuất khỏi lô.");
+        if (kind == InventoryPackagingKind.Whole) OpenPackages(PackagesHolding(quantity));
+        else OpenPackagesFor(quantity);
+        var whole = WholePackageCount;
+        var loose = LooseBaseQuantity - quantity;
+        var change = DecreaseAtAverageCost(quantity, fromReserved: false);
+        WholePackageCount = whole; LooseBaseQuantity = loose;
+        return change;
+    }
+
+    private long PackagesHolding(long quantity) =>
+        quantity / StockPackagingConversion!.Value + (quantity % StockPackagingConversion.Value == 0 ? 0 : 1);
+
     // Reverses an earlier inflow at that inflow's own unit cost; only unreserved stock can leave.
     internal LotBalanceChange DecreaseAtCost(long quantity, decimal unitCost, decimal? exactTotalCost = null)
     {
