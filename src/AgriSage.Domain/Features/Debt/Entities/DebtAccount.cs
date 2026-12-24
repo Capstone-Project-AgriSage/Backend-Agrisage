@@ -118,7 +118,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
                     var entry = counted.First(e => e.PrincipalOutstanding > 0 && e.DueDate >= month.BeganOn);
                     entry.AddInterest(month.Amount);
                     posted.Add(Post(DebtTransactionType.Interest, month.Amount, entry.Id, occurredAt, null,
-                        note: $"LĂ£i thĂ¡ng {month.Month}", split: new(0, month.Amount, 0)));
+                        note: $"Lãi tháng {month.Month}", split: new(0, month.Amount, 0)));
                 }
 
                 foreach (var late in accrued.Overdue)
@@ -127,7 +127,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
                     var added = entry.AddOverdueInterest(late.Amount);
                     if (added > 0)
                         posted.Add(Post(DebtTransactionType.OverdueInterest, added, entry.Id, occurredAt, null,
-                            note: $"LĂ£i quĂ¡ háº¡n {late.Days} ngĂ y", split: new(0, 0, added)));
+                            note: $"Lãi quá hạn {late.Days} ngày", split: new(0, 0, added)));
                 }
             }
 
@@ -173,7 +173,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         return new DebtPosting(entry, transaction);
     }
 
-    // One PAYMENT transaction per DEBT allocation (Payment â†’ Payment Allocation â†’ Debt Transaction).
+    // One PAYMENT transaction per DEBT allocation (Payment → Payment Allocation → Debt Transaction).
     public DebtTransaction ApplyPayment(
         DebtEntry entry,
         PaymentAllocation allocation,
