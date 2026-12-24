@@ -460,6 +460,7 @@ recipientName, province, scheduledAt, dispatchedAt, completedAt, itemCount, crea
   "items": [
     {
       "id": "uuid", "orderItemId": "uuid", "sku": "…", "productName": "…", "packagingName": "…",
+      "unitPrice": 120000,
       "plannedQuantity": 3, "plannedBaseQuantity": 75, "deliveredBaseQuantity": 0,
       "cancelledBaseQuantity": 0, "remainingBaseQuantity": 75, "status": "PENDING",
       "allocations": [
@@ -472,6 +473,9 @@ recipientName, province, scheduledAt, dispatchedAt, completedAt, itemCount, crea
   "attempts": [ DeliveryAttemptResponse ]
 }
 ```
+
+`items[].unitPrice` is the order's price of one sales pack (`plannedQuantity` counts packs). The driver app uses it to
+show the cash of a partial COD delivery; the server still computes the amount due when the attempt is completed.
 
 ---
 

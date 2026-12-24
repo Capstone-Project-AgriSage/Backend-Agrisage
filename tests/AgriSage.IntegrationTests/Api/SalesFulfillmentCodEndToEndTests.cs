@@ -130,6 +130,7 @@ public sealed class SalesFulfillmentCodEndToEndTests(StaffHttpTests.StaffApiFact
         var note = await OkAsync(await owner.PostAsJsonAsync("/api/deliveries", noteRequest, token), token);
         var deliveryId = note.GetProperty("id").GetGuid();
         Assert.Equal("ASSIGNED", note.GetProperty("status").GetString());
+        Assert.Equal(1_000_000, note.GetProperty("items")[0].GetProperty("unitPrice").GetDecimal());
         Assert.Equal(deliveryId, (await OkAsync(await owner.PostAsJsonAsync("/api/deliveries", noteRequest, token), token)).GetProperty("id").GetGuid());
         await AssertLedgerAsync(e, orderId, settlement, 1000, 0, 0, token);
         if (legacy)

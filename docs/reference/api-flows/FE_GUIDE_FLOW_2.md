@@ -628,6 +628,7 @@ export interface DeliveryAllocation {
 }
 export interface DeliveryItem {
   id: string; orderItemId: string; sku: string; productName: string; packagingName: string
+  unitPrice: number // one sales pack, from the order
   plannedQuantity: number; plannedBaseQuantity: number; deliveredBaseQuantity: number; cancelledBaseQuantity: number
   remainingBaseQuantity: number; status: 'PENDING' | 'PARTIALLY_DELIVERED' | 'DELIVERED' | 'CANCELLED' | 'PARTIALLY_CANCELLED'
   allocations: DeliveryAllocation[]
