@@ -70,12 +70,14 @@ public sealed record DeliveryAllocationResponse(
     long ReleasedBaseQuantity,
     string Status);
 
+/// <param name="UnitPrice">Price of one sales pack on the order, so the driver can see what a partial COD delivery is worth.</param>
 public sealed record DeliveryItemResponse(
     Guid Id,
     Guid OrderItemId,
     string Sku,
     string ProductName,
     string PackagingName,
+    decimal UnitPrice,
     long PlannedQuantity,
     long PlannedBaseQuantity,
     long DeliveredBaseQuantity,

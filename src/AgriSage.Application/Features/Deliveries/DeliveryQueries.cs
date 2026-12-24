@@ -32,6 +32,7 @@ public sealed class DeliveryQueries(IAgriSageDbContext context)
             var orderItem = orderItems[i.OrderItemId];
             return new DeliveryItemResponse(
                 i.Id, i.OrderItemId, orderItem.ProductSkuSnapshot, orderItem.ProductNameSnapshot, orderItem.PackagingNameSnapshot,
+                orderItem.UnitPrice,
                 i.PlannedQuantity, i.PlannedBaseQuantity, i.DeliveredBaseQuantity, i.CancelledBaseQuantity, i.RemainingBaseQuantity,
                 EnumText.Format(i.Status),
                 i.LotAllocations.Where(a => !a.IsDeleted).OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).Select(a =>
