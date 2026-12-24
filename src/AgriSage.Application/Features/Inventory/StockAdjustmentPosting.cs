@@ -56,7 +56,7 @@ public sealed class StockAdjustmentPosting(IAgriSageDbContext context, IDateTime
             foreach (var line in group.OrderBy(l => l.Lot.Id))
             {
                 var change = line.Delta > 0
-                    ? line.Lot.ReceiveStock(line.Delta, line.UnitCost ?? line.Lot.Balance.AverageUnitCost!.Value)
+                    ? line.Lot.ReceiveCountedSurplus(line.Delta, line.UnitCost ?? line.Lot.Balance.AverageUnitCost!.Value)
                     : line.Lot.IssueUnreserved(-line.Delta, line.PackagingKind);
                 movement.AddItem(line.Lot.Id, change, line.Note);
             }

@@ -340,8 +340,9 @@ public sealed class StocktakeService(IAgriSageDbContext context, IRowLockService
         {
             throw new BusinessRuleException($"Lot {missing} is no longer available for adjustment.");
         }
+        // Loose: a shortage leaves the loose stock first and opens packages for the rest, so a counted lot stays counted.
         var lines = s.Items.Select(i => new StockAdjustmentPosting.Line(lots[i.InventoryLotId], i.DifferenceQuantity!.Value,
-            i.UnitCostSnapshot, i.Note)).ToList();
+            i.UnitCostSnapshot, i.Note, InventoryPackagingKind.Loose)).ToList();
         await posting.PostAsync(s.StoreId, actor, lines, "STOCKTAKE_DIFFERENCE", s.Note, s.Id, token);
         var before = new { s.StocktakeNumber, status = EnumText.Format(s.Status),
             quantities = s.Items.OrderBy(i => i.Id).Select(i => new { i.InventoryLotId,

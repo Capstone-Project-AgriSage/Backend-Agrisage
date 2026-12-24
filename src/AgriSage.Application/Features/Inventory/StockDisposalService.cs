@@ -1,9 +1,11 @@
+using System.Text.Json;
 using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Permissions;
 using AgriSage.Domain.Common;
+using AgriSage.Domain.Features.Inventory;
 using AgriSage.Domain.Features.Inventory.Entities;
 using AgriSage.Domain.Features.Inventory.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -31,6 +33,7 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
         await locks.LockLotBalancesAsync([request.InventoryLotId], token);
         var lot = await LotAsync(store, request.InventoryLotId, token);
         EnsureQuantity(lot, request.QuantityBase);
+        var packages = Packages(lot, request);
         var reason = request.ReasonCode.Trim().ToUpperInvariant();
         if (reason == "EXPIRED" && !(lot.ExpiryDate < BusinessCalendar.Today(clock.UtcNow)))
             throw new BusinessRuleException("Lô hàng chưa hết hạn sử dụng.");
@@ -43,11 +46,12 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
         var cost = lot.Balance.AverageUnitCost ?? 0;
         var value = request.QuantityBase == lot.Balance.QuantityOnHand ? lot.Balance.TotalCostValue
             : Math.Min(lot.Balance.TotalCostValue, CostRounding.RoundUnitCost(request.QuantityBase * cost));
-        movement.AddPendingDisposal(lot.Id, request.QuantityBase, cost, value);
+        movement.AddPendingDisposal(lot.Id, request.QuantityBase, cost, value,
+            packages is null ? null : JsonSerializer.Serialize(packages));
         context.StockMovements.Add(movement);
         replay.Record(movement.Id, now);
         audit.Record("STOCK_DISPOSAL_SUBMITTED", "STOCK_MOVEMENT", movement.Id, store,
-            newValues: new { movement.MovementNumber, lotId = lot.Id, request.QuantityBase, reason, value }, reason: request.Note);
+            newValues: new { movement.MovementNumber, lotId = lot.Id, request.QuantityBase, packages, reason, value }, reason: request.Note);
         await context.SaveChangesAsync(token);
         var result = await ReadAsync(store, movement.Id, token);
         await tx.CommitAsync(token);
@@ -70,7 +74,7 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
         EnsureQuantity(lot, -line.QuantityDeltaBase);
         var before = new { lot.Balance.QuantityOnHand, lot.Balance.TotalCostValue };
         // Quantity and WAC are rechecked after the locks; no client value or old request snapshot is posted.
-        var change = lot.IssueUnreserved(-line.QuantityDeltaBase);
+        var change = Issue(lot, -line.QuantityDeltaBase, Decode(line.Note));
         movement.ConfirmDisposal(actor, clock.UtcNow, change);
         audit.Record("STOCK_DISPOSAL_CONFIRMED", "STOCK_MOVEMENT", id, store, before,
             new { lot.Balance.QuantityOnHand, lot.Balance.TotalCostValue, value = change.TotalCost }, movement.Reason);
@@ -121,7 +125,7 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
         var count = await query.LongCountAsync(token);
         var items = await Project(query.OrderByDescending(r => r.Movement.OccurredAt).ThenByDescending(r => r.Movement.Id)
             .Skip(request.Skip).Take(request.PageSize)).ToArrayAsync(token);
-        return new(items, request.Page, request.PageSize, count);
+        return new(items.Select(ToView).ToArray(), request.Page, request.PageSize, count);
     }
 
     private IQueryable<StockMovement> Documents(Guid store) => context.StockMovements.Where(m => m.StoreId == store
@@ -135,7 +139,37 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
             throw new ConflictException("Số lượng xuất hủy vượt tồn chưa giữ cho đơn. Hãy kiểm tra lại số dư lô hàng.");
     }
     private async Task<StockDisposalView> ReadAsync(Guid store, Guid id, CancellationToken token) =>
-        await Project(Rows(store).Where(r => r.Movement.Id == id)).SingleOrDefaultAsync(token) ?? throw new NotFoundException("Stock disposal", id);
+        ToView(await Project(Rows(store).Where(r => r.Movement.Id == id)).SingleOrDefaultAsync(token) ?? throw new NotFoundException("Stock disposal", id));
+
+    private static DisposalPackages? Packages(InventoryLot lot, CreateStockDisposalRequest request)
+    {
+        if (request.WholePackageCount is null && request.LooseBaseQuantity is null) return null;
+        var balance = lot.Balance;
+        if (!balance.PackagingConfirmed || request.WholePackageCount is not (>= 0) || request.LooseBaseQuantity is not (>= 0)
+            || (decimal)request.WholePackageCount * balance.StockPackagingConversion + request.LooseBaseQuantity != request.QuantityBase)
+            throw new BusinessRuleException("Số bao nguyên và hàng lẻ phải khớp tổng số lượng xuất hủy của lô đã đối chiếu.");
+        if (!lot.CanIssueCounted(request.WholePackageCount.Value, request.LooseBaseQuantity.Value))
+            throw new ConflictException("Lô không còn đủ bao nguyên hoặc hàng lẻ chưa giữ cho đơn. Hãy kiểm tra lại số dư lô hàng.");
+        return new(request.WholePackageCount.Value, request.LooseBaseQuantity.Value, balance.StockPackagingConversion!.Value);
+    }
+
+    // A lot never counted has no counts to follow. A request without packages takes loose stock first, then opens packages.
+    private static LotBalanceChange Issue(InventoryLot lot, long quantity, DisposalPackages? packages)
+    {
+        if (packages is null || !lot.Balance.PackagingConfirmed) return lot.IssueUnreserved(quantity, InventoryPackagingKind.Loose);
+        if (packages.Conversion != lot.Balance.StockPackagingConversion || !lot.CanIssueCounted(packages.Whole, packages.Loose))
+            throw new ConflictException("Số bao nguyên hoặc hàng lẻ của lô đã thay đổi. Hãy hủy phiếu và lập lại sau khi đối chiếu.");
+        return lot.IssueCounted(packages.Whole, packages.Loose);
+    }
+
+    private static DisposalPackages? Decode(string? metadata) =>
+        metadata is null ? null : JsonSerializer.Deserialize<DisposalPackages>(metadata);
+
+    private static StockDisposalView ToView(DisposalProjection row) => Decode(row.Metadata) is { } packages
+        ? row.View with { WholePackageCount = packages.Whole, LooseBaseQuantity = packages.Loose, PackageUnit = row.PackageUnit }
+        : row.View;
+
+    private sealed record DisposalProjection(StockDisposalView View, string? Metadata, string? PackageUnit);
     private sealed class DisposalRow
     {
         public StockMovement Movement { get; init; } = null!;
@@ -147,12 +181,12 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
         join i in context.StockMovementItems.AsNoTracking() on m.Id equals i.StockMovementId
         join l in context.InventoryLots.AsNoTracking() on i.InventoryLotId equals l.Id
         select new DisposalRow { Movement = m, Item = i, Lot = l };
-    private IQueryable<StockDisposalView> Project(IQueryable<DisposalRow> rows) =>
+    private IQueryable<DisposalProjection> Project(IQueryable<DisposalRow> rows) =>
         from r in rows
         let m = r.Movement
         let i = r.Item
         let l = r.Lot
-        select new StockDisposalView(m.Id, m.MovementNumber,
+        select new DisposalProjection(new StockDisposalView(m.Id, m.MovementNumber,
             m.Status == StockMovementStatus.Draft ? "PENDING_CONFIRMATION" : m.Status == StockMovementStatus.Posted ? "COMPLETED" : "CANCELLED",
             l.Id, l.StoreProductId, l.StoreProduct.StoreSku ?? l.StoreProduct.Product.Sku, l.StoreProduct.Product.Name, l.LotNumber,
             l.StoreProduct.Product.Packagings.Where(p => p.IsBaseUnit).Select(p => p.Unit.Code).FirstOrDefault() ?? "",
@@ -160,5 +194,6 @@ public sealed class StockDisposalService(IAgriSageDbContext context, IRowLockSer
             i.TotalCostSnapshot, m.ReasonCode!.Substring(9), m.Reason, m.CreatedBy,
             context.Users.IgnoreQueryFilters().Where(u => u.Id == m.CreatedBy).Select(u => u.FullName).FirstOrDefault() ?? "",
             m.OccurredAt, m.PostedBy,
-            context.Users.IgnoreQueryFilters().Where(u => u.Id == m.PostedBy).Select(u => u.FullName).FirstOrDefault(), m.PostedAt);
+            context.Users.IgnoreQueryFilters().Where(u => u.Id == m.PostedBy).Select(u => u.FullName).FirstOrDefault(), m.PostedAt, null, null, null), i.Note,
+            l.StoreProduct.Product.Packagings.Where(p => p.Id == l.Balance.StockPackagingId).Select(p => p.Unit.Code).FirstOrDefault());
 }

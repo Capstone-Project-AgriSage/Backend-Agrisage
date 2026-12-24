@@ -256,6 +256,48 @@ public sealed class InventoryLotBalance : SoftDeletableChildEntity, IHasConcurre
         return change;
     }
 
+    // The caller names the sealed packages and the loose units that leave. Loose units short of stock open a free package.
+    internal bool CanIssueCounted(long wholePackages, long looseQuantity)
+    {
+        if (!PackagingConfirmed || wholePackages < 0 || looseQuantity < 0) return false;
+        var conversion = StockPackagingConversion!.Value;
+        var freePackages = AvailableWholeBaseQuantity / conversion;
+        return wholePackages <= freePackages
+            && (looseQuantity <= AvailableLooseBaseQuantity
+                || (looseQuantity - AvailableLooseBaseQuantity + conversion - 1) / conversion <= freePackages - wholePackages);
+    }
+
+    internal LotBalanceChange IssueCounted(long wholePackages, long looseQuantity)
+    {
+        if (!CanIssueCounted(wholePackages, looseQuantity))
+            throw new DomainException("Không đủ bao nguyên hoặc hàng lẻ chưa giữ chỗ để xuất khỏi lô.");
+        var total = Guard.Positive(checked(wholePackages * StockPackagingConversion!.Value + looseQuantity));
+        WholePackageCount -= wholePackages;
+        if (looseQuantity > 0) OpenPackagesFor(looseQuantity);
+        var whole = WholePackageCount;
+        var loose = LooseBaseQuantity - looseQuantity;
+        var change = DecreaseAtAverageCost(total, fromReserved: false);
+        WholePackageCount = whole; LooseBaseQuantity = loose;
+        return change;
+    }
+
+    // A stocktake surplus. Staff enter packages plus a remainder smaller than one package, so the counts follow the same
+    // form, except loose stock that already exceeded a package or is reserved as loose: that part is left as it was.
+    internal LotBalanceChange ReceiveCountedSurplus(long quantity, decimal unitCost)
+    {
+        Guard.Positive(quantity);
+        if (!PackagingConfirmed) return Increase(quantity, unitCost);
+        var conversion = StockPackagingConversion!.Value;
+        var known = LooseBaseQuantity!.Value;
+        var repack = known < conversion ? checked(known + quantity) : quantity;
+        if (repack % conversion < QuantityReserved - WholeReservedBaseQuantity) repack = quantity;
+        var whole = checked(WholePackageCount!.Value + repack / conversion);
+        var loose = checked(known + quantity - repack + repack % conversion);
+        var change = Increase(quantity, unitCost);
+        WholePackageCount = whole; LooseBaseQuantity = loose;
+        return change;
+    }
+
     private long PackagesHolding(long quantity) =>
         quantity / StockPackagingConversion!.Value + (quantity % StockPackagingConversion.Value == 0 ? 0 : 1);
 

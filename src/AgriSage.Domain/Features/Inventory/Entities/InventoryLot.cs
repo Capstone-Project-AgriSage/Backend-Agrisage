@@ -116,6 +116,12 @@ public sealed class InventoryLot : SoftDeletableEntity
     public LotBalanceChange IssueUnreserved(long quantity, InventoryPackagingKind kind = InventoryPackagingKind.Base) =>
         Balance.IssueUnreserved(quantity, kind);
 
+    public bool CanIssueCounted(long wholePackages, long looseQuantity) => Balance.CanIssueCounted(wholePackages, looseQuantity);
+
+    public LotBalanceChange IssueCounted(long wholePackages, long looseQuantity) => Balance.IssueCounted(wholePackages, looseQuantity);
+
+    public LotBalanceChange ReceiveCountedSurplus(long quantity, decimal unitCost) => Balance.ReceiveCountedSurplus(quantity, unitCost);
+
     public bool CanIssueUnreserved(long quantity, InventoryPackagingKind kind) => Balance.CanIssueUnreserved(quantity, kind);
 
     // Reversal of an inflow (e.g. STOCK_IN) at that inflow's unit cost.
