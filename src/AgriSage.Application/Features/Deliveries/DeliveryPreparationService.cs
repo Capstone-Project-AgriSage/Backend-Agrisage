@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Features.Payments;
+using AgriSage.Domain.Common;
 using AgriSage.Domain.Features.Deliveries.Enums;
 using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Inventory.Entities;
@@ -110,7 +111,8 @@ public sealed class DeliveryPreparationService(IAgriSageDbContext db, DeliveryAc
             var line = order.Items.Single(i => i.Id == entry.Item.OrderItemId);
             var lot = lots[a.InventoryLotId];
             var original = source.Items.Where(i => i.InventoryLotId == lot.Id).ToList();
-            var unitCost = original.Sum(i => i.TotalCostSnapshot) / original.Sum(i => -i.QuantityDeltaBase);
+            // The cost of several units rarely divides evenly; a unit cost keeps 6 decimals.
+            var unitCost = CostRounding.RoundUnitCost(original.Sum(i => i.TotalCostSnapshot) / original.Sum(i => -i.QuantityDeltaBase));
             var oldReservation = a.InventoryReservationItemId is { } reserved
                 ? await db.InventoryReservationItems.AsNoTracking().SingleAsync(i => i.Id == reserved, token) : null;
             var kind = oldReservation?.PackagingKind ?? InventoryPackagingKind.Base;

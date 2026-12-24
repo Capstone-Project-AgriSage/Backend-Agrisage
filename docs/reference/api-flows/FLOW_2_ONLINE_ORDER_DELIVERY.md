@@ -590,12 +590,16 @@ evidenceImageUrl, relatedStockMovementId, reportedBy, reportedAt, resolvedBy, re
   | RETRY_DELIVERY | not for DAMAGED; the delivery still has goods to deliver and is neither DELIVERED nor CANCELLED |
   | REPLACE_GOODS, WRITE_OFF | DAMAGED or OTHER incident; with `relatedStockMovementId` = a posted ADJUSTMENT_OUT taking at least the affected quantity out of the incident's lot (or use write-off) |
   | CANCEL_REMAINDER | the delivery was cancelled first (`POST /{id}/cancel`) |
-  | RETURN_TO_STORE | the delivery is not OUT_FOR_DELIVERY |
-  | NO_ACTION, OTHER | `resolutionNote` required; OTHER may link any posted adjustment |
+  | RETURN_TO_STORE | the delivery is not OUT_FOR_DELIVERY; for DAMAGED, not while issued goods are still with the driver: `receive-remainder` first (2026-12-24) |
+  | NO_ACTION, OTHER | `resolutionNote` required (for DAMAGED: the store found the goods sound, so they may leave again); OTHER may link any posted adjustment |
 
   Any other resolution with a `relatedStockMovementId` is refused.
 - *Dispatch* is also refused while an item has fewer base units allocated than it still has to deliver (after a write-off):
   change the lots (`PUT /{id}/items/{itemId}/lots`) or cancel.
+- *Damaged goods already issued* (2026-12-24), in this order: finish the attempt → `POST /{id}/receive-remainder` (all goods
+  still with the driver come back, the note closes) → `write-off` on the incident, which must name its lot allocation and
+  quantity → a new delivery note for what the order still needs. *Dispatch* is refused when a DAMAGED incident was resolved
+  RETURN_TO_STORE while its goods are still with the driver.
 
 `WriteOffIncidentRequest` — damaged goods leave stock in one step:
 
@@ -603,8 +607,8 @@ evidenceImageUrl, relatedStockMovementId, reportedBy, reportedAt, resolvedBy, re
 { "allocationId": "uuid | null", "baseQuantity": "integer > 0 | null", "replacementLotId": "uuid | null", "note": "string ≤1000 | null" }
 ```
 
-- Only an OPEN DAMAGED or OTHER incident; not while the delivery is OUT_FOR_DELIVERY (finish the attempt first, so the goods
-  are back). The lot allocation and quantity come from the incident; the body names them only when the incident did not
+- Only an OPEN DAMAGED or OTHER incident; not while the delivery is OUT_FOR_DELIVERY (finish the attempt first), nor before
+  issued goods are received back (`receive-remainder`). The lot allocation and quantity come from the incident; the body names them only when the incident did not
   (a different value → 422).
 - One transaction (locks: order → delivery → lots): an ADJUSTMENT_OUT with reason `DAMAGED` (L4's `StockAdjustmentPosting`
   step, audit `INVENTORY_ADJUSTED`) is linked to the incident, which is resolved:
