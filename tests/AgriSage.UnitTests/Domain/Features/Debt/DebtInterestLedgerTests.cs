@@ -66,6 +66,21 @@ public class DebtInterestLedgerTests
 
     private decimal Interest => _entries.Sum(e => e.InterestAmount);
 
+    // Customers read these notes in the debt ledger; a broken file encoding once turned them into garbage.
+    [Fact]
+    public void Interest_notes_are_readable_vietnamese()
+    {
+        Buy(Six);
+        AccrueDaily(Received, Received.AddMonths(4));
+
+        var monthly = _ledger.Where(t => t.TransactionType == DebtTransactionType.Interest).ToList();
+        var overdue = _ledger.Where(t => t.TransactionType == DebtTransactionType.OverdueInterest).ToList();
+        Assert.NotEmpty(monthly);
+        Assert.NotEmpty(overdue);
+        Assert.All(monthly, t => Assert.Matches(@"^Lãi tháng \d+$", t.Note));
+        Assert.All(overdue, t => Assert.Matches(@"^Lãi quá hạn \d+ ngày$", t.Note));
+    }
+
     [Fact]
     public void Paying_six_instalments_on_time_costs_the_schedule_and_closes_every_debt()
     {
