@@ -87,6 +87,46 @@ public class InventoryLotTests
         Assert.Equal(50, lot.Balance.LooseBaseQuantity);
     }
 
+    // 2026-12-24: writing off one damaged packet wiped the counts, so the whole lot could no longer be sold.
+    [Theory]
+    [InlineData(InventoryPackagingKind.Loose, 3, 40, 10)]  // from the loose units
+    [InlineData(InventoryPackagingKind.Loose, 15, 39, 18)] // loose units run short: one box is opened
+    [InlineData(InventoryPackagingKind.Whole, 40, 38, 13)] // two sealed boxes
+    [InlineData(InventoryPackagingKind.Whole, 3, 39, 30)]  // three packets of one box: the rest of it is loose
+    public void Damaged_goods_leave_a_counted_lot_and_keep_its_counts(InventoryPackagingKind kind, long quantity, long whole, long loose)
+    {
+        var lot = CreateStockedLot(813, 1000);
+        lot.ConfirmPackaging(Guid.NewGuid(), 20, 40, 13);
+        Assert.True(lot.CanIssueUnreserved(quantity, kind));
+        var change = lot.IssueUnreserved(quantity, kind);
+        Assert.Equal((-quantity, quantity * 1000m), (change.QuantityDelta, change.TotalCost));
+        Assert.Equal((whole, loose), (lot.Balance.WholePackageCount!.Value, lot.Balance.LooseBaseQuantity!.Value));
+        Assert.Equal(whole * 20 + loose, lot.Balance.QuantityOnHand);
+        lot.Reserve(1, Today, InventoryPackagingKind.Loose);
+    }
+
+    [Fact]
+    public void Damaged_goods_never_take_reserved_packages_and_leave_the_lot_as_it_was()
+    {
+        var lot = CreateStockedLot(45, 1000);
+        lot.ConfirmPackaging(Guid.NewGuid(), 20, 2, 5);
+        lot.Reserve(40, Today, InventoryPackagingKind.Whole);
+        Assert.False(lot.CanIssueUnreserved(3, InventoryPackagingKind.Whole));
+        Assert.False(lot.CanIssueUnreserved(6, InventoryPackagingKind.Loose));
+        Assert.Throws<DomainException>(() => lot.IssueUnreserved(3, InventoryPackagingKind.Whole));
+        Assert.Throws<DomainException>(() => lot.IssueUnreserved(6, InventoryPackagingKind.Loose));
+        Assert.Equal((45L, 2L, 5L), (lot.Balance.QuantityOnHand, lot.Balance.WholePackageCount!.Value, lot.Balance.LooseBaseQuantity!.Value));
+    }
+
+    [Fact]
+    public void A_lot_never_counted_gives_out_damaged_goods_and_stays_uncounted()
+    {
+        var lot = CreateStockedLot(45, 1000);
+        lot.IssueUnreserved(3, InventoryPackagingKind.Loose);
+        Assert.Equal(42, lot.Balance.QuantityOnHand);
+        Assert.False(lot.Balance.PackagingConfirmed);
+    }
+
     // 2026-12-11: a restocked sales return wiped the counts, so the lot could no longer be sold in any packaging.
     [Theory]
     [InlineData(20, 20, 41, 13)]   // one sealed box of 20 comes back as a whole box

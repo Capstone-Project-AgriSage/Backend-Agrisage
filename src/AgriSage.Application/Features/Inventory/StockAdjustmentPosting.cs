@@ -10,7 +10,8 @@ namespace AgriSage.Application.Features.Inventory;
 public sealed class StockAdjustmentPosting(IAgriSageDbContext context, IDateTimeProvider clock)
 {
     internal DateTimeOffset Now => clock.UtcNow;
-    public sealed record Line(InventoryLot Lot, long Delta, decimal? UnitCost, string? Note = null);
+    public sealed record Line(InventoryLot Lot, long Delta, decimal? UnitCost, string? Note = null,
+        InventoryPackagingKind PackagingKind = InventoryPackagingKind.Base);
 
     public async Task<IReadOnlyList<StockMovement>> PostAsync(Guid storeId, Guid actorId, IReadOnlyList<Line> lines,
         string reasonCode, string? reason, Guid? stocktakeId, CancellationToken token)
@@ -56,7 +57,7 @@ public sealed class StockAdjustmentPosting(IAgriSageDbContext context, IDateTime
             {
                 var change = line.Delta > 0
                     ? line.Lot.ReceiveStock(line.Delta, line.UnitCost ?? line.Lot.Balance.AverageUnitCost!.Value)
-                    : line.Lot.IssueUnreserved(-line.Delta);
+                    : line.Lot.IssueUnreserved(-line.Delta, line.PackagingKind);
                 movement.AddItem(line.Lot.Id, change, line.Note);
             }
 

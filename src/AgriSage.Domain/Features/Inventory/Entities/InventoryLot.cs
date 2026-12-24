@@ -112,8 +112,11 @@ public sealed class InventoryLot : SoftDeletableEntity
     }
 
     // ADJUSTMENT_OUT: issues unreserved quantity at the current Weighted Average Cost.
-    public LotBalanceChange IssueUnreserved(long quantity) =>
-        Balance.DecreaseAtAverageCost(quantity, fromReserved: false);
+    // Naming the packaging kind keeps a counted lot counted; without it the lot must be counted again before it sells.
+    public LotBalanceChange IssueUnreserved(long quantity, InventoryPackagingKind kind = InventoryPackagingKind.Base) =>
+        Balance.IssueUnreserved(quantity, kind);
+
+    public bool CanIssueUnreserved(long quantity, InventoryPackagingKind kind) => Balance.CanIssueUnreserved(quantity, kind);
 
     // Reversal of an inflow (e.g. STOCK_IN) at that inflow's unit cost.
     public LotBalanceChange RemoveStockAtCost(long quantity, decimal unitCost, decimal? exactTotalCost = null) =>

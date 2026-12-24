@@ -619,6 +619,10 @@ evidenceImageUrl, relatedStockMovementId, reportedBy, reportedAt, resolvedBy, re
   - else the damaged quantity leaves the delivery and the order's reservation → `WRITE_OFF`, and the delivery is short
     until its lots are changed or it is cancelled. Refused when the order would keep no reserved goods at all: choose a
     replacement lot, or cancel the delivery and the rest of the order first.
+- *Counted lots* (2026-12-24): the goods leave stock in the kind they were reserved in (whole packages or loose units), and
+  a replacement lot is reserved in that kind, so the whole/loose counts of a counted lot stay confirmed. Part of a whole
+  package is damaged: that package is opened and the rest of it becomes loose stock; this is only possible when the lot has
+  another free whole package (otherwise 422, write off whole packages).
 
 **Cash refund handed over at delivery (2026-12-02, EXCHANGES.md "exchange at home").** `DeliveryResponse` appends
 `cashRefund: { refundId, refundNumber, amount, status } | null`, set when the delivery's order is the replacement of an

@@ -200,6 +200,8 @@ public sealed class DeliveryIncidentService(
             .Where(l => lotIds.Contains(l.Id) && l.StoreProduct.StoreId == actor.StoreId)
             .ToDictionaryAsync(l => l.Id, cancellationToken);
         var damagedLot = lots[damagedLotId];
+        // The goods left as whole packages or as loose units; every reservation and stock change below follows that kind.
+        var kind = await PackagingKindAsync(allocation, item.OrderItemId, cancellationToken);
 
         var reason = $"Hàng hỏng trên phiếu giao {delivery.DeliveryNumber}";
         DeliveryIncidentResolutionType resolution;
@@ -219,18 +221,18 @@ public sealed class DeliveryIncidentService(
                 if (!lots.TryGetValue(returnedReplacement, out var replacementLot)
                     || replacementLot.StoreProductId != damagedLot.StoreProductId || !replacementLot.IsEligibleForSale(today))
                     throw new BusinessRuleException("The replacement lot is not sellable for this product.");
-                replacementLot.Reserve(quantity, today);
-                reservation.ReserveMore(item.OrderItemId, returnedReplacement, quantity);
+                replacementLot.Reserve(quantity, today, kind);
+                reservation.ReserveMore(item.OrderItemId, returnedReplacement, quantity, kind);
                 reservation.Release(line.Id, quantity, actor.UserId, now, reason);
-                damagedLot.ReleaseReservation(quantity);
+                ReleaseDamaged(damagedLot, quantity, kind);
                 resolution = DeliveryIncidentResolutionType.ReplaceGoods;
             }
-            else if (damagedLot.IsEligibleForSale(today) && damagedLot.Balance.AvailableQuantity >= quantity)
+            else if (damagedLot.IsEligibleForSale(today) && damagedLot.CanIssueUnreserved(quantity, kind))
                 resolution = DeliveryIncidentResolutionType.ReplaceGoods;
             else
             {
                 reservation.Release(line.Id, quantity, actor.UserId, now, reason);
-                damagedLot.ReleaseReservation(quantity);
+                ReleaseDamaged(damagedLot, quantity, kind);
                 resolution = DeliveryIncidentResolutionType.WriteOff;
             }
         }
@@ -249,15 +251,15 @@ public sealed class DeliveryIncidentService(
 
             var reservation = await OpenReservationAsync(orderId, cancellationToken);
             var line = ReservationLine(reservation, allocation, item.OrderItemId);
-            replacementLot.Reserve(quantity, today);
-            var newLine = reservation.ReserveMore(item.OrderItemId, replacementId, quantity);
+            replacementLot.Reserve(quantity, today, kind);
+            var newLine = reservation.ReserveMore(item.OrderItemId, replacementId, quantity, kind);
             delivery.WriteOffAllocation(allocationId, quantity);
             delivery.AllocateLot(item.Id, replacementId, quantity, newLine.Id);
             reservation.Release(line.Id, quantity, actor.UserId, now, reason);
-            damagedLot.ReleaseReservation(quantity);
+            ReleaseDamaged(damagedLot, quantity, kind);
             resolution = DeliveryIncidentResolutionType.ReplaceGoods;
         }
-        else if (damagedLot.IsEligibleForSale(today) && damagedLot.Balance.AvailableQuantity >= quantity)
+        else if (damagedLot.IsEligibleForSale(today) && damagedLot.CanIssueUnreserved(quantity, kind))
         {
             // Sound goods of the same lot go instead: the delivery and the reservation stay as they are.
             resolution = DeliveryIncidentResolutionType.ReplaceGoods;
@@ -274,13 +276,13 @@ public sealed class DeliveryIncidentService(
             var line = ReservationLine(reservation, allocation, item.OrderItemId);
             delivery.WriteOffAllocation(allocationId, quantity);
             reservation.Release(line.Id, quantity, actor.UserId, now, reason);
-            damagedLot.ReleaseReservation(quantity);
+            ReleaseDamaged(damagedLot, quantity, kind);
             resolution = DeliveryIncidentResolutionType.WriteOff;
         }
 
         var before = new { damagedLot.Id, damagedLot.Balance.QuantityOnHand, damagedLot.Balance.TotalCostValue };
         var movement = (await posting.PostAsync(actor.StoreId, actor.UserId,
-            [new StockAdjustmentPosting.Line(damagedLot, -quantity, null, note)], "DAMAGED", reason, null, cancellationToken)).Single();
+            [new StockAdjustmentPosting.Line(damagedLot, -quantity, null, note, kind)], "DAMAGED", reason, null, cancellationToken)).Single();
         incident.Resolve(resolution, actor.UserId, now, note ?? reason, movement.Id);
 
         audit.Record("INVENTORY_ADJUSTED", "STOCK_MOVEMENT", movement.Id, actor.StoreId, new { lots = new[] { before } },
@@ -397,6 +399,25 @@ public sealed class DeliveryIncidentService(
                 && (r.Status == InventoryReservationStatus.Active || r.Status == InventoryReservationStatus.PartiallyConsumed),
                 cancellationToken)
         ?? throw new BusinessRuleException("The order has no open stock reservation.");
+
+    private async Task<InventoryPackagingKind> PackagingKindAsync(DeliveryItemLotAllocation allocation, Guid orderItemId,
+        CancellationToken cancellationToken)
+    {
+        var lines = context.InventoryReservationItems.AsNoTracking();
+        return await (allocation.InventoryReservationItemId is { } lineId
+                ? lines.Where(i => i.Id == lineId)
+                : lines.Where(i => i.OrderItemId == orderItemId && i.InventoryLotId == allocation.InventoryLotId))
+            .OrderByDescending(i => i.CreatedAt).Select(i => i.PackagingKind).FirstOrDefaultAsync(cancellationToken);
+    }
+
+    private static void ReleaseDamaged(InventoryLot lot, long quantity, InventoryPackagingKind kind)
+    {
+        // The rest of a broken package cannot stay reserved as a whole one.
+        if (kind == InventoryPackagingKind.Whole && lot.Balance.StockPackagingConversion is { } conversion && quantity % conversion != 0)
+            throw new BusinessRuleException(
+                $"The goods are reserved as whole packages of {conversion}; write off whole packages, or replace from the same lot.");
+        lot.ReleaseReservation(quantity, kind);
+    }
 
     private static InventoryReservationItem ReservationLine(InventoryReservation reservation, DeliveryItemLotAllocation allocation, Guid orderItemId) =>
         (allocation.InventoryReservationItemId is { } lineId
