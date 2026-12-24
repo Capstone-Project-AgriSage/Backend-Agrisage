@@ -169,7 +169,7 @@ public sealed class DamagedDeliveryGoodsEndToEndTests(StaffHttpTests.StaffApiFac
     }
 
     // Boxes of 20: the lot of the order holds 50 of them, a second lot 5.
-    private static async Task<Guid> CountInBoxesAsync(CreditTestDatabase e, CancellationToken token)
+    internal static async Task<Guid> CountInBoxesAsync(CreditTestDatabase e, CancellationToken token)
     {
         using var scope = e.Scope();
         var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
@@ -186,7 +186,7 @@ public sealed class DamagedDeliveryGoodsEndToEndTests(StaffHttpTests.StaffApiFac
         return other.Id;
     }
 
-    private static async Task<(long? Whole, long? Loose)> CountsAsync(CreditTestDatabase e, Guid lotId, CancellationToken token)
+    internal static async Task<(long? Whole, long? Loose)> CountsAsync(CreditTestDatabase e, Guid lotId, CancellationToken token)
     {
         using var scope = e.Scope();
         var balance = await scope.ServiceProvider.GetRequiredService<AgriSageDbContext>().InventoryLotBalances.AsNoTracking()

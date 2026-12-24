@@ -118,6 +118,50 @@ public class InventoryLotTests
         Assert.Equal((45L, 2L, 5L), (lot.Balance.QuantityOnHand, lot.Balance.WholePackageCount!.Value, lot.Balance.LooseBaseQuantity!.Value));
     }
 
+    [Theory]
+    [InlineData(2, 5, 38, 8)]
+    [InlineData(1, 15, 38, 18)] // loose units run short: a second box is opened
+    [InlineData(40, 13, 0, 0)]
+    public void Goods_thrown_away_leave_as_the_boxes_and_loose_units_named(long boxes, long units, long whole, long loose)
+    {
+        var lot = CreateStockedLot(813, 1000);
+        lot.ConfirmPackaging(Guid.NewGuid(), 20, 40, 13);
+        lot.IssueCounted(boxes, units);
+        Assert.Equal((whole, loose), (lot.Balance.WholePackageCount!.Value, lot.Balance.LooseBaseQuantity!.Value));
+        Assert.Equal(whole * 20 + loose, lot.Balance.QuantityOnHand);
+    }
+
+    [Fact]
+    public void Reserved_boxes_and_units_are_never_thrown_away()
+    {
+        var lot = CreateStockedLot(45, 1000);
+        lot.ConfirmPackaging(Guid.NewGuid(), 20, 2, 5);
+        lot.Reserve(20, Today, InventoryPackagingKind.Whole);
+        lot.Reserve(2, Today, InventoryPackagingKind.Loose);
+        Assert.False(lot.CanIssueCounted(2, 0));
+        Assert.False(lot.CanIssueCounted(1, 4));
+        Assert.Throws<DomainException>(() => lot.IssueCounted(1, 4));
+        Assert.Equal((2L, 5L, 45L), (lot.Balance.WholePackageCount!.Value, lot.Balance.LooseBaseQuantity!.Value, lot.Balance.QuantityOnHand));
+        lot.IssueCounted(1, 3);
+        Assert.Equal((1L, 2L), (lot.Balance.WholePackageCount!.Value, lot.Balance.LooseBaseQuantity!.Value));
+    }
+
+    [Theory]
+    [InlineData(13, 0, 7, 41, 0)]    // 13 + 7 loose is one full box
+    [InlineData(13, 0, 27, 42, 0)]
+    [InlineData(13, 0, 3, 40, 16)]
+    [InlineData(33, 0, 7, 40, 40)]   // more than a box was already loose: it stays loose
+    [InlineData(13, 10, 7, 40, 20)]  // ten are reserved as loose units: they are not packed away
+    public void A_stocktake_surplus_keeps_a_counted_lot_counted(long knownLoose, long reserved, long surplus, long whole, long loose)
+    {
+        var lot = CreateStockedLot(800 + knownLoose, 1000);
+        lot.ConfirmPackaging(Guid.NewGuid(), 20, 40, knownLoose);
+        if (reserved > 0) lot.Reserve(reserved, Today, InventoryPackagingKind.Loose);
+        lot.ReceiveCountedSurplus(surplus, 1000);
+        Assert.Equal((whole, loose), (lot.Balance.WholePackageCount!.Value, lot.Balance.LooseBaseQuantity!.Value));
+        Assert.Equal(whole * 20 + loose, lot.Balance.QuantityOnHand);
+    }
+
     [Fact]
     public void A_lot_never_counted_gives_out_damaged_goods_and_stays_uncounted()
     {

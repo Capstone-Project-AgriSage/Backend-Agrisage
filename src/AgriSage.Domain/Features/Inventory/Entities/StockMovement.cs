@@ -114,14 +114,14 @@ public sealed class StockMovement : SoftDeletableEntity
         PostedAt = postedAt;
     }
 
-    public void AddPendingDisposal(Guid lotId, long quantity, decimal unitCost, decimal estimatedValue)
+    public void AddPendingDisposal(Guid lotId, long quantity, decimal unitCost, decimal estimatedValue, string? packages = null)
     {
         EnsureStatus(StockMovementStatus.Draft);
         EnsureDisposal();
         Guard.Positive(quantity);
         if (_items.Count != 0) throw new DomainException("A disposal request contains exactly one lot.");
         _items.Add(new StockMovementItem(Id, lotId,
-            new(-quantity, unitCost, estimatedValue, 0, 0), null, null, pending: true));
+            new(-quantity, unitCost, estimatedValue, 0, 0), packages, null, pending: true));
     }
 
     public void AddPendingAdjustment(Guid lotId, long delta, decimal cost, decimal value, string snapshot)

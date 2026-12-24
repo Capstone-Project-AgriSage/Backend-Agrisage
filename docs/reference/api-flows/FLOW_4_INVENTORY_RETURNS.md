@@ -355,7 +355,9 @@ Rules:
 - Complete (one transaction): every line counted (§35.8); lock lot balances; refuse (422, listing the lots) if
   any line is stale; one ADJUSTMENT_IN movement (`ReceiveStock` at the snapshot/entered cost) and one
   ADJUSTMENT_OUT movement (`IssueUnreserved` at average cost), both linked by `stocktake_id`; a decrease below
-  the lot's reserved quantity is refused (422) — the reservation must be moved first.
+  the lot's reserved quantity is refused (422) — the reservation must be moved first. A counted lot stays counted
+  (2026-12-25): a shortage leaves the loose stock first and opens packages for the rest; a surplus is added as whole packages
+  plus a remainder smaller than one package, the form in which staff enter the count.
 - Lots that physically exist but are not in the system are not created by a stocktake (use a goods
   receipt).
 
@@ -1011,7 +1013,11 @@ cost and after-balances are finalized from locked current lot balances on confir
 | POST | `/api/inventory/disposals/{id}/confirm` | Manage / STOCK_ADJUSTMENTS.CREATE | StockDisposalView |
 | POST | `/api/inventory/disposals/{id}/cancel` | Operate / STOCK_DISPOSALS.CREATE | StockDisposalView |
 
-Create accepts `{inventoryLotId, quantityBase, reasonCode, note?, operationKey}`.
+Create accepts `{inventoryLotId, quantityBase, reasonCode, note?, operationKey, wholePackageCount?, looseBaseQuantity?}`.
+For a counted lot (whole/loose counts confirmed) the last two name what is thrown away; they come together and must add up to
+`quantityBase` (422 otherwise). The view returns them with `packageUnit`; null for older requests and uncounted lots.
+Confirmation takes exactly those packages, so the lot stays counted and sellable; 409 when the lot no longer has them free.
+Without them the loose stock goes first, then packages are opened (2026-12-25).
 Reason is EXPIRED, DAMAGED, LOST or OTHER; note is optional (max 1000). The server
 owns quantity/value snapshots, document number, status, timestamps and identity.
 List accepts search, status, page and pageSize. View status is PENDING_CONFIRMATION,
