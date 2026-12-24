@@ -28,6 +28,7 @@ internal sealed class DeliveryConfiguration : EntityConfiguration<Delivery>
         builder.Property(delivery => delivery.CancelReason).HasMaxLength(1000);
 
         builder.Ignore(delivery => delivery.RemainingBaseQuantity);
+        builder.Ignore(delivery => delivery.HasGoodsWithDriver);
 
         builder.HasReference<Delivery, Store>(delivery => delivery.StoreId);
         builder.HasReference<Delivery, AgriSage.Domain.Features.Inventory.Entities.StockMovement>(d => d.IssueStockMovementId);

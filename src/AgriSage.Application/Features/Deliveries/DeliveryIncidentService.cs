@@ -99,7 +99,7 @@ public sealed class DeliveryIncidentService(
                 .FirstOrDefaultAsync(i => i.Id == incidentId && i.DeliveryId == deliveryId, cancellationToken)
             ?? throw new NotFoundException("Delivery incident", incidentId);
 
-        EnsureFitsDelivery(resolution, delivery);
+        EnsureFitsDelivery(resolution, incident, delivery);
         if (request.RelatedStockMovementId is { } movementId)
         {
             await EnsureLinkableMovementAsync(movementId, resolution, incident, delivery, actor.StoreId, cancellationToken);
@@ -319,7 +319,7 @@ public sealed class DeliveryIncidentService(
             new Dictionary<string, string[]> { [field] = [$"The {label} is required."] });
     }
 
-    private static void EnsureFitsDelivery(DeliveryIncidentResolutionType resolution, Delivery delivery)
+    private static void EnsureFitsDelivery(DeliveryIncidentResolutionType resolution, DeliveryIncident incident, Delivery delivery)
     {
         var problem = resolution switch
         {
@@ -330,6 +330,10 @@ public sealed class DeliveryIncidentService(
                 "Cancel the delivery (POST /api/deliveries/{id}/cancel) first, then resolve the incident as CANCEL_REMAINDER.",
             DeliveryIncidentResolutionType.ReturnToStore when delivery.Status == DeliveryStatus.OutForDelivery =>
                 "The goods are still on the road: finish the delivery attempt first.",
+            // Resolved now, the damaged goods would come back as sellable stock with no incident left to write them off.
+            DeliveryIncidentResolutionType.ReturnToStore when incident.IncidentType == DeliveryIncidentType.Damaged
+                    && delivery.HasGoodsWithDriver =>
+                "Receive the driver's goods at the store first, then write off the damaged goods or resolve the incident.",
             _ => null,
         };
         if (problem is not null)

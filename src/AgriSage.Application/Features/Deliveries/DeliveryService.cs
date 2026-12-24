@@ -468,6 +468,15 @@ public sealed class DeliveryService(
                 $"Delivery '{delivery.DeliveryNumber}' has {open} open incident(s): resolve them before dispatching it again.");
         }
 
+        // Damaged goods the store decided to take back never leave again on the same note.
+        if (delivery.HasGoodsWithDriver && await context.DeliveryIncidents.AsNoTracking()
+                .AnyAsync(i => i.DeliveryId == id && i.IncidentType == DeliveryIncidentType.Damaged
+                    && i.ResolutionType == DeliveryIncidentResolutionType.ReturnToStore, cancellationToken))
+        {
+            throw new BusinessRuleException(
+                "Damaged goods of this delivery go back to the store: receive the driver's goods, then deliver sound goods on a new delivery note.");
+        }
+
         await EnsurePaidBeforeDispatchAsync(delivery, cancellationToken);
 
         var before = delivery.Status;

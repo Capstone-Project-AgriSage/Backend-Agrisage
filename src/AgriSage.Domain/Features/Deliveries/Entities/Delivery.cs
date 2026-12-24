@@ -92,6 +92,9 @@ public sealed class Delivery : SoftDeletableEntity
         IssueStockMovementId = movementId;
     }
 
+    /// <summary>Issued goods are neither handed over nor received back at the store yet.</summary>
+    public bool HasGoodsWithDriver => IssueStockMovementId is not null && StockReturnedAt is null && RemainingBaseQuantity > 0;
+
     public void ConfirmStockReturned(DateTimeOffset at)
     {
         if (IssueStockMovementId is null || StockReturnedAt is not null)
