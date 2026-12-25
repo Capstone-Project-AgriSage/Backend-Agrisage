@@ -89,7 +89,8 @@ public sealed class DiagnosisToAdvisoryEndToEndTests(StaffHttpTests.StaffApiFact
         Assert.Contains(result.GetProperty("treatments").EnumerateArray(), t => t.GetProperty("type").GetString() == "CHEMICAL");
         Assert.Equal(e.StoreProductId, Assert.Single(result.GetProperty("products").EnumerateArray()).GetProperty("storeProductId").GetGuid());
         Assert.DoesNotContain("confidence", confidentJson, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("0.93", confidentJson);
+        // As a JSON number: a timestamp such as 10:30.934919 also contains "0.93".
+        Assert.DoesNotMatch(@"[:\[,]\s*0\.93", confidentJson);
 
         // From the case to the advice for 1 ha: 2 bottles, 2,000,000; the store sees a session that came from the case.
         var advice = await OkAsync(await farmer.PostAsJsonAsync("/api/me/advisory/recommendations",

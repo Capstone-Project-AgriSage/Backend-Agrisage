@@ -113,6 +113,9 @@ Rules:
 - Public catalog (existing `GET /api/catalog/products` and `/products/{id}`), from the ACTIVE walk-in default list
   valid now (`null` if none): each packaging of the detail gets `price` (sale packagings only), each list row gets
   `fromPrice` (lowest price among its ACTIVE sale packagings). Adding fields is non-breaking.
+- A signed-in Farmer (token optional, the route stays public) gets the prices of the list resolved for their customer
+  group instead, the same ones the cart and the order use. `listPrice` (packaging) and `fromListPrice` (list row) then
+  carry the walk-in price when it is higher than theirs; otherwise `null`. A product missing from the group list has no price.
 
 **Price resolution** (real `IPriceResolver`, README §4.1) — F1.1 implements all five steps, including the group
 step, by reading the group tables directly (L3 only builds the screens that fill them):
