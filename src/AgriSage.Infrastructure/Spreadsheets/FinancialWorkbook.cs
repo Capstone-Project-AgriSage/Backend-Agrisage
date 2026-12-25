@@ -69,8 +69,14 @@ public sealed class FinancialWorkbook : IFinancialWorkbook
             Sheet("Hạn mức và dự báo", now, ["Khách hàng", "Hạn mức", "Đang dùng", "Giữ", "Khả dụng", "Lãi dự kiến ngoài sổ"],
                 report.Positions.Select(x => new object[] { x.Customer, x.Limit, x.Used, x.Held, x.Available, x.Projected }));
             Sheet("Vụ thu nợ", now, ["Vụ", "Dư nợ"], report.Seasons.Select(x => new object[] { x.Season, x.Outstanding }));
-            Sheet("Tuổi nợ", now, ["Khách hàng", "Chưa quá hạn", "1–30 ngày", "31–60 ngày", "61–90 ngày", "Trên 90 ngày", "Dư nợ"],
-                report.Aging.Rows.Select(x => new object[] { x.FullName, x.NotDue, x.Days1To30, x.Days31To60, x.Days61To90, x.Over90, x.Total }));
+            Sheet("Tuổi nợ", now, ["Khách hàng", "Chưa quá hạn", "1–30 ngày", "31–60 ngày", "61–90 ngày", "Trên 90 ngày", "Tổng quá hạn", "Dư nợ"],
+                report.Aging.Rows.Select(x => new object[] { x.FullName, x.NotDue, x.Days1To30, x.Days31To60, x.Days61To90, x.Over90, x.Total - x.NotDue, x.Total }));
+            Sheet("Thu hồi nợ", period, ["Phiếu thu", "Ngày thu", "Khách hàng", "Nhóm khi thu", "Phương thức", "Người xác nhận", "Đã thu"],
+                report.Receipts.Select(r => new object[] { r.PaymentNumber, r.Day.ToString("dd/MM/yyyy"), r.FullName,
+                    r.CustomerGroup?.Name ?? "Chưa phân nhóm", r.Method, r.StaffName, r.Amount }));
+            Sheet("Nhóm khách hàng", now, ["Nhóm", "Tổng khách", "Đang nợ", "Dư nợ", "Quá hạn", "Tỷ lệ quá hạn", "Hạn mức"],
+                report.Groups.Select(g => new object[] { g.CustomerGroup?.Name ?? "Chưa phân nhóm", g.Members.Count, g.CustomersWithDebt,
+                    g.Outstanding, g.OverdueAmount, g.Outstanding > 0 ? (g.OverdueAmount / g.Outstanding).ToString("P1") : "—", g.TotalCreditLimit }));
         }
         using var output = new MemoryStream();
         book.SaveAs(output);

@@ -17,7 +17,7 @@ public sealed class FinancialStatementsController(FinancialStatementService serv
     public async Task<IActionResult> Export(string kind, [FromQuery] StatementPeriod period, CancellationToken token)
     {
         if (kind is not ("debt" or "revenue")) return NotFound();
-        var report = await service.ReadAsync(period, token);
+        var report = await service.ReadAsync(period, token, includeDebtSheets: kind == "debt");
         return File(workbook.Export(report, kind == "revenue"),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             $"{kind}-{report.FromDate:yyyyMMdd}-{report.ToDate:yyyyMMdd}.xlsx");

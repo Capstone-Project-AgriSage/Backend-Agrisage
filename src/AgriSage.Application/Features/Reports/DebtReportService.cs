@@ -20,10 +20,20 @@ public sealed record DebtAgingRow(Guid FarmerProfileId, string FullName, string?
     decimal NotDue, decimal Days1To30, decimal Days31To60, decimal Days61To90, decimal Over90, decimal Total);
 public sealed record DebtAgingReportResponse(DateOnly AsOf, IReadOnlyList<DebtAgingRow> Rows, DebtAgingTotals Totals);
 public sealed record DebtCollectionRow(string Key, string Label, int PaymentCount, decimal CollectedAmount);
+public sealed record CollectionReceipt(string PaymentNumber, DateOnly Day, Guid FarmerProfileId, string FullName,
+    CustomerReference? CustomerGroup, string Method, Guid? StaffId, string StaffName, decimal Amount);
 public sealed record DebtCollectionReportResponse(DateOnly FromDate, DateOnly ToDate, string GroupBy,
-    IReadOnlyList<DebtCollectionRow> Rows, DebtCollectionRow Totals);
+    IReadOnlyList<DebtCollectionRow> Rows, DebtCollectionRow Totals)
+{
+    public IReadOnlyList<CollectionReceipt> Receipts { get; init; } = [];
+}
+public sealed record DebtGroupMember(Guid FarmerProfileId, string FullName, CustomerReference? CreditTier,
+    decimal Outstanding, decimal OverdueAmount, decimal CreditLimit);
 public sealed record DebtByGroupRow(CustomerReference? CustomerGroup, int CustomersWithDebt, decimal Outstanding,
-    decimal OverdueAmount, decimal TotalCreditLimit, decimal? Utilization);
+    decimal OverdueAmount, decimal TotalCreditLimit, decimal? Utilization)
+{
+    public IReadOnlyList<DebtGroupMember> Members { get; init; } = [];
+}
 public sealed record DebtByGroupReportResponse(IReadOnlyList<DebtByGroupRow> Rows);
 public interface IDebtReportService
 {
@@ -87,9 +97,10 @@ public sealed class DebtReportService(IAgriSageDbContext db, IDateTimeProvider c
         var rows = await (from t in db.DebtTransactions.AsNoTracking()
                           join a in db.PaymentAllocations.AsNoTracking() on t.PaymentAllocationId equals a.Id
                           join p in db.Payments.AsNoTracking() on a.PaymentId equals p.Id
-                          where p.StoreId == store && t.TransactionType == DebtTransactionType.Payment
+                          join account in db.DebtAccounts.AsNoTracking() on t.DebtAccountId equals account.Id
+                          where account.StoreId == store && p.StoreId == store && t.TransactionType == DebtTransactionType.Payment
                               && t.Status == DebtTransactionStatus.Posted && t.OccurredAt >= start && t.OccurredAt < end
-                          select new { p.Id, p.PaymentMethod, p.ConfirmedBy, t.OccurredAt, Amount = -t.AmountDelta }).ToListAsync(token);
+                          select new { p.Id, p.PaymentNumber, account.FarmerProfileId, account.FarmerProfile.User.FullName, p.PaymentMethod, p.ConfirmedBy, t.OccurredAt, Amount = -t.AmountDelta }).ToListAsync(token);
         var actors = rows.Where(r => r.ConfirmedBy != null).Select(r => r.ConfirmedBy!.Value).Distinct().ToList();
         var names = await db.Users.AsNoTracking().Where(u => actors.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, token);
         var groupBy = request.GroupBy.ToUpperInvariant();
@@ -98,7 +109,27 @@ public sealed class DebtReportService(IAgriSageDbContext db, IDateTimeProvider c
         var grouped = rows.GroupBy(r => Key(r.OccurredAt, r.PaymentMethod, r.ConfirmedBy)).OrderBy(g => g.Key)
             .Select(g => new DebtCollectionRow(g.Key, groupBy == "STAFF" && Guid.TryParse(g.Key, out var id) ? names.GetValueOrDefault(id, g.Key) : g.Key,
                 g.Select(r => r.Id).Distinct().Count(), g.Sum(r => r.Amount))).ToList();
-        return new(from, to, groupBy, grouped, new("TOTAL", "Total", rows.Select(r => r.Id).Distinct().Count(), rows.Sum(r => r.Amount)));
+        var customers = rows.Select(r => r.FarmerProfileId).Distinct().ToList();
+        var fallback = await db.CustomerGroups.AsNoTracking().Where(g => g.StoreId == store && g.IsDefault)
+            .Select(g => new CustomerReference(g.Id, g.Code, g.Name)).FirstOrDefaultAsync(token);
+        var history = (await db.CustomerGroupAssignments.AsNoTracking()
+            .Where(a => customers.Contains(a.FarmerProfileId) && a.CustomerGroup.StoreId == store
+                && a.EffectiveFrom < end && (a.EffectiveTo == null || a.EffectiveTo > start))
+            .OrderByDescending(a => a.EffectiveFrom)
+            .Select(a => new { a.FarmerProfileId, a.EffectiveFrom, a.EffectiveTo,
+                Group = new CustomerReference(a.CustomerGroup.Id, a.CustomerGroup.Code, a.CustomerGroup.Name) })
+            .ToListAsync(token)).ToLookup(a => a.FarmerProfileId);
+        var receipts = rows.GroupBy(r => r.Id).Select(g =>
+        {
+            var r = g.MinBy(x => x.OccurredAt)!;
+            var group = history[r.FarmerProfileId].FirstOrDefault(a => a.EffectiveFrom <= r.OccurredAt
+                && (a.EffectiveTo == null || a.EffectiveTo > r.OccurredAt))?.Group ?? fallback;
+            return new CollectionReceipt(r.PaymentNumber, BusinessCalendar.Today(r.OccurredAt), r.FarmerProfileId,
+                r.FullName, group, PaymentText.Format(r.PaymentMethod), r.ConfirmedBy,
+                r.ConfirmedBy is Guid actor ? names.GetValueOrDefault(actor, "—") : "payOS", g.Sum(x => x.Amount));
+        }).OrderBy(r => r.Day).ThenBy(r => r.PaymentNumber).ToList();
+        return new(from, to, groupBy, grouped, new("TOTAL", "Total", receipts.Count, rows.Sum(r => r.Amount)))
+        { Receipts = receipts };
     }
 
     public async Task<DebtByGroupReportResponse> GroupsAsync(CancellationToken token)
@@ -107,18 +138,28 @@ public sealed class DebtReportService(IAgriSageDbContext db, IDateTimeProvider c
         var now = clock.UtcNow; var today = BusinessCalendar.Today(now);
         var groups = await CustomerGroupsAsync(store, now, token);
         var profiles = await db.FarmerCreditProfiles.AsNoTracking().Where(p => p.StoreId == store)
-            .Select(p => new { p.FarmerProfileId, p.CreditLimit }).ToListAsync(token);
+            .Select(p => new { p.FarmerProfileId, p.CreditLimit, Tier = p.CreditTier == null ? null :
+                new CustomerReference(p.CreditTier.Id, p.CreditTier.Code, p.CreditTier.Name) })
+            .ToDictionaryAsync(p => p.FarmerProfileId, token);
         var debts = await db.DebtAccounts.AsNoTracking().Where(a => a.StoreId == store)
             .Select(a => new { a.FarmerProfileId, a.CurrentBalance, Overdue = db.DebtEntries.Where(e => e.DebtAccountId == a.Id && e.DueDate < today)
-                .Sum(e => (decimal?)e.OutstandingAmount) ?? 0m }).ToListAsync(token);
-        var rows = debts.Select(d => d.FarmerProfileId).Union(profiles.Select(p => p.FarmerProfileId))
-            .GroupBy(id => groups.GetValueOrDefault(id)?.Id).Select(g =>
+                .Sum(e => (decimal?)e.OutstandingAmount) ?? 0m }).ToDictionaryAsync(a => a.FarmerProfileId, token);
+        var customers = await db.FarmerProfiles.AsNoTracking().Select(f => new { f.Id, f.User.FullName }).ToListAsync(token);
+        var rows = customers.GroupBy(c => groups.GetValueOrDefault(c.Id)?.Id).Select(g =>
+        {
+            var members = g.Select(c =>
             {
-                var ids = g.ToHashSet(); var outstanding = debts.Where(d => ids.Contains(d.FarmerProfileId)).Sum(d => d.CurrentBalance);
-                var limit = profiles.Where(p => ids.Contains(p.FarmerProfileId)).Sum(p => p.CreditLimit);
-                return new DebtByGroupRow(groups.GetValueOrDefault(g.First()), debts.Count(d => ids.Contains(d.FarmerProfileId) && d.CurrentBalance > 0),
-                    outstanding, debts.Where(d => ids.Contains(d.FarmerProfileId)).Sum(d => d.Overdue), limit, limit > 0 ? outstanding / limit : null);
-            }).OrderByDescending(r => r.Outstanding).ToList();
+                var profile = profiles.GetValueOrDefault(c.Id);
+                var debt = debts.GetValueOrDefault(c.Id);
+                return new DebtGroupMember(c.Id, c.FullName, profile?.Tier, debt?.CurrentBalance ?? 0,
+                    debt?.Overdue ?? 0, profile?.CreditLimit ?? 0);
+            }).ToList();
+            var outstanding = members.Sum(m => m.Outstanding);
+            var limit = members.Sum(m => m.CreditLimit);
+            return new DebtByGroupRow(groups.GetValueOrDefault(g.First().Id), members.Count(m => m.Outstanding > 0),
+                outstanding, members.Sum(m => m.OverdueAmount), limit, limit > 0 ? outstanding / limit : null)
+            { Members = members };
+        }).OrderByDescending(r => r.Outstanding).ToList();
         return new(rows);
     }
 

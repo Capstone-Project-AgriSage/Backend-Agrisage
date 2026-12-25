@@ -447,6 +447,8 @@ delta) with unit tests.
 | GET | `/api/reports/debt-collections` | `fromDate`, `toDate` (≤ 366 days), `groupBy` = `DAY` (default) \| `METHOD` \| `STAFF` | `200 DebtCollectionReportResponse` |
 | GET | `/api/reports/debt-by-customer-group` | — | `200 DebtByGroupReportResponse` |
 
+Collection reports include receipts per payment with business date, customer, method, confirmer and group at payment time. Group rows include members with actual credit tier, outstanding, overdue and credit limit.
+
 `DebtAgingReportResponse`:
 
 ```json

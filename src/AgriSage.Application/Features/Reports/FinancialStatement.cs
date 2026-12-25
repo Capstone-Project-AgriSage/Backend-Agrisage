@@ -26,6 +26,8 @@ public sealed record FinancialStatement(DateOnly FromDate, DateOnly ToDate, Date
     IReadOnlyList<CreditPosition> Positions, IReadOnlyList<StatementSeason> Seasons, DebtAgingReportResponse Aging,
     SalesReportResponse Sales, PaymentReportResponse Cash)
 {
+    public IReadOnlyList<DebtByGroupRow> Groups { get; init; } = [];
+    public IReadOnlyList<CollectionReceipt> Receipts { get; init; } = [];
     public decimal Projected => Positions.Sum(x => x.Projected);
     public decimal BeforeDiscount => Sales.Totals.FulfilledValue + Sales.Totals.Discount;
 }
@@ -38,7 +40,7 @@ public interface IFinancialWorkbook
 public sealed class FinancialStatementService(IAgriSageDbContext db, IDateTimeProvider clock, ISalesReportService sales,
     IOperationalReportService payments, IDebtReportService debt)
 {
-    public async Task<FinancialStatement> ReadAsync(StatementPeriod period, CancellationToken token)
+    public async Task<FinancialStatement> ReadAsync(StatementPeriod period, CancellationToken token, bool includeDebtSheets = false)
     {
         await using var snapshot = await db.BeginSnapshotReadAsync(token);
         var store = await ActiveStore.GetIdAsync(db, token);
@@ -115,7 +117,13 @@ public sealed class FinancialStatementService(IAgriSageDbContext db, IDateTimePr
         var aging = await debt.AgingAsync(new(), token);
         var sale = await sales.GetAsync(new() { FromDate = from, ToDate = to }, token);
         var cash = await payments.PaymentsAsync(new() { FromDate = from, ToDate = to, GroupBy = "METHOD" }, token);
+        var report = new FinancialStatement(from, to, today, rows, total, positions, seasons, aging, sale, cash);
+        if (includeDebtSheets)
+        {
+            var collections = await debt.CollectionsAsync(new() { FromDate = from, ToDate = to }, token);
+            report = report with { Groups = (await debt.GroupsAsync(token)).Rows, Receipts = collections.Receipts };
+        }
         await snapshot.CommitAsync(token);
-        return new(from, to, today, rows, total, positions, seasons, aging, sale, cash);
+        return report;
     }
 }
