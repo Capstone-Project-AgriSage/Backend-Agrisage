@@ -10,7 +10,7 @@ public class PriceListValidatorTests
     private static PriceListItemInput Line(decimal price = 250_000m) => new(Guid.NewGuid(), Guid.NewGuid(), price);
 
     [Fact]
-    public void A_price_list_needs_a_code_a_name_and_an_end_after_its_start()
+    public void A_price_list_needs_a_name_and_an_end_after_its_start()
     {
         var validator = new PriceListRequestValidator();
 
@@ -18,7 +18,8 @@ public class PriceListValidatorTests
         Assert.True(validator.Validate(new PriceListRequest("RETAIL", "Giá lẻ", From, From.AddMonths(6))).IsValid);
 
         var errors = validator.Validate(new PriceListRequest("", " ", From, From)).Errors.Select(e => e.PropertyName).ToList();
-        Assert.Contains("Code", errors);
+        Assert.DoesNotContain("Code", errors);
+        Assert.True(validator.Validate(new PriceListRequest(null, "Giá lẻ", From)).IsValid);
         Assert.Contains("Name", errors);
         Assert.Contains("EffectiveTo", errors);
         Assert.False(validator.Validate(new PriceListRequest(new string('C', 51), "Giá", From)).IsValid);

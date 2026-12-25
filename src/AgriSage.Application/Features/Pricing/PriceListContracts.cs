@@ -4,7 +4,7 @@ namespace AgriSage.Application.Features.Pricing;
 
 // FLOW_1 §3. A new list starts DRAFT; the code is immutable after creation.
 public sealed record PriceListRequest(
-    string Code,
+    string? Code,
     string Name,
     DateTimeOffset EffectiveFrom,
     DateTimeOffset? EffectiveTo = null,

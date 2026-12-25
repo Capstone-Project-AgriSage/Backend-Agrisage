@@ -3,6 +3,7 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Permissions;
+using AgriSage.Application.Features.Products;
 using AgriSage.Domain.Features.Pricing.Entities;
 using AgriSage.Domain.Features.Pricing.Enums;
 using AgriSage.Domain.Features.Products.Enums;
@@ -25,8 +26,21 @@ public sealed class PriceListService(
     public async Task<PriceListResponse> CreateAsync(PriceListRequest request, CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
-        var code = request.Code.Trim();
-        await EnsureCodeIsFreeAsync(storeId, code, cancellationToken);
+        await using var transaction = await BeginPricingWriteAsync(cancellationToken);
+        var code = Texts.Clean(request.Code);
+        if (code is null)
+        {
+            var basis = CatalogCodes.Base(request.Name, "BG", 50);
+            var lower = basis.ToLowerInvariant();
+            var taken = await context.PriceLists.IgnoreQueryFilters()
+                .Where(x => x.StoreId == storeId && x.Code.ToLower().StartsWith(lower))
+                .Select(x => x.Code).ToListAsync(cancellationToken);
+            code = CatalogCodes.FirstFree(basis, taken);
+        }
+        else
+        {
+            await EnsureCodeIsFreeAsync(storeId, code, cancellationToken);
+        }
 
         var list = new PriceList(
             storeId, code, request.Name.Trim(), request.EffectiveFrom, request.EffectiveTo, request.IsWalkInDefault,
@@ -34,6 +48,7 @@ public sealed class PriceListService(
         context.PriceLists.Add(list);
         audit.Record("PRICE_LIST_CREATED", EntityType, list.Id, storeId, newValues: Snapshot(list));
         await SaveAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
 
         return await GetAsync(list.Id, cancellationToken);
     }

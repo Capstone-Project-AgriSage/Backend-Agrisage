@@ -2,6 +2,7 @@ using AgriSage.Application.Common;
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
+using AgriSage.Application.Features.Products;
 using AgriSage.Domain.Features.Customers.Entities;
 using AgriSage.Domain.Features.Pricing.Entities;
 using AgriSage.Domain.Features.Pricing.Enums;
@@ -45,8 +46,17 @@ public sealed class CustomerGroupService(IAgriSageDbContext context, IDateTimePr
         var store = await ActiveStore.GetIdAsync(context, token);
         await using var transaction = await context.BeginTransactionAsync(token);
         await locks.LockStoreAsync(store, token);
-        var code = request.Code.Trim();
-        if (await context.CustomerGroups.IgnoreQueryFilters().AnyAsync(g => g.StoreId == store && g.Code.ToLower() == code.ToLower(), token))
+        var code = Texts.Clean(request.Code);
+        if (code is null)
+        {
+            var basis = CatalogCodes.Base(request.Name, "NKH", 30);
+            var lower = basis.ToLowerInvariant();
+            var taken = await context.CustomerGroups.IgnoreQueryFilters()
+                .Where(x => x.StoreId == store && x.Code.ToLower().StartsWith(lower))
+                .Select(x => x.Code).ToListAsync(token);
+            code = CatalogCodes.FirstFree(basis, taken);
+        }
+        else if (await context.CustomerGroups.IgnoreQueryFilters().AnyAsync(g => g.StoreId == store && g.Code.ToLower() == code.ToLower(), token))
             throw new ConflictException("Customer group code already exists.");
         var group = new CustomerGroup(store, code, request.Name.Trim(), Texts.Clean(request.Description), request.Priority);
         context.CustomerGroups.Add(group);

@@ -7,7 +7,7 @@ public sealed class CustomerGroupRequestValidator : AbstractValidator<CustomerGr
 {
     public CustomerGroupRequestValidator()
     {
-        RuleFor(r => r.Code).NotEmpty().MaximumLength(30);
+        RuleFor(r => r.Code).MaximumLength(30);
         RuleFor(r => r.Name).NotEmpty().MaximumLength(100);
         RuleFor(r => r.Description).MaximumLength(500);
     }

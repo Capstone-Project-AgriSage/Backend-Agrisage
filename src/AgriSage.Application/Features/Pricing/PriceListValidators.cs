@@ -9,7 +9,7 @@ public sealed class PriceListRequestValidator : AbstractValidator<PriceListReque
 {
     public PriceListRequestValidator()
     {
-        RuleFor(r => r.Code).NotEmpty().MaximumLength(50);
+        RuleFor(r => r.Code).MaximumLength(50);
         RuleFor(r => r.Name).NotEmpty().MaximumLength(150);
         RuleFor(r => r.Description).MaximumLength(500);
         RuleFor(r => r.EffectiveTo).GreaterThan(r => r.EffectiveFrom).When(r => r.EffectiveTo is not null)

@@ -20,7 +20,7 @@ public sealed record CreditReservationResponse(Guid Id, Guid OrderId, string Ord
 // A tier's own interest rates, percent a month (2026-12-18). A null rate uses the store's; 0 charges none.
 public sealed record CreditTierInterestRates(decimal? MonthlyInterestRate = null, decimal? OverdueMonthlyRate = null);
 public sealed record TierRestrictions(int[]? Months, int? StaffExtensions, bool UseStoreFreeMonths);
-public sealed record CreditTierRequest(string Code, string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null,
+public sealed record CreditTierRequest(string? Code, string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null,
     int InterestFreeMonths = CreditTerms.DefaultInterestFreeMonths, CreditTierInterestRates? InterestRates = null, TierRestrictions? Restrictions = null, string? Reason = null);
 // A client that omits InterestFreeMonths or InterestRates keeps the saved value.
 public sealed record UpdateCreditTierRequest(string Name, decimal DefaultCreditLimit, int DefaultPaymentTermDays, string? Description = null,

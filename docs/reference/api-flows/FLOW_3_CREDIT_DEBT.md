@@ -198,7 +198,7 @@ The additive customer directory, staff creation/editing and customer history con
 |---|---|---|---|---|
 | GET | `/api/customer-groups` | Operate | query: `isActive`, `search`, `page`, `pageSize` | `200 PagedResult<CustomerGroupResponse>` |
 | GET | `/api/customer-groups/{id}` | Operate | — | `200 CustomerGroupResponse` |
-| POST | `/api/customer-groups` | Manage | `{ code, name, description?, priority }` | `201 CustomerGroupResponse` |
+| POST | `/api/customer-groups` | Manage | `{ code?, name, description?, priority }` | `201 CustomerGroupResponse` |
 | PUT | `/api/customer-groups/{id}` | Manage | `{ name, description?, priority }` | `200 CustomerGroupResponse` |
 | POST | `/api/customer-groups/{id}/activate` | Manage | — | `200` |
 | POST | `/api/customer-groups/{id}/deactivate` | Manage | — | `200` |
@@ -208,6 +208,8 @@ The additive customer directory, staff creation/editing and customer history con
 | GET | `/api/customers/{farmerProfileId}/group-history` | Operate | — | `200 GroupAssignmentResponse[]` |
 | PUT | `/api/customer-groups/{id}/price-list` | Manage | `{ priceListId, effectiveFrom? }` | `200 CustomerGroupResponse` |
 | GET | `/api/customer-groups/{id}/price-lists` | Operate | — | `200 GroupPriceListResponse[]` (history) |
+
+For customer groups and credit tiers: On creation, omit `code` to generate it from the name (uppercase, unaccented, hyphenated; duplicates get -2, -3, … within the store). Existing codes remain unchanged.
 
 `CustomerGroupResponse`: `id, code, name, description, priority, isDefault, isActive, memberCount,
 currentPriceList {id, code, name} | null, defaultCreditTier {id, code, name} | null (F3.2), createdAt`.
@@ -244,7 +246,7 @@ Needs the migration `CustomerGroupDefaultCreditTier` (task F0.2, design §35.20)
 | Method | Route | Roles | Body |
 |---|---|---|---|
 | GET | `/api/credit-tiers` (+ `/{id}`) | Operate | query: `isActive`, `search`, paging |
-| POST | `/api/credit-tiers` | Manage | `{ code, name, description?, defaultCreditLimit, defaultPaymentTermDays, interestFreeMonths? }` |
+| POST | `/api/credit-tiers` | Manage | `{ code?, name, description?, defaultCreditLimit, defaultPaymentTermDays, interestFreeMonths? }` |
 | PUT | `/api/credit-tiers/{id}` | Manage | same without `code` |
 | POST | `/api/credit-tiers/{id}/activate`, `/deactivate` | Manage | — |
 

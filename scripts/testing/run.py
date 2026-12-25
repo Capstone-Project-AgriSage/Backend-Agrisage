@@ -156,10 +156,6 @@ def local_environment(workspace):
         if key.startswith(('AGRISAGE_', 'Database__', 'ConnectionStrings__', 'UI_SOURCE_ANCHOR')) or key in ('SCREENSHOTS','SHOTS','LIVE_API'):
             env.pop(key)
     env.update(Redis__Enabled='false', Redis__RequireLoopback='true', DOTNET_CLI_TELEMETRY_OPTOUT='1')
-    sdk = workspace/'.tools/dotnet-10.0.405'
-    if sdk.exists():
-        env['DOTNET_ROOT'] = str(sdk)
-        env['PATH'] = str(sdk)+os.pathsep+env.get('PATH','')
     env['PYTHONIOENCODING'] = 'utf-8'
     return env
 
