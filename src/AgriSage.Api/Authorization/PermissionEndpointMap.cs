@@ -275,6 +275,7 @@ public static class PermissionEndpointMap
         ["Inventory.ExpireDueLots"] = "INVENTORY.EXPIRE_DUE_LOTS",
         ["Inventory.ListLots"] = "INVENTORY.READ",
         ["Inventory.GetLot"] = "INVENTORY.READ",
+        ["Inventory.TraceLot"] = "INVENTORY.READ",
         ["Inventory.ChangeLotStatus"] = "INVENTORY.CHANGE_LOT_STATUS",
         ["Inventory.ListMovements"] = "INVENTORY.READ",
         ["Inventory.GetMovement"] = "INVENTORY.READ",

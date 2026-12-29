@@ -267,6 +267,24 @@ minStockLevelBase | null`.
   reservation/sale check already refuses expired lots by date, so the endpoint only aligns the status for screens
   and reports; a reservation on such a lot must be moved (pickup with another lot, delivery `ChangeLots`).
 
+### 3.1 Lot trace (2026-12-29)
+
+| Method | Route | Roles | Query | Response |
+|---|---|---|---|---|
+| GET | `/api/inventory/lots/{id}/trace` | Operate + INVENTORY.READ + ORDERS.READ | `holdingOnly?`, `page`, `pageSize` | `200 LotTraceResponse` |
+
+Answers "where did this lot come from, who has it now" when a supplier or a customer reports a bad lot. Read only, from the
+stock ledger; base units. `LotTraceResponse`: `lot` (`InventoryLotResponse`), `baseUnit`, `totals`, `receipts[]` (receipt,
+supplier with phone, quantity left by that receipt), `orders` (paged, newest first: order, customer snapshot with phone,
+`issued`, `returned`, `inDelivery`, `withCustomer`).
+
+- `onHand = received − issued + restocked + adjusted + unrecorded`. `unrecorded` is stock entered without a movement.
+- `withCustomers = issued − restocked − writtenOffReturns − inDelivery`: goods taken back without going into stock again
+  (STORE_FAULT) and goods still on the truck are not with a customer.
+- `holdingOnly=true` keeps the orders with `withCustomer > 0`. `totals` always cover the whole lot.
+- 403 without ORDERS.READ, because the answer names customers. 404 for a lot of another store. Blocking the lot stays
+  `POST /lots/{id}/status`.
+
 ---
 
 ## 4. F4.2 — Stocktake and manual adjustments
