@@ -3,6 +3,7 @@ using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Application.Common.Models;
 using AgriSage.Application.Features.Customers;
+using AgriSage.Application.Features.Products;
 using AgriSage.Domain.Features.Credit.Entities;
 using AgriSage.Domain.Features.Credit.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -166,8 +167,17 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
         var store = await ActiveStore.GetIdAsync(context, token);
         await using var tx = await context.BeginTransactionAsync(token);
         await locks.LockStoreAsync(store, token);
-        var code = request.Code.Trim();
-        if (await context.CreditTiers.IgnoreQueryFilters().AnyAsync(t => t.StoreId == store && t.Code.ToLower() == code.ToLower(), token))
+        var code = Texts.Clean(request.Code);
+        if (code is null)
+        {
+            var basis = CatalogCodes.Base(request.Name, "HTD", 30);
+            var lower = basis.ToLowerInvariant();
+            var taken = await context.CreditTiers.IgnoreQueryFilters()
+                .Where(x => x.StoreId == store && x.Code.ToLower().StartsWith(lower))
+                .Select(x => x.Code).ToListAsync(token);
+            code = CatalogCodes.FirstFree(basis, taken);
+        }
+        else if (await context.CreditTiers.IgnoreQueryFilters().AnyAsync(t => t.StoreId == store && t.Code.ToLower() == code.ToLower(), token))
             throw new ConflictException("Credit tier code already exists.");
         var tier = new CreditTier(store, code, request.Name.Trim(), request.DefaultCreditLimit, request.DefaultPaymentTermDays, Texts.Clean(request.Description),
             request.InterestFreeMonths);

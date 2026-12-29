@@ -20,6 +20,30 @@ public sealed class CatalogPricingCounterSaleEndToEndTests(StaffHttpTests.StaffA
     : IClassFixture<StaffHttpTests.StaffApiFactory>
 {
     [CreditDbFact]
+    public async Task Policy_codes_are_generated_without_accents_and_reserved_per_store_and_catalog()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var e = await CreditTestDatabase.StartAsync(token);
+        await using var host = Start(factory, e);
+        using var owner = await host.ClientAsync(e.User.UserId!.Value, "STORE_OWNER", token);
+        const string name = "Đại lý miền Tây";
+        foreach (var (url, payload) in new (string, object)[]
+        {
+            ("/api/customer-groups", new { name, priority = 2 }),
+            ("/api/credit-tiers", new { name, defaultCreditLimit = 1000000, defaultPaymentTermDays = 30, reason = "Thiết lập hạng" }),
+            ("/api/price-lists", new { name, effectiveFrom = DateTimeOffset.UtcNow }),
+        })
+        {
+            var first = await OkAsync(await owner.PostAsJsonAsync(url, payload, token), token);
+            Assert.Equal("DAI-LY-MIEN-TAY", first.GetProperty("code").GetString());
+            Assert.NotEqual(Guid.Empty, Id(first));
+        }
+        var second = await OkAsync(await owner.PostAsJsonAsync("/api/customer-groups",
+            new { name = "Dai ly mien Tay", priority = 3 }, token), token);
+        Assert.Equal("DAI-LY-MIEN-TAY-2", second.GetProperty("code").GetString());
+    }
+
+    [CreditDbFact]
     public async Task A_new_product_is_priced_per_group_and_sold_at_the_counter_from_its_lot()
     {
         var token = TestContext.Current.CancellationToken;

@@ -43,7 +43,7 @@ public sealed class CreditTierRequestValidator : AbstractValidator<CreditTierReq
 
     public CreditTierRequestValidator()
     {
-        RuleFor(r => r.Code).NotEmpty().MaximumLength(30);
+        RuleFor(r => r.Code).MaximumLength(30);
         RuleFor(r => r.Name).NotEmpty().MaximumLength(100);
         RuleFor(r => r.Description).MaximumLength(500);
         RuleFor(r => r.DefaultCreditLimit).Must(CreditMoney.Valid).WithMessage(CreditMoney.Message);

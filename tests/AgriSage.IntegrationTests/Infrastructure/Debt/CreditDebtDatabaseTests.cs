@@ -269,7 +269,12 @@ public sealed class CreditDebtDatabaseTests
         Assert.Equal(3_000_000, (await reports.AgingAsync(new(), Token)).Totals.Days1To30);
         var collection = await reports.CollectionsAsync(new() { FromDate = firstDay, ToDate = BusinessCalendar.Today(e.Clock.UtcNow), GroupBy = "METHOD" }, Token);
         Assert.Equal(2_000_000, collection.Totals.CollectedAmount); Assert.Equal("CASH", Assert.Single(collection.Rows).Key);
-        Assert.Equal(3_000_000, Assert.Single((await reports.GroupsAsync(Token)).Rows).Outstanding);
+        var receipt = Assert.Single(collection.Receipts);
+        Assert.Equal(e.FarmerId, receipt.FarmerProfileId);
+        Assert.Equal(collection.Totals.CollectedAmount, receipt.Amount);
+        var group = Assert.Single((await reports.GroupsAsync(Token)).Rows, r => r.Outstanding > 0);
+        Assert.Equal(3_000_000, group.Outstanding);
+        Assert.Equal(group.Outstanding, group.Members.Single(m => m.FarmerProfileId == e.FarmerId).Outstanding);
     }
     [CreditDbFact]
     public async Task Return_adjustment_reduces_debt_and_retries_preserve_original()

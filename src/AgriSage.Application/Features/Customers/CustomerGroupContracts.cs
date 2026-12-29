@@ -2,7 +2,7 @@ using AgriSage.Application.Common.Models;
 
 namespace AgriSage.Application.Features.Customers;
 
-public sealed record CustomerGroupRequest(string Code, string Name, string? Description = null, int Priority = 0);
+public sealed record CustomerGroupRequest(string? Code, string Name, string? Description = null, int Priority = 0);
 public sealed record UpdateCustomerGroupRequest(string Name, string? Description = null, int Priority = 0);
 public sealed record GroupCreditTierRequest(Guid? CreditTierId);
 public sealed record GroupPriceListRequest(Guid PriceListId, DateTimeOffset? EffectiveFrom = null);

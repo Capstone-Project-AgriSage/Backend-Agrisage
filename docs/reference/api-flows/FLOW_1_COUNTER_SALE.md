@@ -76,7 +76,9 @@ Milestone **M1** = F1.1–F1.3 merged; **M2** = F1.4–F1.5 merged (README §6).
 The group ↔ price list routes (`PUT /api/customer-groups/{id}/price-list`, `GET /api/customer-groups/{id}/price-lists`)
 belong to L3 (FLOW_3 §3).
 
-`PriceListRequest`: `{ code, name, description?, effectiveFrom, effectiveTo?, isWalkInDefault }`.
+On creation, omit `code` to generate it from the name (uppercase, unaccented, hyphenated; duplicates get -2, -3, … within the store). Existing codes remain unchanged.
+
+`PriceListRequest`: `{ code?, name, description?, effectiveFrom, effectiveTo?, isWalkInDefault }`.
 
 `PriceListResponse`: `id, code, name, description, effectiveFrom, effectiveTo, isWalkInDefault, status,
 itemCount, groups [{id, code, name}], createdAt`.
