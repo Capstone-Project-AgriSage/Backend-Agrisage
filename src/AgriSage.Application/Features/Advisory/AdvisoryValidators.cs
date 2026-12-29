@@ -37,6 +37,21 @@ public sealed class RecommendationRequestValidator : AbstractValidator<AdvisoryR
     }
 }
 
+public sealed class StoreAdvisoryRequestValidator : AbstractValidator<StoreAdvisoryRequest>
+{
+    public StoreAdvisoryRequestValidator()
+    {
+        RuleFor(r => r.DiseaseId).NotEmpty();
+        RuleFor(r => r.FarmerProfileId).NotEqual(Guid.Empty).When(r => r.FarmerProfileId is not null);
+        RuleFor(r => r.AreaSqm).GreaterThan(0).LessThanOrEqualTo(AdvisorySession.MaxAreaSqm).When(r => r.AreaSqm is not null)
+            .WithMessage($"The area must be greater than zero and at most {AdvisorySession.MaxAreaSqm:0} square metres.");
+        RuleFor(r => r.GrowthStage).Must(stage => EnumText.TryParse<GrowthStage>(stage, out _))
+            .When(r => !string.IsNullOrWhiteSpace(r.GrowthStage))
+            .WithMessage("GrowthStage must be SEEDLING, TILLERING, BOOTING, HEADING or RIPENING.");
+        RuleFor(r => r.QueryText).MaximumLength(200);
+    }
+}
+
 public sealed class CreateDiseaseProductRequestValidator : AbstractValidator<CreateDiseaseProductRequest>
 {
     public CreateDiseaseProductRequestValidator()

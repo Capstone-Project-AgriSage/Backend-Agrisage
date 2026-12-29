@@ -209,6 +209,7 @@ public static class DependencyInjection
         services.AddScoped<AdvisoryEngine>();
         services.AddScoped<IMyAdvisoryService, MyAdvisoryService>();
         services.AddScoped<IDiseaseProductService, DiseaseProductService>();
+        services.AddScoped<IStoreAdvisoryService, StoreAdvisoryService>();
         services.AddScoped<IAdvisorySessionService, AdvisorySessionService>();
 
         // Further feature application services are registered here by later tasks.

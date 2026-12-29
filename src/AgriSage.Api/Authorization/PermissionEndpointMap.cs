@@ -497,6 +497,8 @@ public static class PermissionEndpointMap
         ["DiseaseProducts.Update"] = "DISEASE_PRODUCTS.UPDATE",
         ["DiseaseProducts.Approve"] = "DISEASE_PRODUCTS.APPROVE",
         ["DiseaseProducts.Delete"] = "DISEASE_PRODUCTS.DEACTIVATE",
+        ["StoreAdvisory.Problems"] = "COUNTER_SALES.PREVIEW",
+        ["StoreAdvisory.Recommend"] = "COUNTER_SALES.PREVIEW",
         ["AdvisorySessions.List"] = "ADVISORY_SESSIONS.READ",
     };
     public static string? CodeFor(ControllerActionDescriptor action) => Codes.GetValueOrDefault(action.ControllerName + "." + action.ActionName);
