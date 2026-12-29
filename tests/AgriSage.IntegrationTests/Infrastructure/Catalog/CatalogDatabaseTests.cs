@@ -1,5 +1,6 @@
 using AgriSage.Application.Common.Exceptions;
 using AgriSage.Application.Common;
+using AgriSage.Application.Features.Pricing;
 using AgriSage.Application.Features.Products.Dtos.Requests;
 using AgriSage.Application.Features.Products.Dtos.Responses;
 using AgriSage.Application.Features.Products.Services;
@@ -37,7 +38,7 @@ public class CatalogDatabaseTests
             Units = new UnitService(context, errors);
             Products = new ProductService(context, errors);
             StoreProducts = new StoreProductService(context, errors);
-            Catalog = new CatalogService(context, new DateTimeProvider());
+            Catalog = new CatalogService(context, new DateTimeProvider(), new PriceResolver(context), new RealDb.MutableUser());
         }
 
         public AgriSageDbContext Context { get; }

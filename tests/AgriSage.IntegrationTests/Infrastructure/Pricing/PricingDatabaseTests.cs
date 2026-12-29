@@ -42,7 +42,7 @@ public class PricingDatabaseTests
             Categories = new CategoryService(context, errors);
             Products = new ProductService(context, errors);
             StoreProducts = new StoreProductService(context, errors);
-            Catalog = new CatalogService(context, clock);
+            Catalog = new CatalogService(context, clock, new PriceResolver(context), Visitor);
             PriceLists = new PriceListService(context, clock, errors, new AuditTrail(context, user, clock));
             Resolver = new PriceResolver(context);
         }
@@ -56,6 +56,9 @@ public class PricingDatabaseTests
         public StoreProductService StoreProducts { get; }
 
         public CatalogService Catalog { get; }
+
+        // Who reads the public catalog; nobody is signed in at first.
+        public RealDb.MutableUser Visitor { get; } = new();
 
         public PriceListService PriceLists { get; }
 
@@ -424,5 +427,54 @@ public class PricingDatabaseTests
 
         await env.PriceLists.DeactivateAsync(walkIn.Id, Token);
         Assert.Null((await RowAsync()).FromPrice);
+    }
+
+    [RealDbFact]
+    public async Task A_signed_in_farmer_sees_the_catalog_prices_of_their_group()
+    {
+        await using var session = await RealDb.Session.StartAsync();
+        await using var env = await PrepareAsync(session);
+        var priced = await NewProductAsync(env);
+        var walkIn = await NewListAsync(env, walkIn: true);
+        await env.PriceLists.UpsertItemsAsync(walkIn.Id, new UpsertPriceListItemsRequest([
+            new PriceListItemInput(priced.StoreProductId, priced.BottleId, 10_000m),
+            new PriceListItemInput(priced.StoreProductId, priced.BoxId, 55_000m)]), Token);
+        var group = await NewGroupAsync(env);
+        var groupList = await NewListAsync(env);
+        await env.PriceLists.UpsertItemsAsync(groupList.Id, new UpsertPriceListItemsRequest([
+            new PriceListItemInput(priced.StoreProductId, priced.BottleId, 10_000m),
+            new PriceListItemInput(priced.StoreProductId, priced.BoxId, 52_000m)]), Token);
+        await LinkAsync(env, group, groupList.Id, Now.AddMinutes(-5));
+        var farmer = await NewFarmerAsync(env);
+        async Task<PublicPackaging> PackAsync(Guid id) =>
+            (await env.Catalog.GetProductAsync(priced.StoreProductId, Token)).Packagings.Single(p => p.Id == id);
+        async Task<PublicProductListItem> RowAsync() => Assert.Single(
+            (await env.Catalog.GetProductsAsync(new CatalogProductListRequest { Search = priced.Product.Sku }, Token)).Items);
+
+        // A visitor, a staff member and a Farmer without a group list all see the walk-in prices and no comparison.
+        var farmerUser = await env.Context.FarmerProfiles.Where(f => f.Id == farmer).Select(f => f.UserId).SingleAsync(Token);
+        foreach (var reader in new Guid?[] { null, env.Actor.Id, farmerUser })
+        {
+            env.Visitor.UserId = reader;
+            Assert.Equal((55_000m, null), ((await PackAsync(priced.BoxId)).Price, (await PackAsync(priced.BoxId)).ListPrice));
+            Assert.Equal((10_000m, null), ((await RowAsync()).FromPrice, (await RowAsync()).FromListPrice));
+        }
+
+        // In the group: the group price with the walk-in price beside it, only where they differ.
+        env.Context.CustomerGroupAssignments.Add(new CustomerGroupAssignment(farmer, group.Id, Now.AddMinutes(-5), env.Actor.Id));
+        await env.Context.SaveChangesAsync(Token);
+        var box = await PackAsync(priced.BoxId);
+        Assert.Equal((52_000m, 55_000m), (box.Price, box.ListPrice));
+        Assert.Null((await PackAsync(priced.BottleId)).ListPrice);
+        Assert.Null((await RowAsync()).FromListPrice);
+
+        await env.PriceLists.UpsertItemsAsync(
+            groupList.Id, new UpsertPriceListItemsRequest([new PriceListItemInput(priced.StoreProductId, priced.BottleId, 9_500m)]), Token);
+        Assert.Equal((9_500m, 10_000m), ((await RowAsync()).FromPrice, (await RowAsync()).FromListPrice));
+
+        // The catalog shows what the order will charge.
+        var context = await env.Resolver.GetContextAsync(farmer, Now, Token);
+        var charged = await env.Resolver.GetPricesAsync(context.PriceListId, [new PriceLine(priced.StoreProductId, priced.BoxId)], Token);
+        Assert.Equal(box.Price, Assert.Single(charged).Value);
     }
 }

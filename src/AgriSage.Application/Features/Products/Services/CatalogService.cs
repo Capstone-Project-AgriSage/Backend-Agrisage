@@ -7,6 +7,7 @@ using AgriSage.Application.Features.Products.Dtos.Responses;
 using AgriSage.Application.Features.Pricing;
 using AgriSage.Application.Features.Products.Interfaces;
 using AgriSage.Application.Features.Orders;
+using AgriSage.Domain.Features.Identity.Enums;
 using AgriSage.Domain.Features.Products.Entities;
 using AgriSage.Domain.Features.Products.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -14,8 +15,14 @@ using Microsoft.EntityFrameworkCore;
 namespace AgriSage.Application.Features.Products.Services;
 
 // Public catalog: only the store's ACTIVE and sellable products of ACTIVE products; nothing internal is exposed.
-// Prices come from the ACTIVE walk-in default price list valid now (FLOW_1 §3).
-public sealed class CatalogService(IAgriSageDbContext context, IDateTimeProvider clock, ICatalogReadCache? cache = null) : ICatalogService
+// Prices come from the ACTIVE walk-in default price list valid now; a signed-in Farmer gets the prices of their customer
+// group, the ones the cart and the order use (FLOW_1 §3).
+public sealed class CatalogService(
+    IAgriSageDbContext context,
+    IDateTimeProvider clock,
+    IPriceResolver prices,
+    ICurrentUserService currentUser,
+    ICatalogReadCache? cache = null) : ICatalogService
 {
     public Task<IReadOnlyList<CategoryTreeNode>> GetCategoriesAsync(CancellationToken cancellationToken) =>
         CatalogCache.ReadAsync(cache, "public-categories", new { activeOnly = true }, () => LoadCategoriesAsync(cancellationToken), cancellationToken);
@@ -46,7 +53,7 @@ public sealed class CatalogService(IAgriSageDbContext context, IDateTimeProvider
         CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
-        var priceListId = await PriceResolver.WalkInDefaultIdAsync(context, storeId, clock.UtcNow, cancellationToken);
+        var (priceListId, walkInListId) = await PriceListsAsync(storeId, cancellationToken);
         var query = Sellable(storeId);
 
         if (request.CategoryId is not null)
@@ -79,8 +86,15 @@ public sealed class CatalogService(IAgriSageDbContext context, IDateTimeProvider
                     .Join(
                         context.ProductPackagings.Where(p => p.Status == PackagingStatus.Active && p.IsSaleUnit),
                         i => i.ProductPackagingId, p => p.Id, (i, p) => (decimal?)i.SellingPrice)
+                    .Min(),
+                priceListId == walkInListId ? null : context.PriceListItems
+                    .Where(i => i.PriceListId == walkInListId && i.StoreProductId == sp.Id)
+                    .Join(
+                        context.ProductPackagings.Where(p => p.Status == PackagingStatus.Active && p.IsSaleUnit),
+                        i => i.ProductPackagingId, p => p.Id, (i, p) => (decimal?)i.SellingPrice)
                     .Min()))
             .ToListAsync(cancellationToken);
+        items = items.Select(i => i with { FromListPrice = i.FromListPrice > i.FromPrice ? i.FromListPrice : null }).ToList();
 
         return new PagedResult<PublicProductListItem>(items, request.Page, request.PageSize, total);
     }
@@ -88,7 +102,7 @@ public sealed class CatalogService(IAgriSageDbContext context, IDateTimeProvider
     public async Task<PublicProductResponse> GetProductAsync(Guid storeProductId, CancellationToken cancellationToken)
     {
         var storeId = await ActiveStore.GetIdAsync(context, cancellationToken);
-        var priceListId = await PriceResolver.WalkInDefaultIdAsync(context, storeId, clock.UtcNow, cancellationToken);
+        var (priceListId, walkInListId) = await PriceListsAsync(storeId, cancellationToken);
         var storeProduct = await Sellable(storeId)
             .Include(sp => sp.Product).ThenInclude(p => p.Category)
             .Include(sp => sp.Product).ThenInclude(p => p.Brand)
@@ -108,12 +122,20 @@ public sealed class CatalogService(IAgriSageDbContext context, IDateTimeProvider
                         .Where(i => i.PriceListId == priceListId && i.StoreProductId == storeProduct.Id && i.ProductPackagingId == p.Id)
                         .Select(i => (decimal?)i.SellingPrice)
                         .FirstOrDefault()
+                    : null,
+                0,
+                p.IsSaleUnit && priceListId != walkInListId
+                    ? context.PriceListItems
+                        .Where(i => i.PriceListId == walkInListId && i.StoreProductId == storeProduct.Id && i.ProductPackagingId == p.Id)
+                        .Select(i => (decimal?)i.SellingPrice)
+                        .FirstOrDefault()
                     : null))
             .ToListAsync(cancellationToken);
 
         var stock = await PurchasableStock.LoadAsync(context, [storeProduct.Id], BusinessCalendar.Today(clock.UtcNow), cancellationToken);
         packagings = packagings.Select(p => p with {
-            AvailableQuantity = p.Price is null ? 0 : stock.Quantity(storeProduct.Id, p.Id, p.ConversionToBase)
+            AvailableQuantity = p.Price is null ? 0 : stock.Quantity(storeProduct.Id, p.Id, p.ConversionToBase),
+            ListPrice = p.ListPrice > p.Price ? p.ListPrice : null
         }).ToList();
 
         var ingredients = await context.ProductActiveIngredients.AsNoTracking()
@@ -135,6 +157,35 @@ public sealed class CatalogService(IAgriSageDbContext context, IDateTimeProvider
             product.Brand?.Name,
             packagings,
             ingredients);
+    }
+
+    // The list that prices the caller's catalog, and the walk-in default list to compare it with.
+    private async Task<(Guid? PriceListId, Guid? WalkInListId)> PriceListsAsync(Guid storeId, CancellationToken cancellationToken)
+    {
+        var now = clock.UtcNow;
+        var walkIn = await PriceResolver.WalkInDefaultIdAsync(context, storeId, now, cancellationToken);
+        if (currentUser.UserId is not { } userId)
+        {
+            return (walkIn, walkIn);
+        }
+
+        var farmerId = await context.FarmerProfiles.AsNoTracking()
+            .Where(f => f.UserId == userId && f.User.Role.Code == RoleCode.Farmer)
+            .Select(f => (Guid?)f.Id).FirstOrDefaultAsync(cancellationToken);
+        if (farmerId is null)
+        {
+            return (walkIn, walkIn);
+        }
+
+        try
+        {
+            return ((await prices.GetContextAsync(farmerId, now, cancellationToken)).PriceListId, walkIn);
+        }
+        catch (BusinessRuleException)
+        {
+            // No list applies: the public catalog still shows the products, without prices.
+            return (null, null);
+        }
     }
 
     private IQueryable<StoreProduct> Sellable(Guid storeId) =>

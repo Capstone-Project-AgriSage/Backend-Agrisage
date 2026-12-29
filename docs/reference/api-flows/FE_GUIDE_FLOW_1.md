@@ -196,7 +196,7 @@ Dùng làm bộ chọn sản phẩm cho M3 và M7, đồng thời là trang tra 
 | Cần | API | Ghi chú |
 |---|---|---|
 | Danh sách sản phẩm đang bán + giá | `GET /api/catalog/products?search=&categoryId=&page=&pageSize=` (không cần token) | `id` = **storeProductId** (cái đơn hàng tham chiếu). `fromPrice` = giá thấp nhất của các quy cách bán |
-| Quy cách + giá từng quy cách | `GET /api/catalog/products/{id}` | `packagings[]`: `id` = **productPackagingId**, `conversionToBase`, `price` (giá **bảng giá khách lẻ**). `price = null` → quy cách chưa có giá, **không bán được** (server trả 422) |
+| Quy cách + giá từng quy cách | `GET /api/catalog/products/{id}` | `packagings[]`: `id` = **productPackagingId**, `conversionToBase`, `price` (giá **bảng giá khách lẻ**; nông dân gửi kèm token thì là giá theo nhóm khách, và `listPrice` là giá niêm yết nếu cao hơn). `price = null` → quy cách chưa có giá, **không bán được** (server trả 422) |
 | Danh mục để lọc | `GET /api/catalog/categories` | |
 | Tồn khả dụng | `GET /api/inventory/lots?storeProductId=&hasStock=true` | cộng `quantityAvailable` các lô (đơn vị cơ sở). Chưa có API tổng hợp (§7). Ngưỡng "Sắp hết": `minStockLevelBase` của `GET /api/store-products/{id}` |
 
