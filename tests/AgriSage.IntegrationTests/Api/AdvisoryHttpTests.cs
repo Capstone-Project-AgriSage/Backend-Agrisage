@@ -40,7 +40,9 @@ public sealed class AdvisoryHttpTests(StaffHttpTests.StaffApiFactory factory) : 
         $"PUT /api/disease-products/{Id}",
         $"POST /api/disease-products/{Id}/approve",
         $"DELETE /api/disease-products/{Id}",
-        "GET /api/advisory/sessions"
+        "GET /api/advisory/sessions",
+        "GET /api/advisory/problems",
+        "POST /api/advisory/recommendations"
     ];
 
     [Theory]
@@ -78,7 +80,30 @@ public sealed class AdvisoryHttpTests(StaffHttpTests.StaffApiFactory factory) : 
 
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/diseases/{Id}/products", Token)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/advisory/sessions", Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/advisory/problems", Token)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await client.PostAsJsonAsync("/api/advisory/recommendations", new { diseaseId = Id }, Token)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/diseases", new { }, Token)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("SALES_STAFF")]
+    [InlineData("STORE_OWNER")]
+    public async Task Counter_staff_reach_validation_of_the_counter_advice(string role)
+    {
+        using var client = ClientFor(role);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/advisory/problems?cropType=PEPPER", Token)).StatusCode);
+        var response = await client.PostAsJsonAsync("/api/advisory/recommendations",
+            new { diseaseId = Guid.Empty, farmerProfileId = Guid.Empty, areaSqm = 1_000_001, growthStage = "FLOWERING", queryText = new string('x', 201) },
+            Token);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var errors = Errors(await response.Content.ReadAsStringAsync(Token));
+        foreach (var field in new[] { "diseaseId", "farmerProfileId", "areaSqm", "growthStage", "queryText" })
+        {
+            Assert.True(errors.TryGetProperty(field, out _), field);
+        }
     }
 
     // Sales staff may read the links and the sessions but never create, change, approve or switch anything off.

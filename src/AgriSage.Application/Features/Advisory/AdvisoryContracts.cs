@@ -74,8 +74,9 @@ public sealed record AdvisoryProduct(
     string StockStatus,
     AdvisoryPlan? Plan);
 
+// SessionId is null only for a walk-in customer advised at the counter: there is no profile to log the advice under.
 public sealed record AdvisoryRecommendationResponse(
-    Guid SessionId,
+    Guid? SessionId,
     AdvisoryProblemDetail Problem,
     IReadOnlyList<TreatmentResponse> CareGuidance,
     decimal? AreaSqm,
@@ -90,6 +91,23 @@ public interface IMyAdvisoryService
     Task<PagedResult<AdvisoryProblem>> ProblemsAsync(AdvisoryProblemListRequest request, CancellationToken cancellationToken);
 
     Task<AdvisoryRecommendationResponse> RecommendAsync(AdvisoryRecommendationRequest request, CancellationToken cancellationToken);
+}
+
+// ---- Staff: advice at the counter ----
+
+// FarmerProfileId decides the price list and the session log; null = walk-in customer (walk-in prices, nothing logged).
+public sealed record StoreAdvisoryRequest(
+    Guid DiseaseId,
+    decimal? AreaSqm = null,
+    string? GrowthStage = null,
+    Guid? FarmerProfileId = null,
+    string? QueryText = null);
+
+public interface IStoreAdvisoryService
+{
+    Task<PagedResult<AdvisoryProblem>> ProblemsAsync(AdvisoryProblemListRequest request, CancellationToken cancellationToken);
+
+    Task<AdvisoryRecommendationResponse> RecommendAsync(StoreAdvisoryRequest request, CancellationToken cancellationToken);
 }
 
 // ---- Staff: links between a problem and a product ----

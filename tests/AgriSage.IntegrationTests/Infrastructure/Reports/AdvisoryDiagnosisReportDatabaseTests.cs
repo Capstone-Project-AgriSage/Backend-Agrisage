@@ -91,7 +91,7 @@ public class AdvisoryDiagnosisReportDatabaseTests
             var advice = await Advice.RecommendAsync(new AdvisoryRecommendationRequest(problem.Id, 10_000m, null, null, "bao cao"), Token);
             await Context.Database.ExecuteSqlInterpolatedAsync($"UPDATE advisory_sessions SET created_at = {at} WHERE id = {advice.SessionId}", Token);
 
-            return (farmer, advice.SessionId);
+            return (farmer, advice.SessionId!.Value);
         }
 
         // The Farmer orders `bottles` bottles of a product; the order is moved to `at`.

@@ -1,5 +1,6 @@
 # Advisory — from a problem (known or diagnosed) to products, quantity and the cart
 
+Version 1.2 — 2026-12-29: the staff can advise a customer at the counter and put the answer into the counter sale (section 7b).
 Version 1.1 — 2026-11-20: problems belong to a crop (`cropType` filter and field; crop list in `AI_DIAGNOSIS.md` §15); growth stages are rice stages and are ignored for another crop's problem.
 Version 1.0 — 2026-11-02. User-requested extension after Review 2 (the lecturers asked the team to go deeper on one
 part: input consultation). Conventions, shared shapes and ownership rules: [README.md](README.md). Authorization of
@@ -219,6 +220,25 @@ only (V13).
 `{id, createdAt, farmer{id, name, phone}, problem{id, name}, source, areaSqm, growthStage, items[{name, group}], boughtWithin7Days}`.
 `boughtWithin7Days` is true when the same Farmer has an order created from the session time up to 7 days later with
 one of the session's store products. Read-only, `AsNoTracking`, SQL-side projection.
+
+---
+
+## 7b. Staff API: advice at the counter (1.2)
+
+Many Farmers ask at the counter instead of using the app. The staff get the same answer as section 5, computed by the same
+`AdvisoryEngine`, for the customer of the counter sale.
+
+| Route | Permission | Notes |
+|---|---|---|
+| `GET /api/advisory/problems` | `COUNTER_SALES.PREVIEW` | same query and response as `GET /api/me/advisory/problems` |
+| `POST /api/advisory/recommendations` | `COUNTER_SALES.PREVIEW` | `{diseaseId, areaSqm?, growthStage?, farmerProfileId?, queryText?}` → the response of section 5 |
+
+- `farmerProfileId` given: prices of that customer's group, and the advice is logged as a session of the customer (`TEXT`, V11
+  reuse window included). The audit entry `ADVISORY_RECOMMENDED` names the staff member as the actor.
+- `farmerProfileId` omitted: walk-in customer, walk-in prices, `sessionId` is `null` and nothing is logged, because
+  `advisory_sessions.farmer_profile_id` is required.
+- Only active problems (`404` otherwise); an unknown customer is `404`; the Healthy class is `422`.
+- Nothing is reserved or sold here: the client adds `plan.lines` to the counter sale, whose preview prices and checks stock again.
 
 ---
 
