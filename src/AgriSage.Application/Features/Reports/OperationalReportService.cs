@@ -135,13 +135,12 @@ public sealed class OperationalReportService(IAgriSageDbContext db, ReportScope 
             .Select(p => new { p.FarmerProfileId, p.FarmerProfile.User.FullName, p.Status, p.CreditLimit,
                 Outstanding = db.DebtAccounts.Where(a => a.StoreId == store && a.FarmerProfileId == p.FarmerProfileId).Sum(a => (decimal?)a.CurrentBalance) ?? 0m,
                 Principal = principal.Where(x => x.FarmerId == p.FarmerProfileId).Sum(x => x.Amount),
-                Reserved = db.CreditReservations.Where(r => r.StoreId == store && r.FarmerCreditProfileId == p.Id
-                    && (r.Status == CreditReservationStatus.Active || r.Status == CreditReservationStatus.PartiallyConsumed))
+                Reserved = CreditPrincipal.ActiveReservations(db, store).Where(r => r.FarmerCreditProfileId == p.Id)
                     .Sum(r => (decimal?)(r.AmountReserved - r.AmountConsumed - r.AmountReleased)) ?? 0m })
             .OrderByDescending(p => p.Principal + p.Reserved).ThenBy(p => p.FarmerProfileId).ToListAsync(token);
         var rows = data.Select(p => new CreditExposureRow(p.FarmerProfileId, p.FullName, EnumText.Format(p.Status), p.CreditLimit,
             p.Outstanding, p.Reserved, p.Principal + p.Reserved,
-            p.Status == FarmerCreditProfileStatus.Active ? Math.Max(p.CreditLimit - p.Principal - p.Reserved, 0m) : 0m,
+            Math.Max(p.CreditLimit - p.Principal - p.Reserved, 0m),
             p.CreditLimit == 0 ? null : CostRounding.RoundPercent((p.Principal + p.Reserved) * 100m / p.CreditLimit))).ToList();
         return new(at, rows, new(rows.Sum(r => r.CreditLimit), rows.Sum(r => r.Outstanding), rows.Sum(r => r.ReservedCredit), rows.Sum(r => r.Exposure), rows.Sum(r => r.AvailableCredit)));
     }

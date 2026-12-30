@@ -19,7 +19,7 @@ namespace AgriSage.Application.Features.Debt;
 
 public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, IDateTimeProvider clock,
     ICurrentUserService currentUser, CustomerWrites access, AuditTrail audit,
-    OrderQueries orders, PaymentQueries payments, DebtFollowUpQueries followUps) : IDebtService
+    OrderQueries orders, PaymentQueries payments, DebtFollowUpQueries followUps, ICreditEligibilityService eligibility) : IDebtService
 {
     private DateOnly Today => BusinessCalendar.Today(clock.UtcNow);
 
@@ -35,7 +35,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
             OrderId = e.OrderId, OrderNumber = db.Orders.Where(o => o.Id == e.OrderId && o.StoreId == store).Select(o => o.OrderNumber).FirstOrDefault(),
             Source = e.SourceType, Original = e.OriginalAmount, Outstanding = e.OutstandingAmount,
             Due = e.DueDate, Status = e.Status, CreatedAt = e.CreatedAt,
-            Paid = db.DebtTransactions.Where(t => t.DebtEntryId == e.Id && t.TransactionType == DebtTransactionType.Payment
+            Paid = db.DebtTransactions.Where(t => t.DebtEntryId == e.Id && (t.TransactionType == DebtTransactionType.Payment && !db.DebtTransactions.Any(reverse => reverse.ReversalOfTransactionId == t.Id))
                 && t.Status == DebtTransactionStatus.Posted).Sum(t => (decimal?)-t.AmountDelta) ?? 0m,
             // Returns and owner reductions / write-offs (ADJUSTMENT_OUT): the other ways a debt goes down besides payment.
             Reduced = db.DebtTransactions.Where(t => t.DebtEntryId == e.Id && t.Status == DebtTransactionStatus.Posted
@@ -92,10 +92,11 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
     private async Task<PagedResult<DebtEntryListItem>> EntriesCoreAsync(DebtEntryListRequest request, bool includeFollowUps,
         CancellationToken token)
     {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
         var store = await ActiveStore.GetIdAsync(db, token);
         var today = Today;
         var rule = await DecisionRuleAsync(store, token);
-        var q = Filter(Rows(store), request, today, rule);
+        var q = Filter(Rows(store), request, today, rule, store);
         var count = await q.LongCountAsync(token);
         IOrderedQueryable<EntryRow> sorted = request.SortBy.ToUpperInvariant() switch
         {
@@ -116,9 +117,10 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
     // A2: the totals of the whole filtered list, so a list's footer and the dashboard card it was opened from agree.
     public async Task<DebtEntryListSummary> EntriesSummaryAsync(DebtEntryListRequest request, CancellationToken token)
     {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
         var store = await ActiveStore.GetIdAsync(db, token);
         var today = Today;
-        var q = Filter(Rows(store), request, today, await DecisionRuleAsync(store, token));
+        var q = Filter(Rows(store), request, today, await DecisionRuleAsync(store, token), store);
         var totals = await q.GroupBy(_ => 1).Select(g => new
         {
             Count = g.LongCount(), Original = g.Sum(e => e.Original), Paid = g.Sum(e => e.Paid), Reduced = g.Sum(e => e.Reduced),
@@ -133,8 +135,22 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
                 totals.InterestOwed, totals.OverdueInterestOwed);
     }
 
-    private static IQueryable<EntryRow> Filter(IQueryable<EntryRow> q, DebtEntryListRequest request, DateOnly today, DecisionRule rule)
+    private IQueryable<Guid> GroupMembers(Guid store, Guid group) =>
+        db.FarmerProfiles.Where(f => (db.CustomerGroupAssignments
+            .Where(g => g.FarmerProfileId == f.Id && g.EffectiveTo == null && g.CustomerGroup.StoreId == store)
+            .Select(g => (Guid?)g.CustomerGroupId).FirstOrDefault() ??
+            db.CustomerGroups.Where(g => g.StoreId == store && g.IsDefault).Select(g => (Guid?)g.Id).FirstOrDefault()) == group)
+            .Select(f => f.Id);
+
+    private IQueryable<EntryRow> Filter(IQueryable<EntryRow> q, DebtEntryListRequest request, DateOnly today, DecisionRule rule, Guid store)
     {
+        if (request.CustomerGroupId is { } group)
+        {
+            var members = GroupMembers(store, group);
+            q = q.Where(e => members.Contains(e.FarmerId));
+        }
+        if (request.PlanType == "MANUAL") q = q.Where(e => e.Source == DebtEntrySourceType.ManualAdjustment);
+        else if (EnumText.TryParse<CreditPlanType>(request.PlanType, out var plan)) q = q.Where(e => e.Plan == plan);
         if (request.FarmerProfileId is { } farmer) q = q.Where(e => e.FarmerId == farmer);
         if (request.OrderId is { } order) q = q.Where(e => e.OrderId == order);
         if (EnumText.TryParse<DebtEntryStatus>(request.Status, out var status)) q = q.Where(e => e.Status == status);
@@ -144,6 +160,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         if (request.OriginSeasonId is { } origin) q = q.Where(e => e.OriginSeasonId == origin);
         if (request.CollectionSeasonId is { } collection) q = q.Where(e => e.CollectionSeasonId == collection);
         if (request.WithoutCollectionSeason) q = q.Where(e => e.CollectionSeasonId == null);
+        if (request.ExtendedOnly) q = q.Where(e => e.Rollovers > 0 ||
+            db.DebtEntryActions.Any(action => action.DebtEntryId == e.Id && action.NewDueDate > action.OldDueDate));
         if (request.RolledOverOnly) q = q.Where(e => e.Rollovers > 0);
         if (request.NeedsDecision) q = NeedingDecision(q, rule);
         q = request.DueState switch
@@ -206,6 +224,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
 
     public async Task<DebtAccountResponse> AccountAsync(Guid farmerId, CancellationToken token)
     {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
         var store = await ActiveStore.GetIdAsync(db, token);
         var a = await db.DebtAccounts.AsNoTracking().SingleOrDefaultAsync(a => a.StoreId == store && a.FarmerProfileId == farmerId, token)
             ?? throw new NotFoundException("Customer debt account", farmerId);
@@ -218,27 +237,46 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var seasonIds = groups.Where(g => g.CollectionCropSeasonId != null).Select(g => g.CollectionCropSeasonId!.Value).Distinct().ToList();
         var seasons = await db.CropSeasons.AsNoTracking().Where(s => s.StoreId == store && seasonIds.Contains(s.Id))
             .Select(s => new DebtSeasonReference(s.Id, s.Code, s.Name)).ToDictionaryAsync(s => s.Id, token);
+        var check = await eligibility.CheckAsync(farmerId, 0, token);
         return new(a.Id, farmerId, EnumText.Format(a.Status), a.CurrentBalance,
-            await entries.Where(e => e.DueDate < today).SumAsync(e => (decimal?)e.OutstandingAmount, token) ?? 0,
-            await entries.CountAsync(token), await entries.Select(e => (DateOnly?)e.DueDate).MinAsync(token), a.LastTransactionAt, a.Version,
+            groups.Where(g => g.DueDate < today).Sum(g => g.Amount),
+            groups.Sum(g => g.Count), groups.Min(g => (DateOnly?)g.DueDate), a.LastTransactionAt, a.Version,
             groups.OrderBy(g => g.DueDate).ThenBy(g => g.CollectionCropSeasonId)
                 .Select(g => new DebtCollectionGroup(g.CollectionCropSeasonId is { } s ? seasons.GetValueOrDefault(s) : null, g.DueDate,
-                    g.Amount, g.Count, DueState(g.Amount, g.DueDate, today)!)).ToList());
+                    g.Amount, g.Count, DueState(g.Amount, g.DueDate, today)!)).ToList(), PurchaseCapacity.From(check, check.PrincipalOutstanding));
+    }
+
+    public async Task<PromisePage> PromisesAsync(DebtPromiseListRequest request, CancellationToken token)
+    {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
+        var store = await ActiveStore.GetIdAsync(db, token);
+        var today = Today;
+        return await followUps.PromisesAsync(AccountRows(store, new() { Search = request.Search, HasOutstanding = true }, today),
+            request, today, token);
     }
 
     private IQueryable<DebtAccount> AccountRows(Guid store, DebtAccountListRequest request, DateOnly today)
     {
         var q = db.DebtAccounts.AsNoTracking().Where(a => a.StoreId == store);
+        if (request.CustomerGroupId is { } group)
+        {
+            var members = GroupMembers(store, group);
+            q = q.Where(a => members.Contains(a.FarmerProfileId));
+        }
         if (request.HasOutstanding is { } has) q = has ? q.Where(a => a.CurrentBalance > 0) : q.Where(a => a.CurrentBalance == 0);
         if (request.OverdueOnly) q = q.Where(a => db.DebtEntries.Any(e => e.DebtAccountId == a.Id && e.OutstandingAmount > 0 && e.DueDate < today));
         if (Texts.Clean(request.Search) is { } search)
-        { var term = search.ToLowerInvariant(); q = q.Where(a => a.FarmerProfile.User.FullName.ToLower().Contains(term)
+        { var term = search.ToLowerInvariant();
+          var code = term.StartsWith("kh-") ? term[3..] : term;
+          q = q.Where(a => a.FarmerProfile.User.FullName.ToLower().Contains(term)
+            || (code.Length >= 4 && a.FarmerProfileId.ToString().StartsWith(code))
             || (a.FarmerProfile.User.PhoneNumber != null && a.FarmerProfile.User.PhoneNumber.Contains(term))); }
         return q;
     }
 
     public async Task<DebtAccountListSummary> AccountsSummaryAsync(DebtAccountListRequest request, CancellationToken token)
     {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
         var store = await ActiveStore.GetIdAsync(db, token);
         var today = Today;
         var q = AccountRows(store, request, today);
@@ -250,29 +288,37 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
 
     public async Task<PagedResult<DebtAccountListItem>> AccountsAsync(DebtAccountListRequest request, CancellationToken token)
     {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
         var store = await ActiveStore.GetIdAsync(db, token);
         var today = Today;
         var q = AccountRows(store, request, today);
         var count = await q.LongCountAsync(token);
-        var rows = await q.OrderByDescending(a => a.CurrentBalance).ThenBy(a => a.Id).Skip(request.Skip).Take(request.PageSize)
-            .Select(a => new
+        var projected = q.Select(a => new
             {
                 a.Id, a.FarmerProfileId, a.FarmerProfile.User.FullName, a.FarmerProfile.User.PhoneNumber, a.CurrentBalance,
+                Interest = db.DebtEntries.Where(e => e.DebtAccountId == a.Id).Sum(e => (decimal?)e.InterestOutstanding) ?? 0,
+                Late = db.DebtEntries.Where(e => e.DebtAccountId == a.Id).Sum(e => (decimal?)e.OverdueInterestOutstanding) ?? 0,
                 Overdue = db.DebtEntries.Where(e => e.DebtAccountId == a.Id && e.OutstandingAmount > 0 && e.DueDate < today)
                     .Sum(e => (decimal?)e.OutstandingAmount) ?? 0,
                 Oldest = db.DebtEntries.Where(e => e.DebtAccountId == a.Id && e.OutstandingAmount > 0).Min(e => (DateOnly?)e.DueDate),
                 GroupId = db.CustomerGroupAssignments.Where(g => g.FarmerProfileId == a.FarmerProfileId && g.EffectiveTo == null && g.CustomerGroup.StoreId == store)
                     .Select(g => (Guid?)g.CustomerGroupId).FirstOrDefault()
-            }).ToListAsync(token);
+            });
+        var sorted = request.SortBy == "DueDate"
+            ? (request.Descending ? projected.OrderByDescending(a => a.Oldest) : projected.OrderBy(a => a.Oldest))
+            : (request.Descending ? projected.OrderByDescending(a => a.CurrentBalance) : projected.OrderBy(a => a.CurrentBalance));
+        var rows = await sorted.ThenBy(a => a.Id).Skip(request.Skip).Take(request.PageSize).ToListAsync(token);
         var groups = await db.CustomerGroups.AsNoTracking().Where(g => g.StoreId == store)
             .Select(g => new { Reference = new CustomerReference(g.Id, g.Code, g.Name), g.IsDefault }).ToListAsync(token);
         return new(rows.Select(a => new DebtAccountListItem(a.Id, a.FarmerProfileId, a.FullName, a.PhoneNumber,
             groups.FirstOrDefault(g => a.GroupId != null ? g.Reference.Id == a.GroupId : g.IsDefault)?.Reference,
-            a.CurrentBalance, a.Overdue, a.Oldest)).ToList(), request.Page, request.PageSize, count);
+            a.CurrentBalance, a.Overdue, a.Oldest, a.CurrentBalance - a.Interest - a.Late, a.Interest, a.Late,
+            "KH-" + a.FarmerProfileId.ToString("N")[..8].ToUpperInvariant())).ToList(), request.Page, request.PageSize, count);
     }
 
     public async Task<PagedResult<DebtTransactionResponse>> TransactionsAsync(Guid farmerId, DebtTransactionListRequest request, CancellationToken token)
     {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
         var account = await AccountAsync(farmerId, token);
         var q = db.DebtTransactions.AsNoTracking().Where(t => t.DebtAccountId == account.Id);
         if (request.FromDate is { } from) { var at = BusinessCalendar.StartOfDay(from); q = q.Where(t => t.OccurredAt >= at); }
@@ -307,7 +353,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
             var e = byId[a.DebtEntryId];
             var split = e.PreviewPayment(a.Amount);
             return new AllocationPreviewItem(e.Id, e.EntryNumber, e.DueDate, e.OutstandingAmount, a.Amount,
-                split.Interest + split.OverdueInterest, split.Principal);
+                split.Interest + split.OverdueInterest, split.Principal, split.OverdueInterest);
         }).ToList();
         var reductions = result.ToDictionary(a => a.DebtEntryId, a => a.ToPrincipal);
         decimal before = 0, after = 0;
@@ -324,7 +370,8 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
             before += Future(false);
             after += Future(true);
         }
-        return new(amount, result, amount - result.Sum(a => a.AllocatedAmount), before, after);
+        return new(amount, result, amount - result.Sum(a => a.AllocatedAmount), before, after, account.Version,
+            entries.Sum(e => e.PrincipalOutstanding), entries.Sum(e => e.InterestOutstanding), entries.Sum(e => e.OverdueInterestOutstanding));
     }
 
     public Task<DebtEntryResponse> ActionAsync(Guid id, string action, string reason, decimal? amount, DateOnly? dueDate, CancellationToken token) =>
@@ -358,6 +405,13 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var actor = await access.OwnerActorAsync("DEBT.ADJUST", token);
         var code = DebtReasonCodeText.Require(request.ReasonCode);
         return await ActionCoreAsync(id, "WAIVE_INTEREST", request.Reason, request.Amount, null, actor, token, code, request.OperationKey);
+    }
+
+    public async Task<DebtEntryResponse> ChangeDueDateAsync(Guid id, DebtDueDateRequest request, CancellationToken token)
+    {
+        var actor = await access.OwnerActorAsync("DEBT.DUE_DATE", token);
+        return await ActionCoreAsync(id, "CHANGE_DUE_DATE", request.Reason, null, request.NewDueDate, actor, token,
+            DebtReasonCodeText.Require(request.ReasonCode), dueRequest: request);
     }
 
     public async Task<DebtEntryResponse> RescheduleAsync(Guid id, DebtRescheduleRequest request, CancellationToken token)
@@ -407,19 +461,15 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var lastDue = purchase.Max(e => e.DueDate);
         if (!DebtLimits.WithinDueDateRange(lastDue.AddMonths(request.Months), Today))
             throw new BusinessRuleException("The due date must be within three years of today.");
-        // Without interest for the added months, each payment stops earning on its due date before the move.
-        foreach (var e in unpaid)
-        {
-            if (request.ChargeInterest) e.ResumeAfterCurrentDueDate();
-            else e.StopInterestAfter(e.DueDate);
-        }
+        var review = DebtExtensionQuote.Prepare(entry, purchase, Today, entry.DueDate.AddMonths(request.Months),
+            request.ChargeInterest, request.Months, expected: request.Review);
         foreach (var e in unpaid) e.Reschedule(request.Months, code, request.Reason.Trim(), actor);
         foreach (var e in purchase) foreach (var a in e.Actions.Where(a => db.DebtEntryActions.Entry(a).State == EntityState.Detached)) db.DebtEntryActions.Add(a);
         foreach (var e in unpaid) await db.ApproveOpenAsync(e.Id, actor, clock.UtcNow, token);
         replay?.Record(id, clock.UtcNow);
         audit.Record("DEBT_RESCHEDULE", "DEBT_ENTRY", id, store, newValues: new
         {
-            request.Months, request.ChargeInterest, ReasonCode = EnumText.Format(code),
+            request.Months, request.ChargeInterest, Review = review, ReasonCode = EnumText.Format(code),
             FirstDueDate = unpaid.Min(e => e.DueDate),
             Payments = unpaid.Select(e => new { e.EntryNumber, e.DueDate }).ToList(),
         }, reason: request.Reason);
@@ -436,7 +486,6 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         await locks.LockFarmerProfileAsync(row.FarmerId, token);
         // Simulate collection on detached entities so a preview never posts interest.
         var account = await db.DebtAccounts.AsNoTracking().SingleAsync(a => a.Id == row.AccountId, token);
-        var principal = await CreditPrincipal.ForStore(db, account.StoreId).Where(x => x.FarmerId == account.FarmerProfileId).SumAsync(x => x.Amount, token);
         var target = await db.DebtEntries.AsNoTracking().SingleAsync(e => e.Id == id && e.DebtAccountId == account.Id, token);
         if (target.Status is DebtEntryStatus.Cancelled or DebtEntryStatus.Paid)
             throw new BusinessRuleException("Khoản nợ này không thể thanh toán.");
@@ -476,7 +525,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         or DebtEntryActionType.ChangeDueDate or DebtEntryActionType.Rollover;
 
     private async Task<DebtEntryResponse> ActionCoreAsync(Guid id, string action, string reason, decimal? amount,
-        DateOnly? dueDate, Guid actor, CancellationToken token, DebtReasonCode? code = null, Guid? operationKey = null)
+        DateOnly? dueDate, Guid actor, CancellationToken token, DebtReasonCode? code = null, Guid? operationKey = null, DebtDueDateRequest? dueRequest = null)
     {
         if (string.IsNullOrWhiteSpace(reason)) throw new BusinessRuleException("Debt actions require a reason.");
         var store = await ActiveStore.GetIdAsync(db, token);
@@ -494,6 +543,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var entry = await db.DebtEntries.Include(e => e.Actions).SingleAsync(e => e.Id == id, token);
         await db.AccrueInterestAsync(account, clock.UtcNow, token);
         bool? exceedsTotalExtension = null;
+        DebtExtensionQuote? review = null;
         switch (action)
         {
             case "DISPUTE": entry.Dispute(reason.Trim(), actor); break;
@@ -507,6 +557,11 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
                 var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
                     ?? new StoreDebtPolicy(store);
                 exceedsTotalExtension = policy.ExceedsTotalExtension(entry.OriginalDueDate, dueDate.Value);
+                List<DebtEntry> purchase = entry.PlanType != CreditPlanType.Installments ? [entry]
+                    : await db.DebtEntries.Where(e => e.DebtAccountId == entry.DebtAccountId
+                        && e.SourceStockMovementId == entry.SourceStockMovementId && e.DeliveryAttemptId == entry.DeliveryAttemptId).ToListAsync(token);
+                review = DebtExtensionQuote.Prepare(entry, purchase, Today, dueDate.Value, dueRequest?.ChargeInterest,
+                    expected: dueRequest?.Review);
                 entry.ChangeDueDate(dueDate.Value, reason.Trim(), actor, code);
                 await db.ApproveOpenAsync(id, actor, clock.UtcNow, token); break;
             case "ADJUST": db.DebtTransactions.Add(account.AdjustEntry(entry, amount ?? 0, reason.Trim(), actor, clock.UtcNow, code)); break;
@@ -525,7 +580,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         audit.Record($"DEBT_{action}", "DEBT_ENTRY", id, store, newValues: new
         {
             entry.OutstandingAmount, entry.DueDate, Status = EnumText.Format(entry.Status),
-            ReasonCode = code is { } c ? EnumText.Format(c) : null, ExceedsTotalExtension = exceedsTotalExtension,
+            ReasonCode = code is { } c ? EnumText.Format(c) : null, ExceedsTotalExtension = exceedsTotalExtension, Review = review,
             // The interest waived, named in the Farmer's notice.
             Amount = action == "WAIVE_INTEREST" ? amount : null,
         }, reason: reason);
@@ -611,8 +666,10 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
 
     public async Task<DebtDashboardResponse> DashboardAsync(CancellationToken token)
     {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
+        var asOf = clock.UtcNow;
         var store = await ActiveStore.GetIdAsync(db, token);
-        var today = Today;
+        var today = BusinessCalendar.Today(asOf);
         var dayStart = BusinessCalendar.StartOfDay(today);
         var monthStart = BusinessCalendar.StartOfDay(new DateOnly(today.Year, today.Month, 1));
         var tomorrow = BusinessCalendar.StartOfDay(today.AddDays(1));
@@ -620,7 +677,7 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var overdue = q.Where(e => e.Outstanding > 0 && e.Due < today);
         var collected = from t in db.DebtTransactions.AsNoTracking()
                         join a in db.DebtAccounts.AsNoTracking() on t.DebtAccountId equals a.Id
-                        where a.StoreId == store && t.TransactionType == DebtTransactionType.Payment && t.Status == DebtTransactionStatus.Posted
+                        where a.StoreId == store && (t.TransactionType == DebtTransactionType.Payment && !db.DebtTransactions.Any(reverse => reverse.ReversalOfTransactionId == t.Id)) && t.Status == DebtTransactionStatus.Posted
                         select t;
         var top = await AccountsAsync(new DebtAccountListRequest { HasOutstanding = true, PageSize = 10 }, token);
         var recent = await payments.ListAsync(new PaymentListRequest { PaymentContext = "DEBT_REPAYMENT", Status = "PAID", PageSize = 10 }, null, token);
@@ -630,8 +687,6 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var current = await db.CropSeasons.AsNoTracking()
             .Where(s => s.StoreId == store && s.ClosedAt == null && s.PaymentDueDate >= today)
             .OrderBy(s => s.PaymentDueDate).Select(s => new DebtSeasonReference(s.Id, s.Code, s.Name)).FirstOrDefaultAsync(token);
-        var currentOutstanding = current is null ? 0
-            : await q.Where(e => e.CollectionSeasonId == current.Id).SumAsync(e => (decimal?)e.Outstanding, token) ?? 0;
         var soon = today.AddDays(DueSoonDays);
         var rule = await DecisionRuleAsync(store, token);
         var deciding = NeedingDecision(q, rule);
@@ -641,20 +696,30 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
         var alertRows = await alerts.OrderByDescending(a => a.Used / a.CreditLimit).ThenBy(a => a.FarmerProfileId)
             .Take(DashboardListSize).ToListAsync(token);
 
-        return new(await q.SumAsync(e => (decimal?)e.Outstanding, token) ?? 0, await overdue.SumAsync(e => (decimal?)e.Outstanding, token) ?? 0,
+        var seasonTotals = await q.Where(e => e.Outstanding > 0).GroupBy(e => e.CollectionSeasonId)
+            .Select(g => new { Id = g.Key, Count = g.Count(), Amount = g.Sum(e => e.Outstanding),
+                Late = g.Sum(e => e.Due < today ? e.Outstanding : 0),
+                DueSoon = g.Sum(e => e.Due >= today && e.Due <= soon ? e.Outstanding : 0),
+                TodayAmount = g.Sum(e => e.Due == today ? e.Outstanding : 0), TodayCount = g.Count(e => e.Due == today),
+                Interest = g.Sum(e => e.InterestOwed), Penalty = g.Sum(e => e.OverdueInterestOwed) }).ToListAsync(token);
+        var calendar = await db.CropSeasons.AsNoTracking().Where(s => s.StoreId == store)
+            .Select(s => new { s.Id, s.Name, s.PaymentDueDate }).ToDictionaryAsync(s => s.Id, token);
+        var live = seasonTotals.Select(x => new LiveSeasonBalance(x.Id, x.Id.HasValue ? calendar[x.Id.Value].Name : "Ngoài vụ mùa",
+            x.Id.HasValue ? calendar[x.Id.Value].PaymentDueDate : null, x.Count, x.Amount, x.Late)).OrderByDescending(s => s.Amount).ToList();
+        return new(live.Sum(x => x.Amount), live.Sum(x => x.Overdue),
             await collected.Where(t => t.OccurredAt >= dayStart && t.OccurredAt < tomorrow).SumAsync(t => (decimal?)-t.AmountDelta, token) ?? 0,
             await collected.Where(t => t.OccurredAt >= monthStart && t.OccurredAt < tomorrow).SumAsync(t => (decimal?)-t.AmountDelta, token) ?? 0,
             await q.Where(e => e.Outstanding > 0).Select(e => e.FarmerId).Distinct().CountAsync(token),
             await overdue.Select(e => e.FarmerId).Distinct().CountAsync(token), top.Items, recent.Items, late.Items,
-            current, currentOutstanding,
-            await q.Where(e => e.Outstanding > 0 && e.Due >= today && e.Due <= soon).SumAsync(e => (decimal?)e.Outstanding, token) ?? 0,
+            current, current == null ? 0m : live.FirstOrDefault(x => x.SeasonId == current.Id)?.Amount ?? 0m,
+            seasonTotals.Sum(x => x.DueSoon),
             await deciding.CountAsync(token), decisions.Select(e => Map(e, today, rule, lastFollowUps.GetValueOrDefault(e.AccountId))).ToList(),
             await alerts.CountAsync(token),
             alertRows.Select(a => new CreditLimitAlert(a.FarmerProfileId, a.FullName, a.PhoneNumber, a.CreditLimit, a.Used,
                 Math.Max(0, a.CreditLimit - a.Used), a.Used >= a.CreditLimit ? "AT_LIMIT" : "NEAR_LIMIT")).ToList(),
-            await followUps.DashboardAsync(store, today, clock.UtcNow, token),
-            await q.SumAsync(e => (decimal?)(e.Outstanding - e.InterestOwed - e.OverdueInterestOwed), token) ?? 0,
-            await q.SumAsync(e => (decimal?)e.InterestOwed, token) ?? 0, await q.SumAsync(e => (decimal?)e.OverdueInterestOwed, token) ?? 0);
+            await followUps.DashboardAsync(store, today, asOf, token),
+            seasonTotals.Sum(x => x.Amount - x.Interest - x.Penalty), seasonTotals.Sum(x => x.Interest), seasonTotals.Sum(x => x.Penalty),
+            seasonTotals.Sum(x => x.TodayAmount), seasonTotals.Sum(x => x.TodayCount), live, asOf);
     }
 
     private const int DashboardListSize = 20;
@@ -662,13 +727,12 @@ public sealed class DebtService(IAgriSageDbContext db, IRowLockService locks, ID
     // Share of the limit from which a customer is "near the limit" (proposal, pending approval).
     private const decimal NearLimitShare = 0.9m;
 
-    // Active credit customers whose used credit (outstanding debt + remaining active reservations) reaches 90 % of the limit.
+    // Active credit customers whose used credit (unpaid principal + remaining active reservations) reaches 90 % of the limit.
     private IQueryable<AlertRow> CreditLimitAlerts(Guid store) =>
         from p in db.FarmerCreditProfiles.AsNoTracking()
         where p.StoreId == store && p.Status == FarmerCreditProfileStatus.Active && p.CreditLimit > 0
         let balance = CreditPrincipal.ForStore(db, store).Where(x => x.FarmerId == p.FarmerProfileId).Sum(x => x.Amount)
-        let reserved = db.CreditReservations.Where(r => r.StoreId == store && r.FarmerCreditProfileId == p.Id
-                && (r.Status == CreditReservationStatus.Active || r.Status == CreditReservationStatus.PartiallyConsumed))
+        let reserved = CreditPrincipal.ActiveReservations(db, store).Where(r => r.FarmerCreditProfileId == p.Id)
             .Sum(r => (decimal?)(r.AmountReserved - r.AmountConsumed - r.AmountReleased)) ?? 0m
         where balance + reserved >= p.CreditLimit * NearLimitShare
         select new AlertRow

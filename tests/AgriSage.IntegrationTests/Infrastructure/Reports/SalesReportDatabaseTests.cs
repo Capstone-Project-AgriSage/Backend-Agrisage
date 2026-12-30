@@ -495,7 +495,16 @@ public class SalesReportDatabaseTests
             (exposure.Outstanding, exposure.ReservedCredit, exposure.Exposure, exposure.AvailableCredit, exposure.UtilizationPercent));
         credit.ChangeStatus(FarmerCreditProfileStatus.Blocked);
         await env.Context.SaveChangesAsync(Token);
-        Assert.Equal(0m, (await reports.CreditAsync(Token)).Rows.Single(r => r.FarmerProfileId == farmer.Id).AvailableCredit);
+        // Q8: blocking stops purchases, but does not consume the unused portion of the limit.
+        var blocked = (await reports.CreditAsync(Token)).Rows.Single(r => r.FarmerProfileId == farmer.Id);
+        var check = await new AgriSage.Application.Features.Credit.CreditEligibilityService(env.Context, env.Clock)
+            .CheckAsync(farmer.Id, 1m, Token);
+        var capacity = AgriSage.Application.Features.Credit.PurchaseCapacity.From(check, blocked.Exposure - blocked.ReservedCredit);
+        Assert.False(check.Eligible);
+        Assert.Equal(0m, capacity.PurchasableCredit);
+        Assert.NotNull(capacity.BlockReason);
+        Assert.Equal(exposure.AvailableCredit, blocked.AvailableCredit);
+        Assert.Equal(check.AvailableCredit, blocked.AvailableCredit);
     }
 
     [RealDbFact]

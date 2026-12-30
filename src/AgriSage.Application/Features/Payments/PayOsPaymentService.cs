@@ -525,9 +525,12 @@ public sealed class PayOsPaymentService(
             throw new NotFoundException("Farmer profile", farmerId);
         }
 
-        var balance = await context.DebtAccounts.AsNoTracking()
+        var account = await context.DebtAccounts.AsNoTracking()
             .Where(a => a.StoreId == storeId && a.FarmerProfileId == farmerId)
-            .Select(a => a.CurrentBalance).FirstOrDefaultAsync(cancellationToken);
+            .Select(a => new { a.CurrentBalance, a.Version }).FirstOrDefaultAsync(cancellationToken);
+        if (request.ExpectedVersion is { } expected && account?.Version != expected)
+            throw new BusinessRuleException("Sổ nợ đã thay đổi. Vui lòng tải lại và kiểm tra phân bổ trước khi thanh toán.");
+        var balance = account?.CurrentBalance ?? 0;
         var amount = request.Amount!.Value;
         if (amount > balance)
         {

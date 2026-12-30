@@ -42,6 +42,36 @@ public class DebtInterestLedgerTests
         for (var day = from; day <= to; day = day.AddDays(1)) Accrue(day);
     }
 
+    [Theory]
+    [InlineData(100749, 201)]
+    [InlineData(100750, 202)]
+    [InlineData(100751, 202)]
+    public void A_half_dong_is_rounded_on_the_total_independently_of_job_frequency(int amount, int expected)
+    {
+        foreach (var daily in new[] { false, true })
+        {
+            var ledger = new DebtInterestLedgerTests();
+            ledger.Buy(CreditTerms.EndOfMonth(1, 1m), amount);
+            var entry = Assert.Single(ledger._entries);
+            if (daily) ledger.AccrueDaily(entry.DueDate.AddDays(1), entry.DueDate.AddDays(6));
+            ledger.Accrue(entry.DueDate.AddDays(6));
+            Assert.Equal(expected, entry.OverdueInterestAmount);
+        }
+    }
+
+    [Fact]
+    public void Fractional_overdue_interest_survives_a_partial_payment()
+    {
+        Buy(CreditTerms.EndOfMonth(1, 1m), 100750);
+        var entry = Assert.Single(_entries);
+        AccrueDaily(entry.DueDate.AddDays(1), entry.DueDate.AddDays(3));
+        Pay(entry, 50101);
+        Assert.Equal(50750m, entry.PrincipalOutstanding);
+        Accrue(entry.DueDate.AddDays(6));
+        Assert.Equal(152m, entry.OverdueInterestAmount);
+        Assert.Equal(51m, entry.OverdueInterestOutstanding);
+    }
+
     private void Pay(DebtEntry entry, decimal amount)
     {
         var payment = new Payment(Guid.NewGuid(), "PAY-1", PaymentContext.DebtRepayment, PaymentMethod.Cash, amount, At);
@@ -65,70 +95,6 @@ public class DebtInterestLedgerTests
     }
 
     private decimal Interest => _entries.Sum(e => e.InterestAmount);
-
-    private DebtTransaction Reverse(DebtEntry entry, DebtTransaction payment, DateOnly today)
-    {
-        var reversal = _account.ReversePayment(entry, payment, "Nhập nhầm số tiền", Staff, At, today);
-        _ledger.Add(reversal);
-        Balanced();
-        return reversal;
-    }
-
-    [Fact]
-    public void A_mistaken_repayment_gives_back_the_principal_and_interest_it_took()
-    {
-        Buy(Six);
-        AccrueDaily(Received, new DateOnly(2027, 5, 1));
-        var entry = _entries[2];
-        var owed = (entry.PrincipalOutstanding, entry.InterestOutstanding, entry.OverdueInterestOutstanding, entry.Status, _account.CurrentBalance);
-        Assert.True(entry.OverdueInterestOutstanding > 0);
-        Pay(entry, entry.InterestOutstanding + entry.OverdueInterestOutstanding + 100_000m);
-        var payment = _ledger[^1];
-
-        var reversal = Reverse(entry, payment, new DateOnly(2027, 5, 1));
-
-        Assert.Equal(owed, (entry.PrincipalOutstanding, entry.InterestOutstanding, entry.OverdueInterestOutstanding, entry.Status, _account.CurrentBalance));
-        Assert.Equal((DebtTransactionType.Reversal, payment.Id, -payment.AmountDelta), (reversal.TransactionType, reversal.ReversalOfTransactionId, reversal.AmountDelta));
-        Assert.Null(reversal.PaymentAllocationId);
-        // Neither row counts any more, and what is left still adds up to the balance.
-        Assert.All([payment, reversal], t => Assert.Equal(DebtTransactionStatus.Reversed, t.Status));
-        Assert.Equal(_account.CurrentBalance, _ledger.Where(t => t.Status == DebtTransactionStatus.Posted).Sum(t => t.AmountDelta));
-        Assert.Throws<DomainException>(() => _account.ReversePayment(entry, payment, "Lần nữa", Staff, At, new DateOnly(2027, 5, 1)));
-    }
-
-    [Fact]
-    public void A_debt_reopened_by_a_reversal_is_not_charged_for_the_days_it_was_closed()
-    {
-        Buy(CreditTerms.EndOfMonth(0, 1.5m));
-        var entry = _entries.Single();
-        var paidOn = entry.DueDate;
-        AccrueDaily(Received, paidOn);
-        Pay(entry, entry.OutstandingAmount);
-        Assert.Equal(DebtEntryStatus.Paid, entry.Status);
-        var payment = _ledger[^1];
-        var found = paidOn.AddDays(20);
-        AccrueDaily(paidOn, found);
-
-        Reverse(entry, payment, found);
-        Assert.Equal((DebtEntryStatus.Open, 10_000_000m, 0m), (entry.Status, entry.OutstandingAmount, entry.OverdueInterestAmount));
-        // From the day after the mistake was found the debt is overdue like any other: 1.5 % a month on 10 million = 5,000 a day.
-        Accrue(found);
-        Assert.Equal(0m, entry.OverdueInterestAmount);
-        Accrue(found.AddDays(1));
-        Assert.Equal(5_000m, entry.OverdueInterestAmount);
-    }
-
-    [Fact]
-    public void A_debt_written_off_after_the_repayment_stays_written_off()
-    {
-        Buy(Six);
-        Pay(_entries[0], 100_000m);
-        var payment = _ledger[^1];
-        _ledger.Add(_account.CancelEntry(_entries[0], "Xóa nợ", Staff, At));
-        var balance = _account.CurrentBalance;
-        Assert.Throws<DomainException>(() => _account.ReversePayment(_entries[0], payment, "Nhầm", Staff, At, Received));
-        Assert.Equal((balance, DebtTransactionStatus.Posted), (_account.CurrentBalance, payment.Status));
-    }
 
     // Customers read these notes in the debt ledger; a broken file encoding once turned them into garbage.
     [Fact]

@@ -16,7 +16,8 @@ public sealed record CashPaymentRequest(
     Guid? OrderId = null,
     Guid? FarmerProfileId = null,
     IReadOnlyList<DebtAllocationInput>? DebtAllocations = null,
-    string? Note = null, Guid? OperationKey = null);
+    string? Note = null, Guid? OperationKey = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? ExpectedVersion = null);
 
 public sealed record CancelPaymentRequest(string? Reason = null);
 
@@ -64,7 +65,8 @@ public sealed record PaymentAllocationResponse(
     decimal AllocatedAmount,
     decimal PrepaymentConsumedAmount,
     string Status,
-    DateTimeOffset AllocatedAt);
+    DateTimeOffset AllocatedAt,
+    string? ReversalReason = null);
 
 public sealed record PaymentResponse(
     Guid Id,
@@ -87,8 +89,6 @@ public sealed record PaymentResponse(
     string? Note,
     decimal UnallocatedAmount,
     IReadOnlyList<PaymentAllocationResponse> Allocations, string? Reference = null, string? BankTransactionCode = null, string? ProofFileUrl = null,
-    // F3.24: a repayment the owner took back. ReversedBy is the owner's name and is null for the Farmer.
-    DateTimeOffset? ReversedAt = null, string? ReversalReason = null, string? ReversedBy = null,
     // What the customer still owed right after this repayment, from the ledger (a receipt printed again shows the same figure).
     decimal? DebtBalanceAfter = null);
 
@@ -101,7 +101,7 @@ public sealed record PaymentListItem(
     string Status,
     string? PayerName,
     DateTimeOffset? ConfirmedAt,
-    DateTimeOffset InitiatedAt);
+    DateTimeOffset InitiatedAt, string? ConfirmedByName = null);
 
 // RemainingToPay = order total − paid (never below 0). Refunds = refunds of the order's cancellation (managed by F4.5).
 public sealed record OrderPaymentSummary(

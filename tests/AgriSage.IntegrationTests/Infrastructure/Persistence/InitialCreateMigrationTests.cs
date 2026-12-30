@@ -93,7 +93,8 @@ public class InitialCreateMigrationTests
                 "20261222163044_CustomerCreditPreference",
                 "20261222163539_CreditTierRestrictions",
                 "20261223155811_BankDebtPaymentProof",
-                "20261223160353_ManualDebtEvidence"
+                "20261223160353_ManualDebtEvidence",
+                "20261228070716_DebtPrecisionAndReversal"
             ],
             context.Database.GetMigrations());
     }
@@ -184,6 +185,19 @@ public class InitialCreateMigrationTests
             operation => Assert.Equal("status IN ('DRAFT', 'CONFIRMED', 'CANCELLED', 'REVERSED', 'PENDING_APPROVAL', 'REJECTED')",
                 Assert.IsType<AddCheckConstraintOperation>(operation).Sql));
         Assert.Contains("rejection_reason IS NOT NULL", Assert.IsType<SqlOperation>(migration.DownOperations[0]).Sql);
+    }
+
+    [Fact]
+    public void Debt_precision_preserves_old_money_and_prevents_a_second_reversal()
+    {
+        using var context = CreateContext();
+        var migrations = context.GetService<IMigrationsAssembly>();
+        var migration = migrations.CreateMigration(migrations.Migrations["20261228070716_DebtPrecisionAndReversal"], context.Database.ProviderName!);
+        var columns = migration.UpOperations.OfType<AddColumnOperation>();
+        Assert.Equal(0, Assert.Single(columns, x => x.Name == "overdue_interest_carry").DefaultValue);
+        Assert.True(Assert.Single(columns, x => x.Name == "previous_debt_status").IsNullable);
+        Assert.True(Assert.Single(migration.UpOperations.OfType<CreateIndexOperation>()).IsUnique);
+        Assert.Contains("RAISE EXCEPTION", Assert.IsType<SqlOperation>(migration.DownOperations[0]).Sql);
     }
 
     [Fact]

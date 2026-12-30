@@ -131,7 +131,7 @@ public sealed class CropSeasonService(
                 throw new BusinessRuleException("Recorded debt can only be given a later due date, never an earlier one.");
             }
 
-            extension = await ExtendCollectingDebtAsync(season, oldDue, request.Reason!.Trim(), actor, DebtReasonCodeText.Require(request.ReasonCode), token);
+            extension = await ExtendCollectingDebtAsync(season, oldDue, request, request.Reason!.Trim(), actor, DebtReasonCodeText.Require(request.ReasonCode), token);
         }
 
         audit.Record("CROP_SEASON_UPDATED", "CROP_SEASON", season.Id, store, before,
@@ -172,17 +172,44 @@ public sealed class CropSeasonService(
             : new(null, null, null, null, null, null, "NONE", null, true);
     }
 
+    private IQueryable<DebtEntry> Candidates(Guid id, DateOnly oldDue) => db.DebtEntries.Where(e => e.CollectionCropSeasonId == id && e.DueDate == oldDue
+            && e.OutstandingAmount > 0 && e.Status != DebtEntryStatus.Paid && e.Status != DebtEntryStatus.Cancelled
+            && e.Status != DebtEntryStatus.Disputed);
+
+    public async Task<DebtExtensionQuote> ExtensionPreviewAsync(Guid id, DateOnly due, bool charge, CancellationToken token)
+    {
+        await access.OwnerActorAsync("CROP_SEASONS.MANAGE", token);
+        var store = await ActiveStore.GetIdAsync(db, token);
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
+        var season = await db.CropSeasons.AsNoTracking().SingleOrDefaultAsync(s => s.StoreId == store && s.Id == id, token)
+            ?? throw new NotFoundException("Crop season", id);
+        if (season.IsClosed || due <= season.PaymentDueDate)
+            throw new BusinessRuleException("Chỉ gia hạn cho vụ chưa đóng với hạn mới muộn hơn.");
+        var entries = await Candidates(id, season.PaymentDueDate).AsNoTracking().ToListAsync(token);
+        var ids = entries.Select(e => e.DebtAccountId).Distinct().ToList();
+        var accounts = await db.DebtAccounts.AsNoTracking().Where(a => a.StoreId == store && ids.Contains(a.Id))
+            .ToDictionaryAsync(a => a.Id, token);
+        var now = clock.UtcNow;
+        var today = BusinessCalendar.Today(now);
+        foreach (var group in entries.GroupBy(e => e.DebtAccountId))
+            accounts[group.Key].AccrueInterest(group.ToList(), today, now);
+        return PrepareExtension(entries, today, season.PaymentDueDate, due, charge);
+    }
+
+    private static DebtExtensionQuote PrepareExtension(List<DebtEntry> entries, DateOnly today, DateOnly oldDue, DateOnly due, bool? charge)
+    {
+        var quotes = entries.Select(e => DebtExtensionQuote.Prepare(e, [e], today, due, charge)).ToList();
+        return new(today, oldDue, due, quotes.Sum(q => q.Outstanding), quotes.Sum(q => q.AccruedInterest),
+            quotes.Sum(q => q.UpcomingBefore), quotes.Sum(q => q.UpcomingAfter), entries.Count, charge == true);
+    }
+
     // Entries collected in this season that still follow its old due date move to the new one; entries with their own
     // due date (a term cap, an earlier change or rollover to another date) keep it, and so do disputed entries (the owner
     // decides those). Runs under the store lock; every Farmer concerned is locked too, in id order (as the season-wide rollover
     // does), and the entries are read AFTER the locks, so a payment, an adjustment, a dispute or a rollover that was running
     // is seen as committed — never overwritten, never missed.
-    private async Task<DebtExtensionResult> ExtendCollectingDebtAsync(CropSeason season, DateOnly oldDue, string reason, Guid actor, DebtReasonCode code, CancellationToken token)
+    private async Task<DebtExtensionResult> ExtendCollectingDebtAsync(CropSeason season, DateOnly oldDue, UpdateCropSeasonRequest request, string reason, Guid actor, DebtReasonCode code, CancellationToken token)
     {
-        IQueryable<DebtEntry> Candidates() => db.DebtEntries.Where(e => e.CollectionCropSeasonId == season.Id && e.DueDate == oldDue
-            && e.OutstandingAmount > 0 && e.Status != DebtEntryStatus.Paid && e.Status != DebtEntryStatus.Cancelled
-            && e.Status != DebtEntryStatus.Disputed);
-
         // Each pass locks its Farmers in id order. A Farmer whose entry appears while the locks are taken (a delivery posting
         // debt at that moment) is locked in a later pass, possibly with a lower id than one already held. That cannot form a
         // cycle: the only paths that lock several Farmers (the season-wide rollover) take the store lock first, which this
@@ -194,7 +221,7 @@ public sealed class CropSeasonService(
         var locked = new HashSet<Guid>();
         while (true)
         {
-            var missing = (await (from e in Candidates().AsNoTracking()
+            var missing = (await (from e in Candidates(season.Id, oldDue).AsNoTracking()
                                   join a in db.DebtAccounts.AsNoTracking() on e.DebtAccountId equals a.Id
                                   select a.FarmerProfileId).Distinct().ToListAsync(token)).Where(f => !locked.Contains(f)).Order().ToList();
             if (missing.Count == 0) break;
@@ -206,12 +233,15 @@ public sealed class CropSeasonService(
         }
 
         await db.AccrueInterestAsync(season.StoreId, locked, clock.UtcNow, token);
-        var entries = await Candidates().Include(e => e.Actions).ToListAsync(token);
+        var entries = await Candidates(season.Id, oldDue).Include(e => e.Actions).ToListAsync(token);
+        var review = PrepareExtension(entries, Today, oldDue, season.PaymentDueDate, request.ChargeInterest);
+        if (request.Review is not null && request.Review != review)
+            throw new ConflictException("Công nợ của vụ đã thay đổi, vui lòng xem lại.");
         foreach (var entry in entries)
         {
             var action = entry.ChangeDueDate(season.PaymentDueDate, reason, actor, code);
             audit.Record("DEBT_CHANGE_DUE_DATE", "DEBT_ENTRY", entry.Id, season.StoreId,
-                new { dueDate = oldDue }, new { dueDate = season.PaymentDueDate, cropSeasonId = season.Id, actionId = action.Id, reasonCode = EnumText.Format(code) }, reason);
+                new { dueDate = oldDue }, new { dueDate = season.PaymentDueDate, cropSeasonId = season.Id, chargeInterest = request.ChargeInterest, actionId = action.Id, reasonCode = EnumText.Format(code) }, reason);
         }
 
         var skipped = await db.DebtEntries.CountAsync(e => e.CollectionCropSeasonId == season.Id && e.DueDate == oldDue

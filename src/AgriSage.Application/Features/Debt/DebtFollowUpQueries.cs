@@ -55,12 +55,12 @@ public sealed class DebtFollowUpQueries(IAgriSageDbContext db)
             ByRole = db.Users.IgnoreQueryFilters().Where(u => u.Id == f.CreatedBy).Select(u => (RoleCode?)u.Role.Code).FirstOrDefault(),
             // Posted PAYMENT ledger lines of the account since the contact (amount_delta is negative for a payment).
             PaidSince = db.DebtTransactions.Where(t => t.DebtAccountId == f.DebtAccountId
-                    && t.TransactionType == DebtTransactionType.Payment && t.Status == DebtTransactionStatus.Posted
+                    && (t.TransactionType == DebtTransactionType.Payment && !db.DebtTransactions.Any(reverse => reverse.ReversalOfTransactionId == t.Id)) && t.Status == DebtTransactionStatus.Posted
                     && t.OccurredAt >= paidFrom)
                 .Sum(t => (decimal?)-t.AmountDelta) ?? 0m,
             // The same lines up to the end of the promised day (Vietnam date of the payment).
             PaidByPromise = f.PromisedDate == null ? 0m : db.DebtTransactions.Where(t => t.DebtAccountId == f.DebtAccountId
-                    && t.TransactionType == DebtTransactionType.Payment && t.Status == DebtTransactionStatus.Posted
+                    && (t.TransactionType == DebtTransactionType.Payment && !db.DebtTransactions.Any(reverse => reverse.ReversalOfTransactionId == t.Id)) && t.Status == DebtTransactionStatus.Posted
                     && t.OccurredAt >= paidFrom && DateOnly.FromDateTime(t.OccurredAt.UtcDateTime.AddHours(7)) <= f.PromisedDate.Value)
                 .Sum(t => (decimal?)-t.AmountDelta) ?? 0m,
             HasLaterContact = db.DebtFollowUps.Any(o => o.DebtAccountId == f.DebtAccountId
@@ -110,6 +110,37 @@ public sealed class DebtFollowUpQueries(IAgriSageDbContext db)
         var rows = await Rows(db.DebtFollowUps.AsNoTracking().Where(f => latestIds.Contains(f.Id))).ToListAsync(token);
         return rows.ToDictionary(r => r.AccountId, r => new DebtFollowUpSummary(r.ContactedAt, EnumText.Format(r.Channel),
             EnumText.Format(r.Outcome), r.PromisedDate, Format(Status(r, today)), r.ByName));
+    }
+
+    internal async Task<PromisePage> PromisesAsync(IQueryable<DebtAccount> accounts, DebtPromiseListRequest request,
+        DateOnly today, CancellationToken token)
+    {
+        var latest = db.DebtFollowUps.AsNoTracking().Where(f => f.PromisedDate != null &&
+            f.Id == db.DebtFollowUps.Where(o => o.DebtAccountId == f.DebtAccountId)
+                .OrderByDescending(o => o.ContactedAt).ThenByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id)
+                .Select(o => o.Id).First());
+        var contacts = Rows(latest);
+        contacts = request.View switch
+        {
+            "waiting" => contacts.Where(r => r.PromisedDate > today),
+            "broken" => contacts.Where(r => r.PromisedDate < today),
+            _ => contacts.Where(r => r.PromisedDate == today)
+        };
+        var query = from a in accounts
+                    join f in contacts on a.Id equals f.AccountId
+                    where f.PaidSince < (f.PromisedAmount ?? (f.OverdueAmount > 0 ? f.OverdueAmount : f.OutstandingAmount))
+                    select new { a.Id, a.FarmerProfileId, a.FarmerProfile.User.FullName, a.FarmerProfile.User.PhoneNumber,
+                        a.CurrentBalance, f.PromisedDate, f.PaidSince,
+                        Target = f.PromisedAmount ?? (f.OverdueAmount > 0 ? f.OverdueAmount : f.OutstandingAmount),
+                        Overdue = db.DebtEntries.Where(e => e.DebtAccountId == a.Id && e.DueDate < today)
+                            .Sum(e => (decimal?)e.OutstandingAmount) ?? 0m };
+        var totals = await query.GroupBy(_ => 1).Select(g => new { Count = g.Count(), Amount = g.Sum(x => x.CurrentBalance),
+            Late = g.Sum(x => x.Overdue) }).SingleOrDefaultAsync(token);
+        if (totals == null) return new([], 0, 0, 0);
+        var page = await query.OrderBy(r => r.PromisedDate).ThenBy(r => r.Id).Skip(request.Skip).Take(request.PageSize).ToListAsync(token);
+        var summary = await LatestAsync(page.Select(r => r.Id).ToList(), today, token);
+        return new(page.Select(r => new PromiseCustomer(r.FarmerProfileId, r.FullName, r.PhoneNumber, r.CurrentBalance,
+            r.Overdue, summary[r.Id], r.PaidSince, Math.Min(r.CurrentBalance, r.Target - r.PaidSince))).ToList(), totals.Count, totals.Amount, totals.Late);
     }
 
     // Owner dashboard (DEBT.READ_DASHBOARD): counts only, for the active store.

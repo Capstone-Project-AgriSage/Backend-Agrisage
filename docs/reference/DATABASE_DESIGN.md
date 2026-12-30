@@ -3677,11 +3677,6 @@ POSTED
 REVERSED
 ```
 
-A repayment recorded by mistake (2026-12-30): its `PAYMENT` row and the `REVERSAL` row that undoes it
-(`reversal_of_transaction_id`, no `payment_allocation_id`) are both `REVERSED`. Their amounts add up to zero, so the
-sum of all rows and the sum of the `POSTED` rows both equal `debt_accounts.current_balance`. This is the only change
-made to a ledger row after it is posted.
-
 Sign convention:
 
 ```text
@@ -7389,7 +7384,7 @@ failures with bounded exponential delay. Migration `DebtSmsOutbox` adds only thi
 
 `financial_write_operations`: UUID primary key; store_id and actor_id restricted foreign keys; operation varchar(32), request_key UUID, request_hash varchar(64), result_id UUID, optional related_result_id UUID, recorded_at timestamptz. Unique (store_id, operation, request_key). Immutable operation markers commit with the owning financial transaction. Result UUID is polymorphic (Payment or DebtEntry); historical rows are not backfilled or changed.
 
-Bank transfer remediation: payments.bank_transaction_code nullable varchar(150), normalized trimmed uppercase for new explicit bank codes; unique (store_id, bank_transaction_code) WHERE bank_transaction_code IS NOT NULL. Legacy free-text reference is untouched; rejected receipts retain codes; a receipt reversed as a mistake (2026-12-30) releases its code into its note.
+Bank transfer remediation: payments.bank_transaction_code nullable varchar(150), normalized trimmed uppercase for new explicit bank codes; unique (store_id, bank_transaction_code) WHERE bank_transaction_code IS NOT NULL. Legacy free-text reference is untouched; rejected receipts retain codes.
 
 
 ## Currency write safety and Local correction — 2026-12-14

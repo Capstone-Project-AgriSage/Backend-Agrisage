@@ -8,8 +8,8 @@ using Microsoft.EntityFrameworkCore;
 namespace AgriSage.Application.Features.Debt;
 
 // F3.25: the debt statement of one customer over a period, to be printed, checked and signed by both sides ("biên bản đối
-// chiếu công nợ"). Read only and built from the ledger alone, so it also answers for a day in the past. A repayment that was
-// reversed counts nowhere: both of its rows are REVERSED.
+// chiếu công nợ"). Read only and built from the ledger alone, so it also answers for a day in the past. A receipt taken back as
+// a mistake is left out together with the REVERSAL row that undoes it: the two add up to zero.
 public sealed class DebtStatementService(IAgriSageDbContext db, IDateTimeProvider clock) : IDebtStatementService
 {
     public async Task<DebtStatementResponse> GetAsync(Guid farmerProfileId, DebtStatementRequest request, CancellationToken token)
@@ -28,7 +28,8 @@ public sealed class DebtStatementService(IAgriSageDbContext db, IDateTimeProvide
         var start = BusinessCalendar.StartOfDay(from);
         var end = BusinessCalendar.StartOfDay(to.AddDays(1));
         var ledger = db.DebtTransactions.AsNoTracking()
-            .Where(t => t.DebtAccountId == account.Id && t.Status == DebtTransactionStatus.Posted && t.OccurredAt < end);
+            .Where(t => t.DebtAccountId == account.Id && t.Status == DebtTransactionStatus.Posted && t.OccurredAt < end
+                && t.ReversalOfTransactionId == null && !db.DebtTransactions.Any(r => r.ReversalOfTransactionId == t.Id));
         var opening = await BalanceAsync(ledger.Where(t => t.OccurredAt < start), token);
         var rows = await ledger.Where(t => t.OccurredAt >= start).OrderBy(t => t.OccurredAt).ThenBy(t => t.Id)
             .Select(t => new Row(t.Id, t.TransactionType, t.OccurredAt, t.AmountDelta, t.InterestDelta, t.OverdueInterestDelta,

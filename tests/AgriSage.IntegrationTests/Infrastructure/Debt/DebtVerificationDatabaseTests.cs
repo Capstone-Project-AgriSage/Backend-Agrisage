@@ -46,6 +46,52 @@ public sealed class DebtVerificationDatabaseTests
         return (farmer.Id, user.Id);
     }
 
+    [CreditDbFact]
+    public async Task Group_usage_is_weighted_by_granted_limit_not_averaged_per_customer()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        var other = await FarmerAsync(e, "Second");
+        At(e, 2026, 12, 6);
+        using var scope = e.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        await db.FarmerCreditProfiles.Where(x => x.FarmerProfileId == e.FarmerId)
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.CreditLimit, 10_000_000m), Token);
+        await db.FarmerCreditProfiles.Where(x => x.FarmerProfileId == other.ProfileId)
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.CreditLimit, 30_000_000m), Token);
+        await ManualAsync(e, e.FarmerId, 9_000_000m, new DateOnly(2027, 1, 10));
+        await ManualAsync(e, other.ProfileId, 3_000_000m, new DateOnly(2027, 1, 10));
+        var report = scope.ServiceProvider.GetRequiredService<AgriSage.Application.Features.Reports.IDebtReportService>();
+        var row = Assert.Single((await report.GroupsAsync(Token)).Rows);
+        Assert.Equal(0.30m, row.Utilization);
+        Assert.Equal(28_000_000m, row.Members.Sum(m => m.AvailableCredit));
+    }
+
+    [CreditDbFact]
+    public async Task Aging_before_on_and_after_rollover_follows_the_effective_business_day()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        At(e, 2027, 8, 20);
+        using var scope = e.Scope();
+        var seasons = scope.ServiceProvider.GetRequiredService<ICropSeasonService>();
+        var source = await seasons.CreateAsync(new("A-27", "Vụ A", new(2027, 8, 20), new(2027, 9, 10), 30, new(2027, 5, 1)), Token);
+        var next = await seasons.CreateAsync(new("B-27", "Vụ B", new(2027, 11, 1), new(2027, 11, 10), 30), Token);
+        var id = (await ManualAsync(e, e.FarmerId, 5_000_000m, new(2027, 10, 10))).Id;
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE debt_entries SET origin_crop_season_id = {source.Id}, collection_crop_season_id = {source.Id} WHERE id = {id}", Token);
+        At(e, 2027, 10, 20);
+        await Run(e, sp => sp.GetRequiredService<IDebtRolloverService>().RolloverAsync(id, new("MAT_MUA", "Chuyển vụ", next.Id), Token));
+        At(e, 2027, 10, 26);
+        var report = scope.ServiceProvider.GetRequiredService<AgriSage.Application.Features.Reports.IDebtReportService>();
+        foreach (var day in new[] { 10, 15, 20, 25 })
+        {
+            var totals = (await report.AgingAsync(new(new DateOnly(2027, 10, day)), Token)).Totals;
+            Assert.Equal(5_000_000m, totals.Total);
+            Assert.Equal(day == 15 ? 5_000_000m : 0m, totals.Days1To30);
+            Assert.Equal(totals.Total - totals.Days1To30, totals.NotDue);
+        }
+    }
+
     private static Task<DebtEntryResponse> ManualAsync(CreditTestDatabase e, Guid farmer, decimal amount, DateOnly due) =>
         Run(e, sp => sp.GetRequiredService<IDebtService>().ReviewedManualAsync(farmer, new(amount, due, "Đơn chịu"), Token));
 
@@ -225,6 +271,14 @@ public sealed class DebtVerificationDatabaseTests
         Assert.Equal((dx.Id, ht.Id, ht.Id, td.Id), (actions[0].OldCropSeasonId!.Value, actions[0].NewCropSeasonId!.Value, actions[2].OldCropSeasonId!.Value, actions[2].NewCropSeasonId!.Value));
 
         // The due date at a given moment: the last change made by then, else the original.
+        var reports = verify.ServiceProvider.GetRequiredService<AgriSage.Application.Features.Reports.IDebtReportService>();
+        var past = await reports.AgingAsync(new(new DateOnly(2027, 4, 20)), Token);
+        Assert.True(past.Totals.Days1To30 > 0);
+        Assert.Equal(past.Totals.Total, past.Totals.Days1To30);
+        var extended = await reports.AgingAsync(new(new DateOnly(2027, 5, 1)), Token);
+        Assert.True(extended.Totals.NotDue > 0);
+        Assert.Equal(extended.Totals.Total, extended.Totals.NotDue);
+
         DateOnly DueAt(DateTimeOffset moment) => actions.LastOrDefault(a => a.CreatedAt <= moment)?.NewDueDate ?? stored.OriginalDueDate;
         Assert.Equal(new DateOnly(2027, 4, 14), DueAt(new DateTimeOffset(2027, 4, 1, 0, 0, 0, TimeSpan.Zero)));
         Assert.Equal(new DateOnly(2027, 9, 14), DueAt(new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero)));

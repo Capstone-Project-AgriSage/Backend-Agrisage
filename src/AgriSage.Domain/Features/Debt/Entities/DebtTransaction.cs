@@ -1,12 +1,10 @@
 using AgriSage.Domain.Common;
-using AgriSage.Domain.Common.Exceptions;
 using AgriSage.Domain.Features.Debt.Enums;
 
 namespace AgriSage.Domain.Features.Debt.Entities;
 
 // Immutable Accounts Receivable ledger row. Created only by DebtAccount, which keeps
-// current_balance and balance_after consistent; never edited or deleted. The one change allowed after posting is
-// POSTED → REVERSED, when the owner takes back a repayment recorded by mistake.
+// current_balance and balance_after consistent; never edited or deleted.
 // Sign convention: positive amount_delta = receivable increases, negative = decreases.
 public sealed class DebtTransaction : SoftDeletableChildEntity
 {
@@ -27,7 +25,7 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
         string? note = null,
         Guid? salesReturnId = null,
         decimal interestDelta = 0,
-        decimal overdueInterestDelta = 0)
+        decimal overdueInterestDelta = 0, Guid? reversalOf = null, string? previousDebtStatus = null)
     {
         DebtAccountId = debtAccountId;
         DebtEntryId = debtEntryId;
@@ -43,6 +41,8 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
         InterestDelta = interestDelta;
         OverdueInterestDelta = overdueInterestDelta;
         Status = DebtTransactionStatus.Posted;
+        ReversalOfTransactionId = reversalOf;
+        PreviousDebtStatus = previousDebtStatus;
     }
 
     public Guid DebtAccountId { get; private set; }
@@ -73,22 +73,11 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
 
     public DebtTransactionStatus Status { get; private set; }
 
+    public string? PreviousDebtStatus { get; private set; }
+
     public Guid? ReversalOfTransactionId { get; private set; }
 
     public Guid? CreatedBy { get; private set; }
 
     public string? Note { get; private set; }
-
-    // A mistaken repayment and its REVERSAL are both REVERSED: together they are zero and neither counts in the POSTED sums.
-    internal void MarkReversed()
-    {
-        if (Status == DebtTransactionStatus.Reversed) throw new DomainException("The debt transaction is already reversed.");
-        Status = DebtTransactionStatus.Reversed;
-    }
-
-    internal void Reverses(DebtTransaction original)
-    {
-        ReversalOfTransactionId = original.Id;
-        Status = DebtTransactionStatus.Reversed;
-    }
 }

@@ -1528,6 +1528,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(0m)
                         .HasColumnName("overdue_interest_amount");
 
+                    b.Property<int>("OverdueInterestCarry")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("overdue_interest_carry");
+
                     b.Property<decimal>("OverdueInterestExact")
                         .HasPrecision(20, 6)
                         .HasColumnType("numeric(20,6)")
@@ -1638,6 +1643,8 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_debt_entries_incurred_date", "incurred_on IS NULL OR incurred_on <= due_date");
 
                             t.HasCheckConstraint("ck_debt_entries_installment", "installment_number BETWEEN 1 AND installment_count");
+
+                            t.HasCheckConstraint("ck_debt_entries_interest_carry", "overdue_interest_carry BETWEEN -1 AND 1");
 
                             t.HasCheckConstraint("ck_debt_entries_interest_outstanding", "interest_outstanding BETWEEN 0 AND interest_amount");
 
@@ -2011,6 +2018,10 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("payment_allocation_id");
 
+                    b.Property<string>("PreviousDebtStatus")
+                        .HasColumnType("text")
+                        .HasColumnName("previous_debt_status");
+
                     b.Property<Guid?>("ReversalOfTransactionId")
                         .HasColumnType("uuid")
                         .HasColumnName("reversal_of_transaction_id");
@@ -2057,6 +2068,11 @@ namespace AgriSage.Infrastructure.Persistence.Migrations
                     b.HasIndex("DebtEntryId", "OccurredAt")
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_debt_transactions_debt_entry_id_occurred_at");
+
+                    b.HasIndex(new[] { "ReversalOfTransactionId" }, "ux_debt_reversal_source")
+                        .IsUnique()
+                        .HasDatabaseName("ux_debt_reversal_source")
+                        .HasFilter("reversal_of_transaction_id IS NOT NULL");
 
                     b.HasIndex(new[] { "PaymentAllocationId" }, "ux_debt_transactions_payment_source")
                         .IsUnique()

@@ -138,6 +138,10 @@ public sealed class DebtEntry : SoftDeletableEntity
     // Overdue interest before rounding. Each posting rounds this running total, so daily runs add up to the exact money.
     public decimal OverdueInterestExact { get; private set; }
 
+    // Signed thirds of one millionth of a dong, relative to the existing six-place balance.
+    // A two-place monthly percentage divided by 30 days has denominator 300,000.
+    public int OverdueInterestCarry { get; private set; }
+
     // Monthly interest this payment's principal has earned but that is charged evenly in later months. Not owed yet.
     public decimal DeferredInterest { get; private set; }
 
@@ -340,8 +344,12 @@ public sealed class DebtEntry : SoftDeletableEntity
     // Returns the whole dong the running total grew by; 0 while it has not reached the next dong.
     internal decimal AddOverdueInterest(decimal exact)
     {
-        OverdueInterestExact += decimal.Round(exact, 6, MidpointRounding.AwayFromZero);
-        var added = CostRounding.RoundMoney(OverdueInterestExact) - OverdueInterestAmount;
+        var increment = decimal.Round(exact, 6, MidpointRounding.AwayFromZero);
+        var thirds = OverdueInterestCarry + (int)decimal.Round((exact - increment) * 3_000_000m);
+        var correction = Math.Sign(thirds) * (Math.Abs(thirds) / 2);
+        OverdueInterestCarry = thirds - correction * 3;
+        OverdueInterestExact += increment + correction / 1_000_000m;
+        var added = CostRounding.RoundMoney(OverdueInterestExact + OverdueInterestCarry / 3_000_000m) - OverdueInterestAmount;
         OverdueInterestAmount += added;
         OverdueInterestOutstanding += added;
         OutstandingAmount += added;
@@ -385,6 +393,21 @@ public sealed class DebtEntry : SoftDeletableEntity
         }
     }
 
+    internal void RestorePayment(DebtTransaction payment)
+    {
+        if (!Enum.TryParse<DebtEntryStatus>(payment.PreviousDebtStatus, out var previous)
+            || previous is not (DebtEntryStatus.Open or DebtEntryStatus.Adjusted or DebtEntryStatus.Disputed or DebtEntryStatus.PartiallyPaid)
+            || Status == DebtEntryStatus.Cancelled || payment.PrincipalDelta > 0 || payment.InterestDelta > 0
+            || payment.OverdueInterestDelta > 0 || PrincipalOutstanding - payment.PrincipalDelta > OriginalAmount
+            || InterestOutstanding - payment.InterestDelta > InterestAmount
+            || OverdueInterestOutstanding - payment.OverdueInterestDelta > OverdueInterestAmount)
+            throw new DomainException("Cannot restore this debt payment.");
+        OutstandingAmount -= payment.AmountDelta;
+        InterestOutstanding -= payment.InterestDelta;
+        OverdueInterestOutstanding -= payment.OverdueInterestDelta;
+        Status = previous;
+    }
+
     internal DebtSplit ApplyPayment(decimal amount)
     {
         EnsureNotClosed();
@@ -399,25 +422,6 @@ public sealed class DebtEntry : SoftDeletableEntity
         }
 
         return split;
-    }
-
-    // Undoes one repayment. A debt that repayment had closed opens again; the days it was closed are not charged, because the
-    // customer did not cause the mistake.
-    internal void ReversePayment(DebtSplit split, DateOnly today)
-    {
-        if (Status == DebtEntryStatus.Cancelled)
-        {
-            throw new DomainException($"Debt entry '{EntryNumber}' was written off after this repayment.");
-        }
-
-        if (Status == DebtEntryStatus.Paid && InterestAccruedThrough < today) AccruedTo(today);
-        InterestOutstanding += split.Interest;
-        OverdueInterestOutstanding += split.OverdueInterest;
-        OutstandingAmount += split.Principal + split.Interest + split.OverdueInterest;
-        if (Status != DebtEntryStatus.Disputed)
-        {
-            RefreshStatus();
-        }
     }
 
     // ADJUST only decreases the outstanding amount; returns the action the Debt Transaction references.

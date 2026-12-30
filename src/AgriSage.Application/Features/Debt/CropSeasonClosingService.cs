@@ -71,6 +71,7 @@ public sealed class CropSeasonClosingService(
 
     public async Task<PagedResult<DebtBySeasonItem>> ReportAsync(DebtBySeasonRequest request, CancellationToken token)
     {
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
         var store = await ActiveStore.GetIdAsync(db, token);
         var query = db.CropSeasons.AsNoTracking().Where(s => s.StoreId == store);
         if (request.Year is { } year) query = query.Where(s => s.HarvestStart.Year == year);
@@ -122,7 +123,7 @@ public sealed class CropSeasonClosingService(
         var entryIds = entries.Select(e => e.Id).ToList();
         var moves = await db.DebtTransactions.AsNoTracking()
             .Where(t => t.DebtEntryId != null && entryIds.Contains(t.DebtEntryId.Value) && t.Status == DebtTransactionStatus.Posted
-                && (t.TransactionType == DebtTransactionType.Payment || t.TransactionType == DebtTransactionType.AdjustmentOut
+                && ((t.TransactionType == DebtTransactionType.Payment && !db.DebtTransactions.Any(reverse => reverse.ReversalOfTransactionId == t.Id)) || t.TransactionType == DebtTransactionType.AdjustmentOut
                     || t.TransactionType == DebtTransactionType.Return))
             .Select(t => new { EntryId = t.DebtEntryId!.Value, t.TransactionType, t.OccurredAt }).ToListAsync(token);
         var byEntry = moves.ToLookup(m => m.EntryId);
@@ -220,7 +221,7 @@ public sealed class CropSeasonClosingService(
                            join x in entries on t.DebtEntryId equals (Guid?)x.Entry.Id
                            where x.Entry.OriginCropSeasonId != null && ids.Contains(x.Entry.OriginCropSeasonId.Value)
                                && t.Status == DebtTransactionStatus.Posted
-                               && (t.TransactionType == DebtTransactionType.Payment || t.TransactionType == DebtTransactionType.Return
+                               && ((t.TransactionType == DebtTransactionType.Payment && !db.DebtTransactions.Any(reverse => reverse.ReversalOfTransactionId == t.Id)) || t.TransactionType == DebtTransactionType.Return
                                    || t.TransactionType == DebtTransactionType.AdjustmentOut)
                            group t by new { Season = x.Entry.OriginCropSeasonId!.Value, t.TransactionType, t.DebtEntryActionId } into g
                            select new { g.Key.Season, g.Key.TransactionType, g.Key.DebtEntryActionId, Amount = g.Sum(t => -t.AmountDelta) })

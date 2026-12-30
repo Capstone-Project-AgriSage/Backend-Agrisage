@@ -29,6 +29,11 @@ public sealed class CropSeasonsController(ICropSeasonService service, IDebtRollo
         return CreatedAtAction(nameof(Get), new { id = season.Id }, season);
     }
 
+    [HttpGet("{id:guid}/debt/extension-preview")]
+    [Authorize(Roles = ApiRoles.Manage)]
+    public Task<DebtExtensionQuote> ExtensionPreview(Guid id, [FromQuery] DateOnly due, [FromQuery] bool charge, CancellationToken token) =>
+        service.ExtensionPreviewAsync(id, due, charge, token);
+
     [HttpPut("{id:guid}")]
     [Authorize(Roles = ApiRoles.Manage)]
     public Task<CropSeasonResponse> Update(Guid id, UpdateCropSeasonRequest request, CancellationToken token) =>

@@ -66,8 +66,8 @@ public sealed class FinancialWorkbook : IFinancialWorkbook
                 "Gốc cuối", "Lãi đầu", "Lãi trong hạn", "Lãi quá hạn", "Thu lãi", "Giảm lãi", "Lãi cuối", "Dư cuối"],
                 report.Customers.Append(report.Total).Select(x => new object[] { x.Customer, x.Opening, x.Issued, x.PaidPrincipal,
                     x.Returned, x.Adjustments, x.Closing, x.OpeningInterest, x.Regular, x.Late, x.PaidInterest, x.Waived, x.ClosingInterest, x.Outstanding }));
-            Sheet("Hạn mức và dự báo", now, ["Khách hàng", "Hạn mức", "Đang dùng", "Giữ", "Khả dụng", "Lãi dự kiến ngoài sổ"],
-                report.Positions.Select(x => new object[] { x.Customer, x.Limit, x.Used, x.Held, x.Available, x.Projected }));
+            Sheet("Hạn mức và dự báo", now, ["Khách hàng", "Hạn mức", "Đã sử dụng", "Trong đó đang giữ", "Còn lại", "Lãi dự kiến ngoài sổ", "Gốc còn lại"],
+                report.Positions.Select(x => new object[] { x.Customer, x.Limit, x.Used, x.Held, x.Available, x.Projected, x.Principal }));
             Sheet("Vụ thu nợ", now, ["Vụ", "Dư nợ"], report.Seasons.Select(x => new object[] { x.Season, x.Outstanding }));
             Sheet("Tuổi nợ", now, ["Khách hàng", "Chưa quá hạn", "1–30 ngày", "31–60 ngày", "61–90 ngày", "Trên 90 ngày", "Tổng quá hạn", "Dư nợ"],
                 report.Aging.Rows.Select(x => new object[] { x.FullName, x.NotDue, x.Days1To30, x.Days31To60, x.Days61To90, x.Over90, x.Total - x.NotDue, x.Total }));

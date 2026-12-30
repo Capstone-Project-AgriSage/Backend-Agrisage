@@ -193,6 +193,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         }
 
         EnsureCanPost(-allocation.AllocatedAmount);
+        var previous = entry.Status.ToString();
         var split = entry.ApplyPayment(allocation.AllocatedAmount);
 
         return Post(
@@ -201,34 +202,21 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             entry.Id,
             occurredAt,
             createdBy,
-            paymentAllocationId: allocation.Id,
+            paymentAllocationId: allocation.Id, previousDebtStatus: previous,
             split: Negative(split));
     }
 
-    // Takes back a repayment recorded by mistake (wrong amount, wrong customer, money that never arrived): the debt gets back
-    // exactly the principal and interest that repayment took, and both ledger rows become REVERSED.
-    public DebtTransaction ReversePayment(DebtEntry entry, DebtTransaction payment, string reason, Guid createdBy,
-        DateTimeOffset occurredAt, DateOnly today)
+    public DebtTransaction RestorePayment(DebtEntry entry, DebtTransaction source, string reason, Guid actor, DateTimeOffset at)
     {
         EnsureOwns(entry);
-        if (payment.DebtAccountId != Id || payment.DebtEntryId != entry.Id
-            || payment.TransactionType != DebtTransactionType.Payment || payment.Status != DebtTransactionStatus.Posted)
-        {
-            throw new DomainException("Only a posted repayment of this debt can be reversed.");
-        }
-
-        entry.ReversePayment(new(-payment.PrincipalDelta, -payment.InterestDelta, -payment.OverdueInterestDelta), today);
-        payment.MarkReversed();
-        var reversal = Post(
-            DebtTransactionType.Reversal,
-            -payment.AmountDelta,
-            entry.Id,
-            occurredAt,
-            createdBy,
-            note: reason,
-            split: new(-payment.PrincipalDelta, -payment.InterestDelta, -payment.OverdueInterestDelta));
-        reversal.Reverses(payment);
-        return reversal;
+        if (source.DebtAccountId != Id || source.DebtEntryId != entry.Id ||
+            source.TransactionType != DebtTransactionType.Payment || source.AmountDelta >= 0 ||
+            source.Status != DebtTransactionStatus.Posted || source.PaymentAllocationId == null)
+            throw new DomainException("Invalid payment source.");
+        entry.RestorePayment(source);
+        return Post(DebtTransactionType.Reversal, -source.AmountDelta, entry.Id, at, actor,
+            note: Guard.NotNullOrWhiteSpace(reason), reversalOf: source.Id,
+            split: new(-source.PrincipalDelta, -source.InterestDelta, -source.OverdueInterestDelta));
     }
 
     public DebtTransaction AdjustEntry(
@@ -321,7 +309,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         Guid? debtEntryActionId = null,
         string? note = null,
         Guid? salesReturnId = null,
-        DebtSplit split = default)
+        DebtSplit split = default, Guid? reversalOf = null, string? previousDebtStatus = null)
     {
         EnsureCanPost(amountDelta);
 
@@ -343,6 +331,6 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             note,
             salesReturnId,
             split.Interest,
-            split.OverdueInterest);
+            split.OverdueInterest, reversalOf, previousDebtStatus);
     }
 }

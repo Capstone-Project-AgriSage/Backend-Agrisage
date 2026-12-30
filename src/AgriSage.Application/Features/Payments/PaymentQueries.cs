@@ -22,7 +22,7 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         PaymentStatus Status,
         string? PayerName,
         DateTimeOffset? ConfirmedAt,
-        DateTimeOffset InitiatedAt);
+        DateTimeOffset InitiatedAt, string? ConfirmedByName);
 
     // The farmer profile of the signed-in user, or null for a user without one.
     public Task<Guid?> FindFarmerProfileIdAsync(Guid userId, CancellationToken cancellationToken) =>
@@ -50,11 +50,6 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         var entryNumbers = await context.DebtEntries.AsNoTracking().Where(e => entryIds.Contains(e.Id))
             .ToDictionaryAsync(e => e.Id, e => e.EntryNumber, cancellationToken);
 
-        var reversed = payment.PaymentContext == PaymentContext.DebtRepayment
-            ? allocations.FirstOrDefault(a => a.ReversedAt != null) : null;
-        var reversedBy = farmerProfileId is null && reversed?.ReversedBy is { } actor
-            ? await context.Users.AsNoTracking().IgnoreQueryFilters().Where(u => u.Id == actor).Select(u => u.FullName)
-                .FirstOrDefaultAsync(cancellationToken) : null;
         var allocationIds = allocations.Select(a => a.Id).ToList();
         // Its ledger rows are posted together; every one of them lowers the balance, so the smallest is the last.
         var balanceAfter = entryIds.Count == 0 ? null : await context.DebtTransactions.AsNoTracking()
@@ -91,8 +86,8 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
                 a.AllocatedAmount,
                 a.PrepaymentConsumedAmount,
                 EnumText.Format(a.Status),
-                a.AllocatedAt)).ToList(), payment.ProviderTransactionId, payment.BankTransactionCode, payment.ProofFileUrl,
-            reversed?.ReversedAt, reversed?.ReversalReason, reversedBy, balanceAfter);
+                a.AllocatedAt, farmerProfileId is null && a.DebtEntryId.HasValue ? a.ReversalReason : null)).ToList(),
+                payment.ProviderTransactionId, payment.BankTransactionCode, payment.ProofFileUrl, balanceAfter);
     }
 
     public async Task<PagedResult<PaymentListItem>> ListAsync(
@@ -104,7 +99,7 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
             .Skip(request.Skip).Take(request.PageSize)
             .ToListAsync(cancellationToken);
 
-        return new PagedResult<PaymentListItem>(rows.Select(ToListItem).ToList(), request.Page, request.PageSize, total);
+        return new PagedResult<PaymentListItem>(rows.Select(row => ToListItem(farmerProfileId.HasValue ? row with { ConfirmedByName = null } : row)).ToList(), request.Page, request.PageSize, total);
     }
 
     public async Task<PaymentListSummary> SummaryAsync(PaymentListRequest request, Guid? farmerProfileId, CancellationToken cancellationToken)
@@ -196,7 +191,7 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
 
         var payments = (await Rows(context.Payments.Where(p => p.OrderId == orderId), newestFirst: false)
                 .ToListAsync(cancellationToken))
-            .Select(ToListItem).ToList();
+            .Select(row => ToListItem(farmerProfileId.HasValue ? row with { ConfirmedByName = null } : row)).ToList();
 
         var allocations = await context.PaymentAllocations.AsNoTracking()
             .Where(a => a.OrderId == orderId && a.Status == PaymentAllocationStatus.Active)
@@ -242,7 +237,7 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
             x.Payment.Id, x.Payment.PaymentNumber, x.Payment.PaymentContext, x.Payment.PaymentMethod, x.Payment.Amount,
             x.Payment.Status,
             x.Farmer != null ? x.Farmer.User.FullName : x.Order != null ? x.Order.CustomerNameSnapshot : null,
-            x.Payment.ConfirmedAt, x.Payment.InitiatedAt));
+            x.Payment.ConfirmedAt, x.Payment.InitiatedAt, context.Users.Where(u => u.Id == x.Payment.ConfirmedBy).Select(u => u.FullName).FirstOrDefault()));
     }
 
     private static PaymentListItem ToListItem(Row row) => new(
@@ -254,5 +249,5 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         EnumText.Format(row.Status),
         row.PayerName,
         row.ConfirmedAt,
-        row.InitiatedAt);
+        row.InitiatedAt, row.ConfirmedByName);
 }

@@ -67,7 +67,8 @@ public sealed record UpdateCropSeasonRequest(
     bool ApplyNewDueDateToCollectingDebts = false,
     string? Reason = null,
     string? ReasonCode = null,
-    DateOnly? StartsOn = null, DateOnly? EndsOn = null, string? Region = null);
+    DateOnly? StartsOn = null, DateOnly? EndsOn = null, string? Region = null,
+    bool? ChargeInterest = null, DebtExtensionQuote? Review = null);
 
 // The season a Farmer's credit order placed today would belong to, with its due date. Only an estimate: debt is created
 // on delivery (D15). DueRule: SEASON, CAPPED (store term cap), TERM_DAYS (credit-tier term, no season) or NONE (no credit).
@@ -87,6 +88,7 @@ public interface ICropSeasonService
     Task<PagedResult<CropSeasonResponse>> ListAsync(CropSeasonListRequest request, CancellationToken token);
     Task<CropSeasonResponse> GetAsync(Guid id, CancellationToken token);
     Task<CropSeasonResponse> CreateAsync(CreateCropSeasonRequest request, CancellationToken token);
+    Task<DebtExtensionQuote> ExtensionPreviewAsync(Guid id, DateOnly due, bool charge, CancellationToken token);
     Task<CropSeasonResponse> UpdateAsync(Guid id, UpdateCropSeasonRequest request, CancellationToken token);
     Task<MyCurrentCropSeasonResponse> MyCurrentAsync(CancellationToken token);
 }

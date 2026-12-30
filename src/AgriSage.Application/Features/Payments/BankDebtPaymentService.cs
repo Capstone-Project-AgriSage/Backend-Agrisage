@@ -10,7 +10,8 @@ using Microsoft.EntityFrameworkCore;
 namespace AgriSage.Application.Features.Payments;
 
 public sealed record BankDebtPaymentRequest(Guid FarmerProfileId, decimal Amount,
-    DateTimeOffset? PaymentDate = null, string? Note = null, string? Reference = null, Guid? OperationKey = null, string? BankTransactionCode = null, string? ProofFileUrl = null);
+    DateTimeOffset? PaymentDate = null, string? Note = null, string? Reference = null, Guid? OperationKey = null, string? BankTransactionCode = null, string? ProofFileUrl = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? ExpectedVersion = null);
 public sealed record RejectDebtPaymentRequest(string Reason);
 public sealed class BankDebtPaymentRequestValidator : AbstractValidator<BankDebtPaymentRequest>
 {
@@ -31,7 +32,7 @@ public sealed class RejectDebtPaymentRequestValidator : AbstractValidator<Reject
 public interface IBankDebtPaymentService
 {
     Task<PaymentResponse> RecordAsync(BankDebtPaymentRequest request, CancellationToken token);
-    Task<PaymentResponse> ConfirmAsync(Guid id, CancellationToken token, string? bankTransactionCode = null);
+    Task<PaymentResponse> ConfirmAsync(Guid id, CancellationToken token, string? bankTransactionCode = null, long? expectedVersion = null);
     Task<PaymentResponse> RejectAsync(Guid id, RejectDebtPaymentRequest request, CancellationToken token);
 }
 
@@ -56,8 +57,11 @@ public sealed class BankDebtPaymentService(IAgriSageDbContext db, IRowLockServic
             throw new ConflictException("This bank transaction code was already recorded.");
         await locks.LockFarmerProfileAsync(request.FarmerProfileId, token);
         await access.FindAsync(request.FarmerProfileId, token);
-        var balance = await db.DebtAccounts.Where(a => a.StoreId == store && a.FarmerProfileId == request.FarmerProfileId)
-            .Select(a => a.CurrentBalance).FirstOrDefaultAsync(token);
+        var account = await db.DebtAccounts.Where(a => a.StoreId == store && a.FarmerProfileId == request.FarmerProfileId)
+            .Select(a => new { a.CurrentBalance, a.Version }).SingleOrDefaultAsync(token);
+        if (request.ExpectedVersion is { } expected && expected != account?.Version)
+            throw new ConflictException("Sổ nợ đã thay đổi. Kiểm tra lại trước khi ghi chuyển khoản.");
+        var balance = account?.CurrentBalance ?? 0m;
         if (request.Amount <= 0 || request.Amount > balance) throw new BusinessRuleException("Payment must be positive and within current outstanding debt.");
         var number = await DocumentNumbers.NextAsync(db.Payments.IgnoreQueryFilters().AsNoTracking().Where(p => p.StoreId == store)
             .Select(p => p.PaymentNumber), DocumentNumbers.Payment, BusinessCalendar.Today(clock.UtcNow), token);
@@ -75,14 +79,14 @@ public sealed class BankDebtPaymentService(IAgriSageDbContext db, IRowLockServic
         return await queries.GetAsync(payment.Id, null, token);
     }
 
-    public Task<PaymentResponse> ConfirmAsync(Guid id, CancellationToken token, string? bankTransactionCode = null) => MutateAsync(id, null, token, bankTransactionCode);
+    public Task<PaymentResponse> ConfirmAsync(Guid id, CancellationToken token, string? bankTransactionCode = null, long? expectedVersion = null) => MutateAsync(id, null, token, bankTransactionCode, expectedVersion);
     public Task<PaymentResponse> RejectAsync(Guid id, RejectDebtPaymentRequest request, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(request.Reason)) throw new BusinessRuleException("Rejection requires a reason.");
         return MutateAsync(id, request.Reason.Trim(), token);
     }
 
-    private async Task<PaymentResponse> MutateAsync(Guid id, string? rejectReason, CancellationToken token, string? bankTransactionCode = null)
+    private async Task<PaymentResponse> MutateAsync(Guid id, string? rejectReason, CancellationToken token, string? bankTransactionCode = null, long? expectedVersion = null)
     {
         var actor = await access.OwnerActorAsync(rejectReason is null ? "BANK_PAYMENTS.CONFIRM" : "BANK_PAYMENTS.REJECT", token);
         var store = await ActiveStore.GetIdAsync(db, token);
@@ -114,6 +118,9 @@ public sealed class BankDebtPaymentService(IAgriSageDbContext db, IRowLockServic
                 payment.SetBankTransactionCode(verifiedCode);
             }
             await locks.LockFarmerProfileAsync(payment.PayerFarmerProfileId!.Value, token);
+            if (expectedVersion.HasValue && !await db.DebtAccounts.AnyAsync(a => a.StoreId == store &&
+                a.FarmerProfileId == payment.PayerFarmerProfileId && a.Version == expectedVersion, token))
+                throw new ConflictException("Sổ nợ đã thay đổi. Xem lại phân bổ trước khi xác nhận.");
             payment.MarkPaid(PaymentConfirmationSource.Staff, clock.UtcNow, actor);
             await allocator.AllocateAsync(payment, null, null, actor, token);
         }

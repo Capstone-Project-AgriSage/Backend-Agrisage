@@ -90,9 +90,12 @@ public sealed class PaymentService(
                 throw new NotFoundException("Farmer profile", farmerId);
             }
 
-            var balance = await context.DebtAccounts.AsNoTracking()
+            var accountReview = await context.DebtAccounts.AsNoTracking()
                 .Where(a => a.StoreId == storeId && a.FarmerProfileId == farmerId)
-                .Select(a => a.CurrentBalance).FirstOrDefaultAsync(cancellationToken);
+                .Select(a => new { a.CurrentBalance, a.Version }).SingleOrDefaultAsync(cancellationToken);
+            if (request.ExpectedVersion is { } expected && expected != accountReview?.Version)
+                throw new ConflictException("Sổ nợ đã thay đổi. Kiểm tra phiếu vừa thu và xác nhận lại.");
+            var balance = accountReview?.CurrentBalance ?? 0m;
             if (request.Amount > balance)
             {
                 throw new BusinessRuleException($"The customer owes {balance:0.##}; the payment is {request.Amount:0.##}.");

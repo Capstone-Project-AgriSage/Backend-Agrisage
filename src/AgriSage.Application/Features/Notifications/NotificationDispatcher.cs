@@ -131,18 +131,17 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
                     ? list.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToList() : [];
                 return new NotificationFacts(entries.Count == 1 ? entries[0] : null, await OrderNumberAsync(),
                     Amount: Decimal(values, "originalAmount"), DueDate: Date(values, "firstDueDate"), Installments: entries.Count);
-            case "PAYMENT" when log.Action is "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "DEBT_PAYMENT_REJECTED" or "PAYMENT_REVERSED":
+            case "PAYMENT" when log.Action is "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "DEBT_PAYMENT_REJECTED":
                 var payment = await context.Payments.AsNoTracking().Where(p => p.Id == id)
                     .Select(p => new
                     {
                         p.Amount,
-                        p.PaymentNumber,
                         Payer = context.FarmerProfiles.Where(f => f.Id == p.PayerFarmerProfileId).Select(f => f.User.FullName).FirstOrDefault(),
                     })
                     .SingleOrDefaultAsync(token);
                 return payment is null ? null
                     : new NotificationFacts(OrderNumber: await OrderNumberAsync(), Amount: payment.Amount, FarmerName: payment.Payer,
-                        Reason: log.Action is "PAYMENT_REVERSED" or "DEBT_PAYMENT_REJECTED" ? log.Reason : null, PaymentNumber: payment.PaymentNumber);
+                        Reason: log.Action == "DEBT_PAYMENT_REJECTED" ? log.Reason : null);
             case "CREDIT_PROFILE" when log.Action == "CUSTOMER_CREDIT_LIMIT_CHANGED":
                 var name = await context.FarmerCreditProfiles.AsNoTracking().Where(p => p.Id == id)
                     .Select(p => p.FarmerProfile.User.FullName).SingleOrDefaultAsync(token);
@@ -212,7 +211,7 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
         var sales = log.Action is "ORDER_PLACED" or "ORDER_CREATED" or "COUNTER_SALE_COMPLETED" or "ORDER_CANCELLED" or "ORDER_CONFIRMED"
             or "ORDER_ITEM_REMAINING_CANCELLED"
             or "ORDER_PREPARING_STARTED" or "ORDER_MARKED_READY" or "ORDER_PICKED_UP"
-            or "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED" or "PAYMENT_REVERSED"
+            or "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED"
             or "RETURN_REQUESTED" or "REFUND_PENDING" or "DELIVERY_CREATED" or "DELIVERY_DISPATCHED"
             or "DELIVERY_ATTEMPT_COMPLETED" or "DELIVERY_CANCELLED" or "DEBT_DISPUTE" or "DEBT_EXTENSION_REQUESTED"
             or "RETURN_PICKUP_COMPLETED" or "RETURN_PICKUP_FAILED" or "ORDER_CONFIRMATION_RETRY_REQUIRED" or "PAYMENT_NEEDS_REVIEW" or "DELIVERY_INCIDENT_REPORTED"
