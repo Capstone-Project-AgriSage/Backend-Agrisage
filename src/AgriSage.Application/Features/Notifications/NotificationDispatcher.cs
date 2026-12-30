@@ -131,7 +131,7 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
                     ? list.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToList() : [];
                 return new NotificationFacts(entries.Count == 1 ? entries[0] : null, await OrderNumberAsync(),
                     Amount: Decimal(values, "originalAmount"), DueDate: Date(values, "firstDueDate"), Installments: entries.Count);
-            case "PAYMENT" when log.Action is "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED":
+            case "PAYMENT" when log.Action is "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "DEBT_PAYMENT_REJECTED":
                 var payment = await context.Payments.AsNoTracking().Where(p => p.Id == id)
                     .Select(p => new
                     {
@@ -140,7 +140,8 @@ public sealed class NotificationDispatcher(IAgriSageDbContext context, INotifica
                     })
                     .SingleOrDefaultAsync(token);
                 return payment is null ? null
-                    : new NotificationFacts(OrderNumber: await OrderNumberAsync(), Amount: payment.Amount, FarmerName: payment.Payer);
+                    : new NotificationFacts(OrderNumber: await OrderNumberAsync(), Amount: payment.Amount, FarmerName: payment.Payer,
+                        Reason: log.Action == "DEBT_PAYMENT_REJECTED" ? log.Reason : null);
             case "CREDIT_PROFILE" when log.Action == "CUSTOMER_CREDIT_LIMIT_CHANGED":
                 var name = await context.FarmerCreditProfiles.AsNoTracking().Where(p => p.Id == id)
                     .Select(p => p.FarmerProfile.User.FullName).SingleOrDefaultAsync(token);

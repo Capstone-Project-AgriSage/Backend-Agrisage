@@ -901,6 +901,23 @@ Added fields (existing ones unchanged):
   - `brokenPromiseCount`: customers who still owe and whose **latest** record is a `BROKEN` promise: the promise passed
     unpaid and nobody has followed it up since. A later record of any outcome takes over.
 
+## 8k. F3.25 — Debt statement of one customer (new, 2026-12-30)
+
+`GET /api/customers/{farmerProfileId}/debt/statement?fromDate=&toDate=` (Operate / `DEBT.READ`) and, for the Farmer's own debt,
+`GET /api/me/debt/statement` (`MY_DEBT.READ`). To be printed, checked and signed by both sides. Read only.
+
+- Both dates are required, at most 366 days; `toDate` after today is read as today.
+- `opening`, `lines[]`, `totals`, `closing`: opening + purchases + interest + overdue interest − payments − returns −
+  reductions = closing. Balances are split into `principal`, `interest`, `overdueInterest`.
+- `lines[].kind`: `PURCHASE`, `MANUAL_DEBT`, `INTEREST`, `OVERDUE_INTEREST`, `PAYMENT`, `RETURN`, `REDUCTION`. One line per
+  document (`reference`): the instalments of one purchase (`detail` = how many), one receipt over several debts (`detail` =
+  method); interest is one line per calendar month and kind (`detail` = `MM/yyyy`).
+- `openEntries[]`: what is still owed on `toDate`, with the due date as it stood then; `overdueAmount` is their overdue part.
+- Built from the ledger. A cash receipt cancelled as a mistake (`POST /api/payments/{id}/debt-reversals`) does not appear, and
+  neither does the `REVERSAL` row that undoes it; the two add up to zero.
+- `PaymentResponse` gains `debtBalanceAfter`: what the customer owed right after this repayment, so that a receipt printed again
+  later shows the same figure as on the day; `null` for an order payment.
+
 ## 9. Tests — must prove
 
 | Task | Must prove |

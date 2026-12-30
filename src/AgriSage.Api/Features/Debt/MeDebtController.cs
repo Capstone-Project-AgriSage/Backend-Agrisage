@@ -8,8 +8,11 @@ namespace AgriSage.Api.Features.Debt;
 
 [ApiController]
 [Authorize(Roles = ApiRoles.Farmer)]
-public sealed class MeDebtController(IDebtService service, IDebtExtensionService extensions) : ControllerBase
+public sealed class MeDebtController(IDebtService service, IDebtExtensionService extensions, IDebtStatementService statements) : ControllerBase
 {
+    [HttpGet("api/me/debt/statement")]
+    public async Task<DebtStatementResponse> Statement([FromQuery] DebtStatementRequest request, CancellationToken token) =>
+        await statements.GetAsync(await service.OwnCustomerAsync(token), request, token);
     [HttpGet("api/me/debt")]
     public async Task<DebtAccountResponse> Account(CancellationToken token) => await service.AccountAsync(await service.OwnCustomerAsync(token), token);
     [HttpGet("api/me/debt-entries")]

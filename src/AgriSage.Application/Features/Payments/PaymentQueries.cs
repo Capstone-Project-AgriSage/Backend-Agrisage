@@ -50,6 +50,12 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         var entryNumbers = await context.DebtEntries.AsNoTracking().Where(e => entryIds.Contains(e.Id))
             .ToDictionaryAsync(e => e.Id, e => e.EntryNumber, cancellationToken);
 
+        var allocationIds = allocations.Select(a => a.Id).ToList();
+        // Its ledger rows are posted together; every one of them lowers the balance, so the smallest is the last.
+        var balanceAfter = entryIds.Count == 0 ? null : await context.DebtTransactions.AsNoTracking()
+            .Where(t => t.PaymentAllocationId != null && allocationIds.Contains(t.PaymentAllocationId.Value))
+            .MinAsync(t => (decimal?)t.BalanceAfter, cancellationToken);
+
         return new PaymentResponse(
             payment.Id,
             payment.PaymentNumber,
@@ -81,7 +87,7 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
                 a.PrepaymentConsumedAmount,
                 EnumText.Format(a.Status),
                 a.AllocatedAt, farmerProfileId is null && a.DebtEntryId.HasValue ? a.ReversalReason : null)).ToList(),
-                payment.ProviderTransactionId, payment.BankTransactionCode, payment.ProofFileUrl);
+                payment.ProviderTransactionId, payment.BankTransactionCode, payment.ProofFileUrl, balanceAfter);
     }
 
     public async Task<PagedResult<PaymentListItem>> ListAsync(

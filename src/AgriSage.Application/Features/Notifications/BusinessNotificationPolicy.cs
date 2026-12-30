@@ -49,6 +49,8 @@ public static class BusinessNotificationPolicy
                 $"Đã nhận {Money(paid)} trả nợ{of}. Vui lòng xem số nợ còn lại.",
             "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" when f.Amount is { } paid =>
                 $"Đã nhận {Money(paid)}{(f.OrderNumber is null ? "" : $" cho đơn {f.OrderNumber}")}. Vui lòng xem chi tiết thanh toán.",
+            "DEBT_PAYMENT_REJECTED" when f.Amount is { } refused =>
+                $"Cửa hàng chưa xác nhận khoản chuyển khoản trả nợ {Money(refused)}{of}, công nợ chưa thay đổi.{ReasonText(f.Reason)}",
             "DEBT_DISPUTE" when f.Outstanding is { } owed =>
                 $"{f.FarmerName ?? "Nông dân"} khiếu nại {debt} ({Money(owed)}).{ReasonText(f.Reason)} Vui lòng kiểm tra và xử lý.",
             "DEBT_EXTENSION_REQUESTED" when f.Outstanding is { } owedNow =>
