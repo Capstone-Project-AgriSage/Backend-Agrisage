@@ -62,6 +62,12 @@ public sealed class InventoryController(IInventoryService service) : ControllerB
     public async Task<ActionResult<InventoryLotResponse>> GetLot(Guid id, CancellationToken cancellationToken) =>
         await service.GetLotAsync(id, cancellationToken);
 
+    // Supplier receipts the lot came from and the orders that took it; also needs ORDERS.READ (it names customers).
+    [HttpGet("lots/{id:guid}/trace")]
+    public async Task<ActionResult<LotTraceResponse>> TraceLot(Guid id, [FromQuery] LotTraceRequest request,
+        [FromServices] LotTraceService trace, CancellationToken cancellationToken) =>
+        await trace.GetAsync(id, request, cancellationToken);
+
     // ACTIVE / QUARANTINED / EXPIRED / BLOCKED; DEPLETED is derived, and an expired lot cannot be set ACTIVE.
     [HttpPost("lots/{id:guid}/status")]
     [Authorize(Roles = ApiRoles.Manage)]
