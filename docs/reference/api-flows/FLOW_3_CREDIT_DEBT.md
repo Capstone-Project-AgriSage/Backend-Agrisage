@@ -99,7 +99,7 @@ three years of today." (manual debt, change of due date) and "The harvest must e
 
 ### Owner-only actions (F3.21, 2026-11-03)
 
-Nine actions change money owed or the customer's credit standing. Only ADMIN or the STORE_OWNER of the active store
+These actions change money owed or the customer's credit standing. Only ADMIN or the STORE_OWNER of the active store
 may take them, and they **cannot be delegated**: a permission granted to Sale staff (override, role default or
 inheritance) is refused with `403` and nothing is written. The check is on the server, on every path, including the
 customer form (`PUT /api/customers/{id}` switching `allowCreditPurchase`).
@@ -110,6 +110,7 @@ customer form (`PUT /api/customers/{id}` switching `allowCreditPurchase`).
 | Forgive a debt | `POST /api/debt-entries/{id}/cancel` | `DEBT.CANCEL` |
 | Manual debt entry | `POST /api/customers/{farmerProfileId}/debt/manual-entries` | `DEBT.MANUAL` |
 | Change a due date | `POST /api/debt-entries/{id}/change-due-date` (**Operate → Manage, 2026-11-03**) | `DEBT.DUE_DATE` |
+| Take back a repayment recorded by mistake (2026-12-30, §8k) | `POST /api/payments/{id}/reverse` | `DEBT.ADJUST` |
 | Confirm / reject a bank transfer | `POST /api/payments/{id}/confirm`, `/reject` | `BANK_PAYMENTS.CONFIRM`, `.REJECT` |
 | Suspend / block / reactivate credit | `POST /api/customers/{farmerProfileId}/credit/suspend`, `/block`, `/activate` | `CREDIT.SUSPEND`, `.BLOCK`, `.ACTIVATE` |
 
@@ -900,6 +901,49 @@ Added fields (existing ones unchanged):
   - `notContactedCount`: those of them with no record contacted in the last 7 days.
   - `brokenPromiseCount`: customers who still owe and whose **latest** record is a `BROKEN` promise: the promise passed
     unpaid and nobody has followed it up since. A later record of any outcome takes over.
+
+## 8k. F3.24 — Taking back a repayment recorded by mistake (new, 2026-12-30)
+
+Cash typed with a wrong amount or for the wrong customer, or a transfer confirmed although the money never arrived. Before,
+a `PAID` repayment could not be corrected: only its effect could be imitated with a new manual debt.
+
+| Method | Route | Role / permission | Body | Response |
+|---|---|---|---|---|
+| POST | `/api/payments/{id}/reverse` | Manage / `DEBT.ADJUST` (owner-only, cannot be delegated) | `{ "reason": "…" }` (required, ≤ 500) | `200 PaymentResponse`; `404`; `422` refused; `409` the debt changed at the same time |
+
+- **What it does**, in one transaction (store → payment → farmer locks, interest accrued first): the payment becomes
+  `CANCELLED`, its allocations `REVERSED`, and each debt gets back exactly the principal, interest and overdue interest the
+  repayment took. A debt it had closed opens again; a disputed one stays disputed.
+- **Ledger**: one `REVERSAL` row per allocation (`reversal_of_transaction_id` = the `PAYMENT` row). Both rows are
+  `REVERSED`, so they add up to zero and every sum over `POSTED` rows (collected, paid, aging, statements, promises, season
+  figures) reads as if the repayment had never been recorded, in the past period too. Figures frozen when a season was
+  closed do not change.
+- **Interest**: the customer is not charged for the days a debt stood closed by the mistake. Interest runs again from the
+  day of the reversal. A debt that stayed open keeps the interest it was charged on the lower balance.
+- **Refused (`422`)**: an order payment; a payOS payment (that money arrived); a payment that is not `PAID`, or has a
+  refund; a debt written off afterwards; goods of that debt returned or exchanged after the repayment (part of the money may
+  already have gone back). In these cases the owner records a manual debt instead.
+- Calling it again after a lost answer returns the same payment. The Farmer is told the amount, the receipt and the reason
+  (`DEBT_PAYMENT_REVERSED`). Audit: `PAYMENT_REVERSED`.
+- `PaymentResponse` gains `reversedAt`, `reversalReason`, `reversedBy` (name; `null` for the Farmer) and `debtBalanceAfter`
+  (what the customer owed right after this repayment, for printing its receipt again).
+- **Bank code**: a reversed bank receipt no longer holds its `bankTransactionCode`, so the same transfer can be entered again
+  correctly. The code moves to the end of the receipt's `note` and stays in the audit log. A refused or cancelled receipt
+  keeps its code, as before.
+
+## 8l. F3.25 — Debt statement of one customer (new, 2026-12-30)
+
+`GET /api/customers/{farmerProfileId}/debt/statement?fromDate=&toDate=` (Operate / `DEBT.READ`) and, for the Farmer's own debt,
+`GET /api/me/debt/statement` (`MY_DEBT.READ`). To be printed, checked and signed by both sides. Read only.
+
+- Both dates are required, at most 366 days; `toDate` after today is read as today.
+- `opening`, `lines[]`, `totals`, `closing`: opening + purchases + interest + overdue interest − payments − returns −
+  reductions = closing. Balances are split into `principal`, `interest`, `overdueInterest`.
+- `lines[].kind`: `PURCHASE`, `MANUAL_DEBT`, `INTEREST`, `OVERDUE_INTEREST`, `PAYMENT`, `RETURN`, `REDUCTION`. One line per
+  document (`reference`): the instalments of one purchase (`detail` = how many), one receipt over several debts (`detail` =
+  method); interest is one line per calendar month and kind (`detail` = `MM/yyyy`).
+- `openEntries[]`: what is still owed on `toDate`, with the due date as it stood then; `overdueAmount` is their overdue part.
+- Built from `POSTED` ledger rows only, so a reversed repayment does not appear.
 
 ## 9. Tests — must prove
 

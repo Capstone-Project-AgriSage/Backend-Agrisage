@@ -50,6 +50,17 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
         var entryNumbers = await context.DebtEntries.AsNoTracking().Where(e => entryIds.Contains(e.Id))
             .ToDictionaryAsync(e => e.Id, e => e.EntryNumber, cancellationToken);
 
+        var reversed = payment.PaymentContext == PaymentContext.DebtRepayment
+            ? allocations.FirstOrDefault(a => a.ReversedAt != null) : null;
+        var reversedBy = farmerProfileId is null && reversed?.ReversedBy is { } actor
+            ? await context.Users.AsNoTracking().IgnoreQueryFilters().Where(u => u.Id == actor).Select(u => u.FullName)
+                .FirstOrDefaultAsync(cancellationToken) : null;
+        var allocationIds = allocations.Select(a => a.Id).ToList();
+        // Its ledger rows are posted together; every one of them lowers the balance, so the smallest is the last.
+        var balanceAfter = entryIds.Count == 0 ? null : await context.DebtTransactions.AsNoTracking()
+            .Where(t => t.PaymentAllocationId != null && allocationIds.Contains(t.PaymentAllocationId.Value))
+            .MinAsync(t => (decimal?)t.BalanceAfter, cancellationToken);
+
         return new PaymentResponse(
             payment.Id,
             payment.PaymentNumber,
@@ -80,7 +91,8 @@ public sealed class PaymentQueries(IAgriSageDbContext context)
                 a.AllocatedAmount,
                 a.PrepaymentConsumedAmount,
                 EnumText.Format(a.Status),
-                a.AllocatedAt)).ToList(), payment.ProviderTransactionId, payment.BankTransactionCode, payment.ProofFileUrl);
+                a.AllocatedAt)).ToList(), payment.ProviderTransactionId, payment.BankTransactionCode, payment.ProofFileUrl,
+            reversed?.ReversedAt, reversed?.ReversalReason, reversedBy, balanceAfter);
     }
 
     public async Task<PagedResult<PaymentListItem>> ListAsync(

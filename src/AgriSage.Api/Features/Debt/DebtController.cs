@@ -10,8 +10,12 @@ namespace AgriSage.Api.Features.Debt;
 [ApiController]
 [Authorize(Roles = ApiRoles.Operate)]
 public sealed class DebtController(IDebtService service, IDebtRolloverService rollovers, IDebtFollowUpService followUps,
-    IDebtExtensionService extensions) : ControllerBase
+    IDebtExtensionService extensions, IDebtStatementService statements) : ControllerBase
 {
+    // F3.25: opening balance, movements and closing balance of one customer, to print and sign.
+    [HttpGet("api/customers/{farmerProfileId:guid}/debt/statement")]
+    public Task<DebtStatementResponse> Statement(Guid farmerProfileId, [FromQuery] DebtStatementRequest request, CancellationToken token) =>
+        statements.GetAsync(farmerProfileId, request, token);
     // F3.23: reminders made outside the system, logged afterwards (owner and Sale staff; never the Farmer).
     [HttpGet("api/customers/{farmerProfileId:guid}/debt/follow-ups")]
     public Task<PagedResult<DebtFollowUpResponse>> FollowUps(Guid farmerProfileId, [FromQuery] DebtFollowUpListRequest request,

@@ -17,4 +17,5 @@ public sealed record NotificationFacts(
     int? Installments = null,
     // A reschedule of instalments: by how many months, and whether the added months bear interest.
     int? Months = null,
-    bool? ChargeInterest = null);
+    bool? ChargeInterest = null,
+    string? PaymentNumber = null);

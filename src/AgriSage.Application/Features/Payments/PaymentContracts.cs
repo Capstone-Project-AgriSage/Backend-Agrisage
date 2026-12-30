@@ -86,7 +86,11 @@ public sealed record PaymentResponse(
     DateTimeOffset? CancelledAt,
     string? Note,
     decimal UnallocatedAmount,
-    IReadOnlyList<PaymentAllocationResponse> Allocations, string? Reference = null, string? BankTransactionCode = null, string? ProofFileUrl = null);
+    IReadOnlyList<PaymentAllocationResponse> Allocations, string? Reference = null, string? BankTransactionCode = null, string? ProofFileUrl = null,
+    // F3.24: a repayment the owner took back. ReversedBy is the owner's name and is null for the Farmer.
+    DateTimeOffset? ReversedAt = null, string? ReversalReason = null, string? ReversedBy = null,
+    // What the customer still owed right after this repayment, from the ledger (a receipt printed again shows the same figure).
+    decimal? DebtBalanceAfter = null);
 
 public sealed record PaymentListItem(
     Guid Id,

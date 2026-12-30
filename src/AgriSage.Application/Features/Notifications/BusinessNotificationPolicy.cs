@@ -10,7 +10,7 @@ public static class BusinessNotificationPolicy
         or "ORDER_PREPARING_STARTED" or "ORDER_MARKED_READY" or "ORDER_PICKED_UP"
         or "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" or "DELIVERY_ASSIGNED"
         or "DELIVERY_DISPATCHED" or "DELIVERY_ATTEMPT_COMPLETED" or "DELIVERY_CANCELLED"
-        or "DELIVERY_CREATED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED"
+        or "DELIVERY_CREATED" or "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED" or "PAYMENT_REVERSED"
         or "DEBT_CREATED" or "DEBT_MANUAL_ENTRY" or "CUSTOMER_CREDIT_LIMIT_CHANGED"
         or "DEBT_DISPUTE" or "DEBT_EXTENSION_REQUESTED" or "DEBT_EXTENSION_REJECTED" or "DEBT_ROLLOVER" or "DEBT_CHANGE_DUE_DATE" or "DEBT_ADJUST" or "DEBT_CANCEL" or "DEBT_KEEP"
         or "DEBT_WAIVE_INTEREST" or "DEBT_RESCHEDULE"
@@ -49,6 +49,11 @@ public static class BusinessNotificationPolicy
                 $"Đã nhận {Money(paid)} trả nợ{of}. Vui lòng xem số nợ còn lại.",
             "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" when f.Amount is { } paid =>
                 $"Đã nhận {Money(paid)}{(f.OrderNumber is null ? "" : $" cho đơn {f.OrderNumber}")}. Vui lòng xem chi tiết thanh toán.",
+            "DEBT_PAYMENT_REJECTED" when f.Amount is { } refused =>
+                $"Cửa hàng chưa xác nhận khoản chuyển khoản trả nợ {Money(refused)}{of}, công nợ chưa thay đổi.{ReasonText(f.Reason)}",
+            "PAYMENT_REVERSED" when f.Amount is { } taken =>
+                $"Cửa hàng đã hủy ghi nhận khoản trả nợ {Money(taken)}{(f.PaymentNumber is null ? "" : $" (phiếu {f.PaymentNumber})")}, số tiền này được cộng lại vào công nợ."
+                + $"{ReasonText(f.Reason)} Vui lòng liên hệ cửa hàng nếu bạn đã trả khoản tiền này.",
             "DEBT_DISPUTE" when f.Outstanding is { } owed =>
                 $"{f.FarmerName ?? "Nông dân"} khiếu nại {debt} ({Money(owed)}).{ReasonText(f.Reason)} Vui lòng kiểm tra và xử lý.",
             "DEBT_EXTENSION_REQUESTED" when f.Outstanding is { } owedNow =>
@@ -103,6 +108,7 @@ public static class BusinessNotificationPolicy
             ("DEBT_PAYMENT_CONFIRMED", "Đã xác nhận thanh toán công nợ", "Khoản thanh toán công nợ đã được xác nhận."),
         "PAYMENT_RECEIVED" or "DEBT_PAYMENT_CONFIRMED" => ("PAYMENT_CONFIRMED", "Đã xác nhận thanh toán", "Khoản thanh toán đã được xác nhận."),
         "PAYMENT_FAILED" or "DEBT_PAYMENT_REJECTED" => ("PAYMENT_FAILED", "Thanh toán không thành công", "Khoản thanh toán không thành công hoặc bị từ chối. Vui lòng kiểm tra chi tiết thanh toán."),
+        "PAYMENT_REVERSED" => ("DEBT_PAYMENT_REVERSED", "Đã hủy ghi nhận khoản trả nợ", "Cửa hàng đã hủy ghi nhận một khoản trả nợ. Vui lòng xem lại số nợ còn phải trả."),
         "DEBT_CREATED" or "DEBT_MANUAL_ENTRY" => ("DEBT_CREATED", "Có khoản công nợ mới", "Một khoản công nợ mới đã phát sinh. Vui lòng kiểm tra số tiền và hạn thanh toán."),
         "DEBT_EXTENSION_REQUESTED" => ("DEBT_EXTENSION_REQUESTED", "Nông dân xin gia hạn nợ", "Có yêu cầu gia hạn mới về một khoản công nợ. Vui lòng xem lý do và trả lời."),
         "DEBT_EXTENSION_REJECTED" => ("DEBT_EXTENSION_REJECTED", "Cửa hàng chưa đồng ý gia hạn", "Cửa hàng đã xem yêu cầu gia hạn khoản nợ của bạn và chưa đồng ý. Vui lòng xem lý do hoặc liên hệ cửa hàng."),

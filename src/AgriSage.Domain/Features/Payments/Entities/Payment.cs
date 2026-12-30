@@ -13,6 +13,8 @@ public sealed class Payment : SoftDeletableEntity
 {
     public const string DefaultCurrency = "VND";
 
+    private const int MaxNoteLength = 1000;
+
     private readonly List<PaymentAllocation> _allocations = [];
 
     private Payment()
@@ -239,6 +241,33 @@ public sealed class Payment : SoftDeletableEntity
         EnsureStatus(PaymentStatus.Pending);
         Status = PaymentStatus.Cancelled;
         CancelledAt = cancelledAt;
+    }
+
+    // The owner takes back a debt repayment that staff recorded by mistake. The caller reverses the ledger row of every
+    // allocation in the same transaction. payOS money really arrived, so it is corrected with a refund, never this way.
+    public void ReverseMistakenRepayment(Guid reversedBy, DateTimeOffset reversedAt, string reason)
+    {
+        EnsureStatus(PaymentStatus.Paid);
+        if (PaymentContext != PaymentContext.DebtRepayment || PaymentMethod == PaymentMethod.PayOs)
+        {
+            throw new DomainException("Only a cash or bank debt repayment confirmed by staff can be reversed.");
+        }
+
+        foreach (var allocation in ActiveAllocations.ToList()) allocation.Reverse(reversedBy, reversedAt, reason);
+        Status = PaymentStatus.Cancelled;
+        CancelledAt = reversedAt;
+        ReleaseBankTransactionCode();
+    }
+
+    // The transfer of a reversed receipt is entered again, this time correctly, so its bank code must be free; it stays
+    // readable in the note. A refused or cancelled receipt keeps its code (database design, 2026-12-08).
+    private void ReleaseBankTransactionCode()
+    {
+        if (BankTransactionCode is not { } code) return;
+        var kept = $"Mã giao dịch đã nhập: {code}";
+        var note = string.IsNullOrWhiteSpace(Note) ? kept : $"{Note.Trim()} · {kept}";
+        Note = note.Length <= MaxNoteLength ? note : $"{Note![..(MaxNoteLength - kept.Length - 3)]} · {kept}";
+        BankTransactionCode = null;
     }
 
     // The caller locks this payment and sums COMPLETED refunds across both sources. Refund rows are the ledger;

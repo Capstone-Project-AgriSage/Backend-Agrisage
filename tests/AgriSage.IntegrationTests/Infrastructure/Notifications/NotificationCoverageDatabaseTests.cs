@@ -96,6 +96,7 @@ public sealed class NotificationCoverageDatabaseTests
             ("PAYMENT_RECEIVED", "PAYMENT", repayment.Id, all),
             ("DEBT_PAYMENT_CONFIRMED", "PAYMENT", repayment.Id, all),
             ("DEBT_PAYMENT_REJECTED", "PAYMENT", repayment.Id, saleFarmer),
+            ("PAYMENT_REVERSED", "PAYMENT", repayment.Id, saleFarmer),
             ("DEBT_CREATED", "DEBT_ENTRY", debt.Entry.Id, farmer),
             ("DEBT_MANUAL_ENTRY", "DEBT_ENTRY", debt.Entry.Id, farmer),
             ("DEBT_DISPUTE", "DEBT_ENTRY", debt.Entry.Id, staff),

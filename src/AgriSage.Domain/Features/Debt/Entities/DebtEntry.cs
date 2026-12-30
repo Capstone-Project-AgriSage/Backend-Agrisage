@@ -401,6 +401,25 @@ public sealed class DebtEntry : SoftDeletableEntity
         return split;
     }
 
+    // Undoes one repayment. A debt that repayment had closed opens again; the days it was closed are not charged, because the
+    // customer did not cause the mistake.
+    internal void ReversePayment(DebtSplit split, DateOnly today)
+    {
+        if (Status == DebtEntryStatus.Cancelled)
+        {
+            throw new DomainException($"Debt entry '{EntryNumber}' was written off after this repayment.");
+        }
+
+        if (Status == DebtEntryStatus.Paid && InterestAccruedThrough < today) AccruedTo(today);
+        InterestOutstanding += split.Interest;
+        OverdueInterestOutstanding += split.OverdueInterest;
+        OutstandingAmount += split.Principal + split.Interest + split.OverdueInterest;
+        if (Status != DebtEntryStatus.Disputed)
+        {
+            RefreshStatus();
+        }
+    }
+
     // ADJUST only decreases the outstanding amount; returns the action the Debt Transaction references.
     internal (DebtEntryAction Action, DebtSplit Split) Adjust(decimal decreaseAmount, string reason, Guid createdBy, DebtReasonCode? reasonCode = null)
     {

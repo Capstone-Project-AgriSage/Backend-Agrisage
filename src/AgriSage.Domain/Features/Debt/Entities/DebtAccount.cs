@@ -205,6 +205,32 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             split: Negative(split));
     }
 
+    // Takes back a repayment recorded by mistake (wrong amount, wrong customer, money that never arrived): the debt gets back
+    // exactly the principal and interest that repayment took, and both ledger rows become REVERSED.
+    public DebtTransaction ReversePayment(DebtEntry entry, DebtTransaction payment, string reason, Guid createdBy,
+        DateTimeOffset occurredAt, DateOnly today)
+    {
+        EnsureOwns(entry);
+        if (payment.DebtAccountId != Id || payment.DebtEntryId != entry.Id
+            || payment.TransactionType != DebtTransactionType.Payment || payment.Status != DebtTransactionStatus.Posted)
+        {
+            throw new DomainException("Only a posted repayment of this debt can be reversed.");
+        }
+
+        entry.ReversePayment(new(-payment.PrincipalDelta, -payment.InterestDelta, -payment.OverdueInterestDelta), today);
+        payment.MarkReversed();
+        var reversal = Post(
+            DebtTransactionType.Reversal,
+            -payment.AmountDelta,
+            entry.Id,
+            occurredAt,
+            createdBy,
+            note: reason,
+            split: new(-payment.PrincipalDelta, -payment.InterestDelta, -payment.OverdueInterestDelta));
+        reversal.Reverses(payment);
+        return reversal;
+    }
+
     public DebtTransaction AdjustEntry(
         DebtEntry entry,
         decimal decreaseAmount,
