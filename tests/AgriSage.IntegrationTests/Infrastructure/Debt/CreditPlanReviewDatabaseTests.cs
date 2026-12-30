@@ -115,6 +115,40 @@ public sealed class CreditPlanReviewDatabaseTests
         Assert.Equal(125_000m, half.Plans.Single(p => p.Plan == "INSTALLMENTS" && p.Installments == 6).TotalInterest);
     }
 
+    [CreditDbFact]
+    public async Task Third_month_keeps_the_signed_rate_after_a_tier_change()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        await ReceiveAsync(e, SixPayments, 10);
+        var entries = await DebtsAsync(e);
+        At(e, entries[1].DueDate);
+        await JobAsync(e);
+        var accrued = (await DebtsAsync(e)).Sum(x => x.InterestAmount);
+        Assert.True(accrued > 0);
+        await SetTierRatesAsync(e, 0.5m, null);
+        Assert.Equal(0.5m, (await QuoteAsync(e, 10_000_000m)).MonthlyInterestRate);
+        At(e, entries[2].DueDate);
+        await JobAsync(e);
+        var after = await DebtsAsync(e);
+        Assert.All(after, x => Assert.Equal(1m, x.MonthlyInterestRate));
+        Assert.True(after.Sum(x => x.InterestAmount) > accrued);
+    }
+
+    [CreditDbFact]
+    public async Task Dashboard_keeps_one_snapshot_when_a_cash_receipt_arrives_mid_read()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        await ReceiveAsync(e, Month, 10);
+        e.CommandHook.When = sql => sql.Contains("debt_entries");
+        e.CommandHook.Then = async () => await Run(e, sp => sp.GetRequiredService<IPaymentService>()
+            .ReceiveCashAsync(new("DEBT_REPAYMENT", 2_000_000m, FarmerProfileId: e.FarmerId), Token));
+        var first = await Run(e, sp => sp.GetRequiredService<IDebtService>().DashboardAsync(Token));
+        Assert.Null(e.CommandHook.When);
+        Assert.Equal((10_000_000m, 0m), (first.TotalOutstandingDebt, first.CollectedToday));
+        var next = await Run(e, sp => sp.GetRequiredService<IDebtService>().DashboardAsync(Token));
+        Assert.Equal((8_000_000m, 2_000_000m), (next.TotalOutstandingDebt, next.CollectedToday));
+    }
+
     private static async Task SetTierRatesAsync(CreditTestDatabase e, decimal? monthly, decimal? overdue)
     {
         using var s = e.Scope();
@@ -238,6 +272,29 @@ public sealed class CreditPlanReviewDatabaseTests
     }
 
     [CreditDbFact]
+    public async Task Extension_quote_requires_a_choice_does_not_write_and_rejects_a_stale_review()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        await ReceiveAsync(e, CreditTerms.InInstallments(2, 1, 1m, 1.5m), 2);
+        var first = (await DebtsAsync(e)).First();
+        Task<DebtExtensionQuote> Quote(bool? charge) => Run(e, sp => sp.GetRequiredService<IDebtRolloverService>()
+            .PreviewAsync(first.Id, new(charge, Months: 1), Token));
+        await Assert.ThrowsAsync<BusinessRuleException>(() => Quote(null));
+        var free = await Quote(false);
+        var paid = await Quote(true);
+        Assert.Equal((2, 10_000m, 10_000m), (free.ChangedCount, free.UpcomingBefore, free.UpcomingAfter));
+        Assert.Equal((2_000_000m, 30_000m), (paid.Outstanding, paid.UpcomingAfter));
+        Task<DebtEntryResponse> Apply(DebtExtensionQuote review) => Run(e, sp => sp.GetRequiredService<IDebtService>()
+            .RescheduleAsync(first.Id, new(1, false, "Mất mùa do mưa", "MAT_MUA", Guid.NewGuid(), review), Token));
+        await Assert.ThrowsAsync<ConflictException>(() => Apply(paid));
+        Assert.Equal(first.DueDate, (await DebtsAsync(e)).First().DueDate);
+        await Apply(free);
+        var debts = await DebtsAsync(e);
+        Assert.Equal(first.DueDate.AddMonths(1), debts.First().DueDate);
+        Assert.Equal(free.Outstanding, debts.Sum(x => x.OutstandingAmount));
+    }
+
+    [CreditDbFact]
     public async Task Alternating_extensions_do_not_recharge_free_months()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);
@@ -332,7 +389,27 @@ public sealed class CreditPlanReviewDatabaseTests
         Assert.Equal(d.CollectedToday, statement.Total.PaidPrincipal + statement.Total.PaidInterest);
         Assert.Equal(Math.Floor(charged.InterestOutstanding / 2), statement.Total.Waived);
         Assert.Equal(d.TotalOutstandingDebt, statement.Seasons.Sum(x => x.Outstanding));
-        Assert.Equal(d.TotalOutstandingDebt, statement.Positions.Sum(x => x.Used));
+        // Q1: the receivable still reconciles in full, but only principal consumes the credit line.
+        Assert.Equal(d.TotalOutstandingDebt, statement.Positions.Sum(x => x.Principal) + statement.Total.ClosingInterest);
+        Assert.Equal(d.PrincipalOutstanding, statement.Positions.Sum(x => x.Principal));
+        Assert.Equal(exposure.Exposure, statement.Positions.Sum(x => x.Used));
+        var position = statement.Positions.Single(x => x.FarmerId == e.FarmerId);
+        Assert.Equal(exposure.AvailableCredit, position.Available);
+        var bytes = new AgriSage.Infrastructure.Spreadsheets.FinancialWorkbook().Export(statement, false);
+        using var workbook = new ClosedXML.Excel.XLWorkbook(new MemoryStream(bytes));
+        var sheet = workbook.Worksheet("Hạn mức và dự báo");
+        var row = sheet.RowsUsed().Single(r => r.Cell(1).GetString() == position.Customer);
+        Assert.Equal(position.Used, row.Cell(3).GetValue<decimal>());
+        Assert.Equal(position.Held, row.Cell(4).GetValue<decimal>());
+        Assert.Equal(exposure.AvailableCredit, row.Cell(5).GetValue<decimal>());
+        var held = position with { Principal = 10_000_000m, Limit = 20_000_000m, Held = 400_000m };
+        var export = new AgriSage.Infrastructure.Spreadsheets.FinancialWorkbook()
+            .Export(statement with { Positions = [held] }, false);
+        using var sample = new ClosedXML.Excel.XLWorkbook(new MemoryStream(export));
+        var sampleRow = sample.Worksheet("Hạn mức và dự báo").Row(3);
+        Assert.Equal(10_400_000m, sampleRow.Cell(3).GetValue<decimal>());
+        Assert.Equal(9_600_000m, sampleRow.Cell(5).GetValue<decimal>());
+        Assert.Equal(0m, (held with { Limit = 10_000_000m }).Available);
 
         // The scenario really has unpaid interest, late interest and an overdue part.
         Assert.True(d.InterestOutstanding > 0 && d.OverdueInterestOutstanding > 0 && d.TotalOverdueDebt > 0,

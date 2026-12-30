@@ -32,6 +32,8 @@ internal sealed class DebtEntryConfiguration : EntityConfiguration<DebtEntry>
         builder.Property(entry => entry.InterestOutstanding).IsMoney().HasDbDefault(0m);
         builder.Property(entry => entry.OverdueInterestAmount).IsMoney().HasDbDefault(0m);
         builder.Property(entry => entry.OverdueInterestOutstanding).IsMoney().HasDbDefault(0m);
+        builder.Property(entry => entry.OverdueInterestCarry).HasDbDefault(0);
+        builder.HasCheck("interest_carry", "overdue_interest_carry BETWEEN -1 AND 1");
         builder.Property(entry => entry.OverdueInterestExact).HasPrecision(20, 6).HasDbDefault(0m);
         builder.Property(entry => entry.DeferredInterest).HasPrecision(20, 6).HasDbDefault(0m);
         builder.Property(entry => entry.PlanType).HasMaxLength(20);

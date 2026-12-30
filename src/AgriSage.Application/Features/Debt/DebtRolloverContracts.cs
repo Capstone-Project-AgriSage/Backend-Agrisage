@@ -12,7 +12,7 @@ public sealed record DebtRolloverRequest(
     string ReasonCode,
     string Note,
     Guid? TargetCropSeasonId = null,
-    bool OverrideExtensionLimit = false);
+    bool OverrideExtensionLimit = false, bool? ChargeInterest = null, DebtExtensionQuote? Review = null);
 
 // F3.15: roll a season's debt over to a later season. Each entry follows the F3.14 rules; an entry that does not qualify is
 // skipped with a reason, the rest moves in one transaction. Without EntryIds: every open entry collected in the season. At
@@ -23,10 +23,10 @@ public sealed record CropSeasonRolloverRequest(
     Guid? TargetCropSeasonId = null,
     IReadOnlyList<Guid>? EntryIds = null,
     bool DryRun = false,
-    bool OverrideExtensionLimit = false);
+    bool OverrideExtensionLimit = false, bool? ChargeInterest = null, IReadOnlyDictionary<Guid, DebtExtensionQuote>? Reviews = null);
 
 public sealed record CropSeasonRolledOverEntry(Guid EntryId, string EntryNumber, Guid FarmerProfileId, DateOnly OldDueDate,
-    DateOnly NewDueDate, decimal OutstandingAmount);
+    DateOnly NewDueDate, decimal OutstandingAmount, DebtExtensionQuote? Review = null, int RolloverCount = 0);
 
 // Reason: NOT_FOUND (not a debt entry of this store), NOT_IN_SEASON (not collected in the source season), NOTHING_OWED,
 // DISPUTED, NOT_LATER (its due date is not before the target season's), NEEDS_OWNER (Sale staff past the store's rollover
@@ -38,6 +38,7 @@ public sealed record CropSeasonRolloverResponse(Guid SourceSeasonId, DebtSeasonR
 
 public interface IDebtRolloverService
 {
+    Task<DebtExtensionQuote> PreviewAsync(Guid entryId, DebtExtensionPreviewRequest request, CancellationToken token);
     Task<DebtEntryResponse> RolloverAsync(Guid entryId, DebtRolloverRequest request, CancellationToken token);
     Task<CropSeasonRolloverResponse> RolloverSeasonAsync(Guid seasonId, CropSeasonRolloverRequest request, CancellationToken token);
 }

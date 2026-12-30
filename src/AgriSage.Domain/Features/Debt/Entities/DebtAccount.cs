@@ -193,6 +193,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         }
 
         EnsureCanPost(-allocation.AllocatedAmount);
+        var previous = entry.Status.ToString();
         var split = entry.ApplyPayment(allocation.AllocatedAmount);
 
         return Post(
@@ -201,8 +202,21 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             entry.Id,
             occurredAt,
             createdBy,
-            paymentAllocationId: allocation.Id,
+            paymentAllocationId: allocation.Id, previousDebtStatus: previous,
             split: Negative(split));
+    }
+
+    public DebtTransaction RestorePayment(DebtEntry entry, DebtTransaction source, string reason, Guid actor, DateTimeOffset at)
+    {
+        EnsureOwns(entry);
+        if (source.DebtAccountId != Id || source.DebtEntryId != entry.Id ||
+            source.TransactionType != DebtTransactionType.Payment || source.AmountDelta >= 0 ||
+            source.Status != DebtTransactionStatus.Posted || source.PaymentAllocationId == null)
+            throw new DomainException("Invalid payment source.");
+        entry.RestorePayment(source);
+        return Post(DebtTransactionType.Reversal, -source.AmountDelta, entry.Id, at, actor,
+            note: Guard.NotNullOrWhiteSpace(reason), reversalOf: source.Id,
+            split: new(-source.PrincipalDelta, -source.InterestDelta, -source.OverdueInterestDelta));
     }
 
     public DebtTransaction AdjustEntry(
@@ -295,7 +309,7 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
         Guid? debtEntryActionId = null,
         string? note = null,
         Guid? salesReturnId = null,
-        DebtSplit split = default)
+        DebtSplit split = default, Guid? reversalOf = null, string? previousDebtStatus = null)
     {
         EnsureCanPost(amountDelta);
 
@@ -317,6 +331,6 @@ public sealed class DebtAccount : SoftDeletableEntity, IHasConcurrencyVersion
             note,
             salesReturnId,
             split.Interest,
-            split.OverdueInterest);
+            split.OverdueInterest, reversalOf, previousDebtStatus);
     }
 }

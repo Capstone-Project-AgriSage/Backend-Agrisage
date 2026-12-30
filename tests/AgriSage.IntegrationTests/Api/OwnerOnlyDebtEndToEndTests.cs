@@ -92,7 +92,11 @@ public sealed class OwnerOnlyDebtEndToEndTests(StaffHttpTests.StaffApiFactory fa
         using (var client = await AsAsync(ownerId, "STORE_OWNER"))
         {
             Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/debt-entries/{entryId}/adjust", new { amount = 100, reason = "Price correction", reasonCode = "KHAC" }, token)).StatusCode);
-            Assert.Equal(HttpStatusCode.OK, (await client.PostAsync($"/api/payments/{paymentId}/confirm", null, token)).StatusCode);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PostAsync($"/api/payments/{paymentId}/confirm", null, token)).StatusCode);
+            var preview = await client.GetFromJsonAsync<System.Text.Json.JsonElement>(
+                $"/api/customers/{e.FarmerId}/debt/allocation-preview?amount=3000000", token);
+            var version = preview.GetProperty("accountVersion").GetInt64();
+            Assert.Equal(HttpStatusCode.OK, (await client.PostAsync($"/api/payments/{paymentId}/confirm?expectedVersion={version}", null, token)).StatusCode);
         }
         using var verify = e.Scope(); var db = verify.ServiceProvider.GetRequiredService<AgriSageDbContext>();
         Assert.Equal(PaymentStatus.Paid, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == paymentId, token)).Status);

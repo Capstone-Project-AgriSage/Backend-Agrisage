@@ -13,7 +13,7 @@ Conventions, shared shapes, interfaces and ownership rules: [README.md](README.m
 - Debt is repaid by crop season; extensions are allowed; forgiving debt ("xóa nợ") is a real forgiveness, recorded with
   a reason, never a deleted row. The crop-season design is pending (F3.7, F3.8+): until it ships, the due date is the
   credit-tier term (F-D2 below).
-- All debt, interest included, counts against the credit limit (the limit is set by the owner). An order above the available
+- Only outstanding principal plus remaining active reservations consumes the credit limit. Charged interest stays in receivables but is excluded from exposure (the limit is set by the owner). An order above the available
   credit is refused as `INSUFFICIENT_CREDIT` with `availableCredit`; when debt is overdue too, the reason is `OVERDUE_DEBT`.
 
 ### Credit plans and interest (2026-12-15)

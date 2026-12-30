@@ -280,6 +280,42 @@ public sealed class CreditPlanDatabaseTests
     }
 
     [CreditDbFact]
+    public async Task Season_extensions_preview_keeps_accrued_interest_and_free_periods_across_rollovers()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        var season = await Run(e, sp => sp.GetRequiredService<ICropSeasonService>().CreateAsync(DongXuan, Token));
+        await ReceiveAsync(e, CreditTerms.SeasonEnd(1, 1m, 1.5m), 2);
+        On(e, new DateOnly(2027, 1, 6));
+        var due = season.PaymentDueDate.AddDays(15);
+        var quote = await Run(e, sp => sp.GetRequiredService<ICropSeasonService>().ExtensionPreviewAsync(season.Id, due, false, Token));
+        Assert.True(quote.AccruedInterest > 0);
+        Assert.Equal(quote.UpcomingBefore, quote.UpcomingAfter);
+        await Run(e, sp => sp.GetRequiredService<ICropSeasonService>().UpdateAsync(season.Id,
+            new(season.Name, season.HarvestStart, season.HarvestEnd, season.GraceDays + 15, season.Version,
+                ApplyNewDueDateToCollectingDebts: true, Reason: "Mưa kéo dài", ReasonCode: "MAT_MUA",
+                ChargeInterest: false, Review: quote), Token));
+        var entry = Assert.Single(await BalancedAsync(e));
+        Assert.Equal((due, quote.Outstanding), (entry.DueDate, entry.OutstandingAmount));
+        var next = await Run(e, sp => sp.GetRequiredService<ICropSeasonService>().CreateAsync(
+            new("HT-2027", "Hè Thu 2027", new DateOnly(2027, 6, 15), new DateOnly(2027, 7, 15), 30), Token));
+        var move = new CropSeasonRolloverRequest("MAT_MUA", "Mưa kéo dài", next.Id, DryRun: true,
+            OverrideExtensionLimit: true, ChargeInterest: false);
+        Task<CropSeasonRolloverResponse> Move(CropSeasonRolloverRequest request) => Run(e, sp =>
+            sp.GetRequiredService<IDebtRolloverService>().RolloverSeasonAsync(season.Id, request, Token));
+        var dry = Assert.Single((await Move(move)).RolledOver).Review!;
+        var single = await Run(e, sp => sp.GetRequiredService<IDebtRolloverService>().PreviewAsync(entry.Id,
+            new(false, Rollover: true, TargetCropSeasonId: next.Id), Token));
+        Assert.Equal(single, dry);
+        Assert.Equal(quote.UpcomingBefore, dry.UpcomingAfter);
+        await Move(move with { DryRun = false, Reviews = new Dictionary<Guid, DebtExtensionQuote> { [entry.Id] = dry } });
+        var moved = Assert.Single(await BalancedAsync(e));
+        Assert.Equal(season.Id, moved.OriginCropSeasonId);
+        Assert.Equal(next.Id, moved.CollectionCropSeasonId);
+        Assert.Equal(quote.Outstanding, moved.OutstandingAmount);
+        Assert.Equal(season.PaymentDueDate, moved.OriginalDueDate);
+    }
+
+    [CreditDbFact]
     public async Task Goods_received_after_the_season_is_due_are_paid_at_the_end_of_the_month()
     {
         await using var e = await CreditTestDatabase.StartAsync(Token);

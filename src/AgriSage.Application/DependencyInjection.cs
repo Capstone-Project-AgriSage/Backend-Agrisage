@@ -75,6 +75,7 @@ public static class DependencyInjection
         services.AddScoped<IDebtExtensionService, DebtExtensionService>();
         services.AddScoped<ICropSeasonClosingService, CropSeasonClosingService>();
         services.AddScoped<IBankDebtPaymentService, BankDebtPaymentService>();
+        services.AddScoped<DebtReceiptReversals>();
         services.AddScoped<CustomerAddresses>();
         services.AddScoped<IMyProfileService, MyProfileService>();
         services.AddScoped<CurrentFarmer>();

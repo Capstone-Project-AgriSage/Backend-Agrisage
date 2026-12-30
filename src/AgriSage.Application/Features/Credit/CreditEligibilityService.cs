@@ -11,12 +11,30 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgriSage.Application.Features.Credit;
 
+public sealed record PurchaseCapacity(decimal UsedCredit, decimal PurchasableCredit, string? BlockReason)
+{
+    public static PurchaseCapacity From(CreditEligibilityResponse check, decimal principal)
+    {
+        var reason = check.ReasonCode switch
+        {
+            "ELIGIBLE" when check.AvailableCredit > 0 => null,
+            "OVERDUE_DEBT" => "Nợ quá hạn vượt số ngày cho phép",
+            "NO_CREDIT_TERM" => "Chưa có hạng tín dụng",
+            "NO_CREDIT_LIMIT" => "Chưa cấp hạn mức",
+            "INSUFFICIENT_CREDIT" or "ELIGIBLE" => "Đã dùng hết hạn mức",
+            "CUSTOMER_INACTIVE" => "Tài khoản khách hàng chưa hoạt động",
+            _ => "Tạm khóa mua chịu"
+        };
+        return new(principal + check.ReservedCredit, reason == null ? check.AvailableCredit : 0, reason);
+    }
+}
+
 public sealed record CreditEligibilityRequest(decimal OrderAmount);
 public sealed record CreditEligibilityResponse(Guid CustomerId, decimal CreditLimit, decimal CurrentOutstandingDebt,
     decimal ReservedCredit, decimal AvailableCredit, decimal OrderAmount, decimal AvailableCreditAfterOrder,
     bool HasOverdueDebt, decimal OverdueAmount, bool Eligible, string ReasonCode, string Message,
     DebtSeasonReference? ExpectedCropSeason = null, DateOnly? ExpectedDueDate = null, string? DueRule = null,
-    int OverdueCreditBlockDays = 0, bool OverdueAllowedByOwner = false);
+    int OverdueCreditBlockDays = 0, bool OverdueAllowedByOwner = false, decimal PrincipalOutstanding = 0m);
 
 public interface ICreditEligibilityService
 {
@@ -45,9 +63,7 @@ public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimePro
             .Select(f => new { f.User.Status }).FirstOrDefaultAsync(token);
         var profile = await db.FarmerCreditProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.StoreId == store && p.FarmerProfileId == customerId, token);
         var account = await db.DebtAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.StoreId == store && a.FarmerProfileId == customerId, token);
-        var reserved = profile == null ? 0m : await db.CreditReservations.AsNoTracking()
-            .Where(r => r.StoreId == store && r.FarmerCreditProfileId == profile.Id
-                && (r.Status == CreditReservationStatus.Active || r.Status == CreditReservationStatus.PartiallyConsumed))
+        var reserved = profile == null ? 0m : await CreditPrincipal.ActiveReservations(db, store).Where(r => r.FarmerCreditProfileId == profile.Id)
             .SumAsync(r => (decimal?)(r.AmountReserved - r.AmountConsumed - r.AmountReleased), token) ?? 0m;
         var today = BusinessCalendar.Today(clock.UtcNow);
         var overdue = account == null ? 0m : await db.DebtEntries.AsNoTracking()
@@ -88,7 +104,7 @@ public sealed class CreditEligibilityService(IAgriSageDbContext db, IDateTimePro
         return new(customerId, limit, debt, reserved, Math.Max(0, available), orderAmount,
             Math.Max(0, available - orderAmount), overdue > 0, overdue, reason == "ELIGIBLE", reason,
             reason == "ELIGIBLE" ? "Customer is eligible for this credit amount." : $"Credit refused: {reason}.",
-            expectedSeason, expectedDue, dueRule, policy.OverdueCreditBlockDays, overdueAllowedByOwner && overdue > 0);
+            expectedSeason, expectedDue, dueRule, policy.OverdueCreditBlockDays, overdueAllowedByOwner && overdue > 0, principal);
     }
 
     public static void RequireEligible(CreditEligibilityResponse result)

@@ -14,7 +14,9 @@ public sealed record PayOsPaymentRequest(
     decimal? Amount = null,
     Guid? FarmerProfileId = null,
     // DEBT_REPAYMENT only: the debt entries the payer chose; they must add up to Amount. Omitted = oldest due date first.
-    IReadOnlyList<RequestedDebtAllocation>? Allocations = null);
+    IReadOnlyList<RequestedDebtAllocation>? Allocations = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    long? ExpectedVersion = null);
 
 // QrCode = VietQR payload string (the client renders it as an image).
 public sealed record PayOsPaymentResponse(

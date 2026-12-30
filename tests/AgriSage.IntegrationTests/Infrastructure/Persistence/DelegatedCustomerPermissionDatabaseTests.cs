@@ -49,7 +49,7 @@ public sealed class DelegatedCustomerPermissionDatabaseTests
             new CustomerGroupDefaultSwitcher(db), Writes, Audit);
         public CustomerCreditService Credit => new(db, Locks, new NpgsqlErrorClassifier(), Writes, Audit, clock);
         public DebtService Debt => new(db, Locks, clock, session.CurrentUser, Writes, Audit, new OrderQueries(db), Payments,
-            new DebtFollowUpQueries(db));
+            new DebtFollowUpQueries(db), new AgriSage.Application.Features.Credit.CreditEligibilityService(db, clock));
         public BankDebtPaymentService Bank => new(db, Locks, Writes, clock,
             new PaymentAllocator(clock, new CreditReservationAdjuster(db, Locks, clock), new DebtRepaymentPosting(db, Locks, clock)), Payments, Audit);
 

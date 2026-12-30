@@ -7,6 +7,8 @@ using AgriSage.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace AgriSage.IntegrationTests.Infrastructure.Debt;
 
@@ -24,6 +26,27 @@ public sealed class DebtFollowUpDatabaseTests
         using (var s = e.Scope())
             await s.ServiceProvider.GetRequiredService<IDebtService>().ReviewedManualAsync(e.FarmerId, new(3_000_000, Today(e).AddDays(1), "Nợ vụ trước"), Token);
         e.Clock.UtcNow = e.Clock.UtcNow.AddDays(days);
+    }
+
+    [CreditDbFact]
+    public async Task Precision_upgrade_preserves_legacy_interest_and_protects_new_carry_on_downgrade()
+    {
+        await using var e = await CreditTestDatabase.StartAsync(Token);
+        await OweAsync(e, 2);
+        using var scope = e.Scope();
+        var db = scope.ServiceProvider.GetRequiredService<AgriSageDbContext>();
+        var migrator = db.GetService<IMigrator>();
+        var prior = db.Database.GetMigrations().TakeWhile(x => !x.EndsWith("_DebtPrecisionAndReversal")).Last();
+        await migrator.MigrateAsync(prior, Token);
+        await db.Database.ExecuteSqlRawAsync("UPDATE debt_entries SET overdue_interest_exact = 201.499998", Token);
+        await migrator.MigrateAsync(null, Token);
+        var entry = await db.DebtEntries.AsNoTracking().SingleAsync(Token);
+        Assert.Equal((201.499998m, 0, 3000000m),
+            (entry.OverdueInterestExact, entry.OverdueInterestCarry, entry.OutstandingAmount));
+        await db.Database.ExecuteSqlRawAsync("UPDATE debt_entries SET overdue_interest_carry = 1", Token);
+        var blocked = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(prior, Token));
+        Assert.Contains("Rollback would discard", blocked.MessageText);
+        Assert.Equal(1, (await db.DebtEntries.AsNoTracking().SingleAsync(Token)).OverdueInterestCarry);
     }
 
     private static async Task<DebtFollowUpResponse> RecordAsync(CreditTestDatabase e, DebtFollowUpRequest request)
@@ -54,6 +77,15 @@ public sealed class DebtFollowUpDatabaseTests
 
         var call = await RecordAsync(e, new("PHONE_CALL", "NO_ANSWER", ContactedAt: e.Clock.UtcNow.AddDays(-1)));
         var visit = await RecordAsync(e, new("VISIT", "PROMISED", "Hẹn bán lúa xong trả", PromisedDate: Today(e).AddDays(3), PromisedAmount: 1_000_000));
+        using (var scope = e.Scope())
+        {
+            var service = scope.ServiceProvider.GetRequiredService<IDebtService>();
+            var waiting = await service.PromisesAsync(new() { View = "waiting" }, Token);
+            Assert.Equal(e.FarmerId, Assert.Single(waiting.Items).FarmerProfileId);
+            Assert.Equal(3_000_000m, waiting.CurrentBalance);
+            Assert.Equal(1_000_000m, waiting.Items[0].RemainingPromise);
+            Assert.Empty((await service.PromisesAsync(new() { View = "broken" }, Token)).Items);
+        }
         Assert.Null(call.PromiseStatus);
         Assert.Equal(("WAITING", 3_000_000m, 3_000_000m), (visit.PromiseStatus, visit.OutstandingAmount, visit.OverdueAmount));
         Assert.Equal(("VISIT", "PROMISED", "Hẹn bán lúa xong trả"), (visit.Channel, visit.Outcome, visit.Note));

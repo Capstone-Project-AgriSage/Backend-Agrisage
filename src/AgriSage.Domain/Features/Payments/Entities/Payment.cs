@@ -234,6 +234,17 @@ public sealed class Payment : SoftDeletableEntity
         FailedAt = failedAt;
     }
 
+    public void CancelIncorrectDebtReceipt(Guid actor, DateTimeOffset at, string reason)
+    {
+        EnsureStatus(PaymentStatus.Paid);
+        if (PaymentContext != PaymentContext.DebtRepayment || PaymentMethod != PaymentMethod.Cash
+            || UnallocatedAmount != 0 || _allocations.Any(a => !a.IsActive || a.AllocationType != PaymentAllocationType.Debt))
+            throw new DomainException("Invalid debt receipt.");
+        foreach (var allocation in _allocations) allocation.Reverse(actor, at, Guard.NotNullOrWhiteSpace(reason));
+        Status = PaymentStatus.Cancelled;
+        CancelledAt = at;
+    }
+
     public void Cancel(DateTimeOffset cancelledAt)
     {
         EnsureStatus(PaymentStatus.Pending);

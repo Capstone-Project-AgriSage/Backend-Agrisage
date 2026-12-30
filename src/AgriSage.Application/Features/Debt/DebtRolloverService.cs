@@ -21,6 +21,36 @@ public sealed class DebtRolloverService(
     IDebtService debts,
     IDateTimeProvider clock) : IDebtRolloverService
 {
+    public async Task<DebtExtensionQuote> PreviewAsync(Guid entryId, DebtExtensionPreviewRequest request, CancellationToken token)
+    {
+        if (request.ChargeInterest is null || (request.Rollover ? 1 : 0) + (request.Months.HasValue ? 1 : 0)
+            + (request.NewDueDate.HasValue ? 1 : 0) != 1 || request.Months is < 1 or > 3)
+            throw new BusinessRuleException("Chọn một cách gia hạn và xác nhận cách tính lãi.");
+        if (request.Rollover) await access.ActorAsync("DEBT.ROLLOVER", token);
+        else await access.OwnerActorAsync("DEBT.DUE_DATE", token);
+        var store = await ActiveStore.GetIdAsync(db, token);
+        await using var snapshot = await db.BeginSnapshotReadAsync(token);
+        var account = await (from e in db.DebtEntries.AsNoTracking()
+                             join a in db.DebtAccounts.AsNoTracking() on e.DebtAccountId equals a.Id
+                             where e.Id == entryId && a.StoreId == store select a).SingleOrDefaultAsync(token)
+            ?? throw new NotFoundException("Debt entry", entryId);
+        var entry = await db.DebtEntries.AsNoTracking().SingleAsync(e => e.Id == entryId, token);
+        List<DebtEntry> purchase = entry.PlanType != CreditPlanType.Installments ? [entry]
+            : await db.DebtEntries.AsNoTracking().Where(e => e.DebtAccountId == account.Id
+                && e.SourceStockMovementId == entry.SourceStockMovementId && e.DeliveryAttemptId == entry.DeliveryAttemptId).ToListAsync(token);
+        entry = purchase.Single(e => e.Id == entryId);
+        var now = clock.UtcNow;
+        var today = BusinessCalendar.Today(now);
+        account.AccrueInterest(purchase, today, now);
+        var target = request.Rollover ? await TargetAsync(store, entry, request.TargetCropSeasonId, token) : null;
+        var due = target?.PaymentDueDate ?? request.NewDueDate ?? entry.DueDate.AddMonths(request.Months!.Value);
+        if (target != null && (due <= entry.DueDate || target.Id == entry.CollectionCropSeasonId))
+            throw new BusinessRuleException("Chọn vụ khác có hạn thanh toán muộn hơn.");
+        if (request.NewDueDate.HasValue && (due < today || !AgriSage.Domain.Features.Debt.DebtLimits.WithinDueDateRange(due, today)))
+            throw new BusinessRuleException("Hạn trả mới phải từ hôm nay đến tối đa ba năm.");
+        return DebtExtensionQuote.Prepare(entry, purchase, today, due, request.ChargeInterest, request.Months, target?.Id);
+    }
+
     public async Task<DebtEntryResponse> RolloverAsync(Guid entryId, DebtRolloverRequest request, CancellationToken token)
     {
         var actor = await access.ActorAsync("DEBT.ROLLOVER", token);
@@ -76,6 +106,10 @@ public sealed class DebtRolloverService(
                 : $"The new due date is more than {policy.MaxTotalExtensionDays} days after the original due date; only the store owner can extend further.");
         }
 
+        if (!owner && entry.MonthlyInterestRate > 0 && request.ChargeInterest != true)
+            throw new ForbiddenException("Chỉ chủ cửa hàng có thể miễn lãi thời gian gia hạn.");
+        var review = DebtExtensionQuote.Prepare(entry, [entry], BusinessCalendar.Today(clock.UtcNow), target.PaymentDueDate,
+            request.ChargeInterest, target: target.Id, expected: request.Review);
         var before = new { entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount };
         var action = entry.Rollover(target.Id, target.PaymentDueDate, code, request.Note.Trim(), actor);
         db.DebtEntryActions.Add(action);
@@ -83,7 +117,7 @@ public sealed class DebtRolloverService(
         audit.Record("DEBT_ROLLOVER", "DEBT_ENTRY", entry.Id, store, before, new
         {
             entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount, entry.OriginalDueDate,
-            ReasonCode = EnumText.Format(code), OverrideExtensionLimit = exceeds || exceedsRollover, ActionId = action.Id,
+            ReasonCode = EnumText.Format(code), OverrideExtensionLimit = exceeds || exceedsRollover, ActionId = action.Id, Review = review,
         }, request.Note.Trim());
         await db.SaveChangesAsync(token);
         await tx.CommitAsync(token);
@@ -134,9 +168,9 @@ public sealed class DebtRolloverService(
             await locks.LockStoreAsync(store, token);
             foreach (var farmer in found.Select(e => e.FarmerProfileId).Distinct().Order()) await locks.LockFarmerProfileAsync(farmer, token);
             // F3.19: the target must still be open once the store is locked.
-            if (await db.CropSeasons.AsNoTracking().AnyAsync(s => s.Id == target.Id && s.ClosedAt != null, token))
+            if (await db.CropSeasons.AsNoTracking().AnyAsync(s => s.Id == target.Id && (s.ClosedAt != null || s.PaymentDueDate != target.PaymentDueDate), token))
             {
-                throw new BusinessRuleException($"Season '{target.Code}' is closed; debt cannot move into it.");
+                throw new BusinessRuleException($"Season '{target.Code}' is closed or has a new due date; preview again.");
             }
 
             await db.AccrueInterestAsync(store, found.Select(e => e.FarmerProfileId).Distinct().ToList(), clock.UtcNow, token);
@@ -146,6 +180,14 @@ public sealed class DebtRolloverService(
         var entries = request.DryRun
             ? await db.DebtEntries.AsNoTracking().Where(e => ids.Contains(e.Id)).ToListAsync(token)
             : await db.DebtEntries.Where(e => ids.Contains(e.Id)).ToListAsync(token);
+        if (request.DryRun)
+        {
+            var accounts = await db.DebtAccounts.AsNoTracking().Where(a => a.StoreId == store &&
+                db.DebtEntries.Any(e => ids.Contains(e.Id) && e.DebtAccountId == a.Id)).ToDictionaryAsync(a => a.Id, token);
+            var now = clock.UtcNow;
+            foreach (var group in entries.Where(e => e.PlanType == CreditPlanType.SeasonEnd).GroupBy(e => e.DebtAccountId))
+                accounts[group.Key].AccrueInterest(group.ToList(), BusinessCalendar.Today(now), now);
+        }
         var farmers = found.ToDictionary(e => e.Id, e => e.FarmerProfileId);
         var policy = await db.StoreDebtPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.StoreId == store, token)
             ?? new StoreDebtPolicy(store);
@@ -165,6 +207,8 @@ public sealed class DebtRolloverService(
             var reason = entry.CollectionCropSeasonId != source.Id ? "NOT_IN_SEASON"
                 : entry.OutstandingAmount == 0 || entry.Status is DebtEntryStatus.Paid or DebtEntryStatus.Cancelled ? "NOTHING_OWED"
                 : entry.Status == DebtEntryStatus.Disputed ? "DISPUTED"
+                : entry.PlanType is not (null or CreditPlanType.SeasonEnd) ? "NOT_SEASON_PLAN"
+                : !owner && entry.MonthlyInterestRate > 0 && request.ChargeInterest != true ? "NEEDS_OWNER"
                 : target.PaymentDueDate <= entry.DueDate ? "NOT_LATER"
                 : !owner && (!policy.StaffMayRollOver(entry.RolloverCount) || entry.RolloverCount >= limits.GetValueOrDefault(farmers[entry.Id])) ? "NEEDS_OWNER"
                 : exceeds && (!owner || !request.OverrideExtensionLimit) ? "EXCEEDS_TOTAL_EXTENSION"
@@ -176,15 +220,22 @@ public sealed class DebtRolloverService(
                 continue;
             }
 
-            rolled.Add(new(entry.Id, entry.EntryNumber, farmers[entry.Id], entry.DueDate, target.PaymentDueDate, entry.OutstandingAmount));
+            var expected = request.Reviews?.GetValueOrDefault(entry.Id);
+            if (!request.DryRun && request.Reviews is not null && expected is null)
+                throw new ConflictException("Thiếu kết quả xem trước. Vui lòng kiểm tra lại.");
+            var review = DebtExtensionQuote.Prepare(entry, [entry], BusinessCalendar.Today(clock.UtcNow), target.PaymentDueDate,
+                request.ChargeInterest, target: target.Id, expected: expected);
+            rolled.Add(new(entry.Id, entry.EntryNumber, farmers[entry.Id], entry.DueDate, target.PaymentDueDate,
+                entry.OutstandingAmount, review, entry.RolloverCount));
             if (request.DryRun) continue;
             var before = new { entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount };
             var action = entry.Rollover(target.Id, target.PaymentDueDate, code, note, actor);
+            await db.ApproveOpenAsync(entry.Id, actor, clock.UtcNow, token);
             db.DebtEntryActions.Add(action);
             audit.Record("DEBT_ROLLOVER", "DEBT_ENTRY", entry.Id, store, before, new
             {
                 entry.DueDate, entry.CollectionCropSeasonId, entry.RolloverCount, entry.OriginalDueDate,
-                ReasonCode = EnumText.Format(code), OverrideExtensionLimit = exceeds || exceedsRollover, ActionId = action.Id, SeasonRollover = source.Id,
+                ReasonCode = EnumText.Format(code), OverrideExtensionLimit = exceeds || exceedsRollover, ActionId = action.Id, SeasonRollover = source.Id, Review = review,
             }, note);
         }
 

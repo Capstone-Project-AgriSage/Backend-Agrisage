@@ -1,4 +1,5 @@
 using AgriSage.Application.Common;
+using AgriSage.Application.Features.Credit;
 using AgriSage.Application.Common.Interfaces;
 using AgriSage.Domain.Common;
 using AgriSage.Domain.Features.Debt;
@@ -16,9 +17,10 @@ public sealed record CustomerStatement(Guid FarmerId, string Customer, decimal O
 {
     public decimal Outstanding => Closing + ClosingInterest;
 }
-public sealed record CreditPosition(Guid FarmerId, string Customer, decimal Limit, decimal Used, decimal Held, decimal Projected)
+public sealed record CreditPosition(Guid FarmerId, string Customer, decimal Limit, decimal Principal, decimal Held, decimal Projected)
 {
-    public decimal Available => Limit - Used - Held;
+    public decimal Used => Principal + Held;
+    public decimal Available => Math.Max(0m, Limit - Used);
 }
 public sealed record StatementSeason(string Season, decimal Outstanding);
 public sealed record FinancialStatement(DateOnly FromDate, DateOnly ToDate, DateOnly SnapshotDate,
@@ -53,7 +55,7 @@ public sealed class FinancialStatementService(IAgriSageDbContext db, IDateTimePr
         var movements = await (from t in db.DebtTransactions.AsNoTracking()
             join a in accounts on t.DebtAccountId equals a.Id
             where t.Status == DebtTransactionStatus.Posted && t.OccurredAt < end
-            group t by new { a.FarmerProfileId, Earlier = t.OccurredAt < start, t.TransactionType } into g
+            group t by new { a.FarmerProfileId, Earlier = t.OccurredAt < start, TransactionType = t.TransactionType == DebtTransactionType.Reversal ? DebtTransactionType.Payment : t.TransactionType } into g
             select new { g.Key, Net = g.Sum(x => x.AmountDelta), Interest = g.Sum(x => x.InterestDelta),
                 Late = g.Sum(x => x.OverdueInterestDelta) }).ToListAsync(token);
         var names = await (from f in db.FarmerProfiles.AsNoTracking()
@@ -86,9 +88,13 @@ public sealed class FinancialStatementService(IAgriSageDbContext db, IDateTimePr
             rows.Sum(x => x.Waived), rows.Sum(x => x.ClosingInterest), rows.Sum(x => x.OpeningInterest));
 
         // Current snapshots are deliberately separate from the period ledger.
-        var balances = await accounts.ToDictionaryAsync(a => a.FarmerProfileId, a => a.CurrentBalance, token);
+        var principal = CreditPrincipal.ForStore(db, store);
+        var balances = await accounts.ToDictionaryAsync(a => a.FarmerProfileId, a => a.Id, token);
+        var amounts = await principal.GroupBy(x => x.FarmerId).Select(g => new { Id = g.Key, Amount = g.Sum(x => x.Amount) })
+            .ToDictionaryAsync(x => x.Id, x => x.Amount, token);
+        var held = CreditPrincipal.ActiveReservations(db, store);
         var limits = await db.FarmerCreditProfiles.AsNoTracking().Where(p => p.StoreId == store)
-            .Select(p => new { p.FarmerProfileId, p.CreditLimit, Held = db.CreditReservations
+            .Select(p => new { p.FarmerProfileId, p.CreditLimit, Held = held
                 .Where(h => h.FarmerCreditProfileId == p.Id).Sum(h => h.AmountReserved - h.AmountConsumed - h.AmountReleased) })
             .ToDictionaryAsync(x => x.FarmerProfileId, token);
         var entries = from e in db.DebtEntries.AsNoTracking() join a in accounts on e.DebtAccountId equals a.Id
@@ -107,7 +113,7 @@ public sealed class FinancialStatementService(IAgriSageDbContext db, IDateTimePr
                 parts.Select(e => e.BalanceForInterest()).ToList(), through).Values.Sum();
         }
         var positions = balances.Keys.Union(limits.Keys).Select(id => new CreditPosition(id, Name(id),
-            limits.GetValueOrDefault(id)?.CreditLimit ?? 0, balances.GetValueOrDefault(id),
+            limits.GetValueOrDefault(id)?.CreditLimit ?? 0, amounts.GetValueOrDefault(id),
             limits.GetValueOrDefault(id)?.Held ?? 0, projected.GetValueOrDefault(id))).OrderBy(x => x.Customer).ToList();
         var seasons = await (from x in entries
             join s in db.CropSeasons.Where(s => s.StoreId == store) on x.Entry.CollectionCropSeasonId equals s.Id into matches

@@ -42,6 +42,36 @@ public class DebtInterestLedgerTests
         for (var day = from; day <= to; day = day.AddDays(1)) Accrue(day);
     }
 
+    [Theory]
+    [InlineData(100749, 201)]
+    [InlineData(100750, 202)]
+    [InlineData(100751, 202)]
+    public void A_half_dong_is_rounded_on_the_total_independently_of_job_frequency(int amount, int expected)
+    {
+        foreach (var daily in new[] { false, true })
+        {
+            var ledger = new DebtInterestLedgerTests();
+            ledger.Buy(CreditTerms.EndOfMonth(1, 1m), amount);
+            var entry = Assert.Single(ledger._entries);
+            if (daily) ledger.AccrueDaily(entry.DueDate.AddDays(1), entry.DueDate.AddDays(6));
+            ledger.Accrue(entry.DueDate.AddDays(6));
+            Assert.Equal(expected, entry.OverdueInterestAmount);
+        }
+    }
+
+    [Fact]
+    public void Fractional_overdue_interest_survives_a_partial_payment()
+    {
+        Buy(CreditTerms.EndOfMonth(1, 1m), 100750);
+        var entry = Assert.Single(_entries);
+        AccrueDaily(entry.DueDate.AddDays(1), entry.DueDate.AddDays(3));
+        Pay(entry, 50101);
+        Assert.Equal(50750m, entry.PrincipalOutstanding);
+        Accrue(entry.DueDate.AddDays(6));
+        Assert.Equal(152m, entry.OverdueInterestAmount);
+        Assert.Equal(51m, entry.OverdueInterestOutstanding);
+    }
+
     private void Pay(DebtEntry entry, decimal amount)
     {
         var payment = new Payment(Guid.NewGuid(), "PAY-1", PaymentContext.DebtRepayment, PaymentMethod.Cash, amount, At);

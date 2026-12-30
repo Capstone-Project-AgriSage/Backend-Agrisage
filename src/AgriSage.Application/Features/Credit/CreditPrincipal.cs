@@ -4,6 +4,11 @@ namespace AgriSage.Application.Features.Credit;
 
 internal sealed record CreditPrincipal
 {
+    public static IQueryable<Domain.Features.Credit.Entities.CreditReservation> ActiveReservations(IAgriSageDbContext db, Guid storeId) =>
+        db.CreditReservations.Where(r => r.StoreId == storeId &&
+            (r.Status == Domain.Features.Credit.Enums.CreditReservationStatus.Active ||
+             r.Status == Domain.Features.Credit.Enums.CreditReservationStatus.PartiallyConsumed));
+
     public Guid FarmerId { get; init; }
     public decimal Amount { get; init; }
 

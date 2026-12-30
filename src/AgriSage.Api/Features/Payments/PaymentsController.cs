@@ -16,6 +16,9 @@ public sealed class PaymentsController(IPaymentService service) : ControllerBase
     [ProducesResponseType<PaymentResponse>(StatusCodes.Status201Created)]
     public async Task<IActionResult> ReceiveCash(CashPaymentRequest request, CancellationToken cancellationToken)
     {
+        if (!string.Equals(request.PaymentContext?.Replace("_", ""), "OrderPayment", StringComparison.OrdinalIgnoreCase)
+            && request.ExpectedVersion is null)
+            return BadRequest(new { message = "Vui lòng tải lại sổ nợ trước khi thu tiền." });
         var response = await service.ReceiveCashAsync(request with { OperationKey = FinancialOperationKey.Read(Request, request.OperationKey) }, cancellationToken);
 
         return CreatedAtAction(nameof(Get), new { id = response.Id }, response);

@@ -350,7 +350,7 @@ public sealed class CustomerService(IAgriSageDbContext context, IPasswordHashSer
             .SumAsync(e => (decimal?)e.OutstandingAmount, token) ?? 0m;
         var paid = await context.DebtTransactions.AsNoTracking()
             .Where(t => accounts.Contains(t.DebtAccountId)
-                && t.TransactionType == DebtTransactionType.Payment && t.Status == DebtTransactionStatus.Posted)
+                && (t.TransactionType == DebtTransactionType.Payment && !context.DebtTransactions.Any(reverse => reverse.ReversalOfTransactionId == t.Id)) && t.Status == DebtTransactionStatus.Posted)
             .SumAsync(t => (decimal?)-t.AmountDelta, token) ?? 0m;
         var open = context.DebtEntries.AsNoTracking().Where(e => accounts.Contains(e.DebtAccountId) && e.OutstandingAmount > 0);
         return new CustomerDebtSummaryResponse(row.Debt, row.Debt, null, overdue, paid, row.Limit, row.Reserved,

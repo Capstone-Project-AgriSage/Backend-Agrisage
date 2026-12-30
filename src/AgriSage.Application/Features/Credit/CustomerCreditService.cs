@@ -17,14 +17,17 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
     public async Task<CreditSummaryResponse> GetAsync(Guid farmerId, CancellationToken token)
     {
         writes.Actor();
+        await using var snapshot = await context.BeginSnapshotReadAsync(token);
         return await GetCoreAsync(farmerId, token);
     }
 
     public async Task<MyCreditSummaryResponse> GetOwnAsync(CancellationToken token)
     {
+        await using var snapshot = await context.BeginSnapshotReadAsync(token);
         var p = await GetCoreAsync(await writes.OwnCustomerAsync(token), token);
+        var check = await new CreditEligibilityService(context, clock).CheckAsync(p.FarmerProfileId, 0, token);
         return new(p.ProfileId, p.FarmerProfileId, p.Status, p.CreditTier, p.CreditLimit, p.PaymentTermDays,
-            p.OutstandingReceivable, p.ReservedCredit, p.AvailableCredit);
+            p.OutstandingReceivable, p.ReservedCredit, p.AvailableCredit, PurchaseCapacity.From(check, check.PrincipalOutstanding));
     }
 
     private async Task<CreditSummaryResponse> GetCoreAsync(Guid farmerId, CancellationToken token)
@@ -36,8 +39,7 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
             ?? throw new NotFoundException("Customer credit profile", farmerId);
         var outstanding = await context.DebtAccounts.AsNoTracking().Where(a => a.StoreId == store && a.FarmerProfileId == farmerId)
             .Select(a => (decimal?)a.CurrentBalance).FirstOrDefaultAsync(token) ?? 0m;
-        var reserved = await context.CreditReservations.AsNoTracking().Where(r => r.StoreId == store && r.FarmerCreditProfileId == p.Id
-            && (r.Status == CreditReservationStatus.Active || r.Status == CreditReservationStatus.PartiallyConsumed))
+        var reserved = await CreditPrincipal.ActiveReservations(context, store).Where(r => r.FarmerCreditProfileId == p.Id)
             .SumAsync(r => (decimal?)(r.AmountReserved - r.AmountConsumed - r.AmountReleased), token) ?? 0m;
         var accounts = context.DebtAccounts.AsNoTracking().Where(a => a.StoreId == store && a.FarmerProfileId == farmerId).Select(a => a.Id);
         var open = context.DebtEntries.AsNoTracking().Where(e => accounts.Contains(e.DebtAccountId) && e.OutstandingAmount > 0);
@@ -48,7 +50,7 @@ public sealed class CustomerCreditService(IAgriSageDbContext context, IRowLockSe
             && await context.DebtAccounts.AnyAsync(a => a.StoreId == store && a.FarmerProfileId == farmerId
                 && a.Status == AgriSage.Domain.Features.Debt.Enums.DebtAccountStatus.Active, token);
         var paid = await context.DebtTransactions.AsNoTracking().Where(t => accounts.Contains(t.DebtAccountId)
-            && t.TransactionType == AgriSage.Domain.Features.Debt.Enums.DebtTransactionType.Payment
+            && (t.TransactionType == AgriSage.Domain.Features.Debt.Enums.DebtTransactionType.Payment && !context.DebtTransactions.Any(reverse => reverse.ReversalOfTransactionId == t.Id))
             && t.Status == AgriSage.Domain.Features.Debt.Enums.DebtTransactionStatus.Posted).SumAsync(t => (decimal?)-t.AmountDelta, token) ?? 0;
         var principal = await CreditPrincipal.ForStore(context, store).Where(x => x.FarmerId == farmerId).SumAsync(x => x.Amount, token);
         return new CreditSummaryResponse(p.Id, farmerId, EnumText.Format(p.Status), p.CreditTier is { } tier

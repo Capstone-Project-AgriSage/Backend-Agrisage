@@ -25,7 +25,7 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
         string? note = null,
         Guid? salesReturnId = null,
         decimal interestDelta = 0,
-        decimal overdueInterestDelta = 0)
+        decimal overdueInterestDelta = 0, Guid? reversalOf = null, string? previousDebtStatus = null)
     {
         DebtAccountId = debtAccountId;
         DebtEntryId = debtEntryId;
@@ -41,6 +41,8 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
         InterestDelta = interestDelta;
         OverdueInterestDelta = overdueInterestDelta;
         Status = DebtTransactionStatus.Posted;
+        ReversalOfTransactionId = reversalOf;
+        PreviousDebtStatus = previousDebtStatus;
     }
 
     public Guid DebtAccountId { get; private set; }
@@ -70,6 +72,8 @@ public sealed class DebtTransaction : SoftDeletableChildEntity
     public DateTimeOffset OccurredAt { get; private set; }
 
     public DebtTransactionStatus Status { get; private set; }
+
+    public string? PreviousDebtStatus { get; private set; }
 
     public Guid? ReversalOfTransactionId { get; private set; }
 

@@ -30,6 +30,7 @@ internal sealed class DebtTransactionConfiguration : EntityConfiguration<DebtTra
         builder.HasReference<DebtTransaction, DebtEntryAction>(transaction => transaction.DebtEntryActionId);
         builder.HasReference<DebtTransaction, DebtTransaction>(transaction => transaction.ReversalOfTransactionId);
         builder.HasUserReference(transaction => transaction.CreatedBy);
+        builder.HasIndex(t => t.ReversalOfTransactionId, "ux_debt_reversal_source").HasDatabaseName("ux_debt_reversal_source").IsUnique().HasFilter("reversal_of_transaction_id IS NOT NULL");
 
         builder.HasIndex(transaction => new { transaction.DebtAccountId, transaction.OccurredAt }).IsDescending(false, true);
         builder.HasIndex(transaction => new { transaction.DebtEntryId, transaction.OccurredAt }).IsDescending(false, true);

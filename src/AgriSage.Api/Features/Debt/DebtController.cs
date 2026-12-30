@@ -28,6 +28,9 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     [HttpGet("api/debt-entries/summary")]
     public Task<DebtEntryListSummary> EntriesSummary([FromQuery] DebtEntryListRequest request, CancellationToken token) =>
         service.EntriesSummaryAsync(request, token);
+    [HttpGet("api/debt-accounts/promises")]
+    public Task<PromisePage> Promises([FromQuery] DebtPromiseListRequest request, CancellationToken token) =>
+        service.PromisesAsync(request, token);
     [HttpGet("api/debt-accounts/summary")]
     public Task<DebtAccountListSummary> AccountsSummary([FromQuery] DebtAccountListRequest request, CancellationToken token) =>
         service.AccountsSummaryAsync(request, token);
@@ -55,9 +58,12 @@ public sealed class DebtController(IDebtService service, IDebtRolloverService ro
     public Task<DebtEntryResponse> Dispute(Guid id, DebtReasonRequest request, CancellationToken token) => service.ActionAsync(id, "DISPUTE", request.Reason, null, null, token);
     [HttpPost("api/debt-entries/{id:guid}/keep")]
     public Task<DebtEntryResponse> Keep(Guid id, DebtReasonRequest request, CancellationToken token) => service.ActionAsync(id, "KEEP", request.Reason, null, null, token);
+    [HttpPost("api/debt-entries/{id:guid}/extension-preview")]
+    public Task<DebtExtensionQuote> ExtensionPreview(Guid id, DebtExtensionPreviewRequest request, CancellationToken token) =>
+        rollovers.PreviewAsync(id, request, token);
     [HttpPost("api/debt-entries/{id:guid}/change-due-date")]
     [Authorize(Roles = ApiRoles.Manage)]
-    public Task<DebtEntryResponse> DueDate(Guid id, DebtDueDateRequest request, CancellationToken token) => service.ActionAsync(id, "CHANGE_DUE_DATE", request.Reason, null, request.NewDueDate, request.ReasonCode, token);
+    public Task<DebtEntryResponse> DueDate(Guid id, DebtDueDateRequest request, CancellationToken token) => service.ChangeDueDateAsync(id, request, token);
     [HttpPost("api/debt-entries/{id:guid}/adjust")]
     [Authorize(Roles = ApiRoles.Manage)]
     public Task<DebtEntryResponse> Adjust(Guid id, DebtAdjustmentRequest request, CancellationToken token) => service.AdjustOnceAsync(id, request with { OperationKey = FinancialOperationKey.Read(Request, request.OperationKey) }, token);

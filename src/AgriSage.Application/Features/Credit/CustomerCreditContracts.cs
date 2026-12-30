@@ -47,4 +47,4 @@ public interface ICustomerCreditService
 }
 
 public sealed record MyCreditSummaryResponse(Guid ProfileId, Guid FarmerProfileId, string Status, CustomerReference? CreditTier,
-    decimal CreditLimit, int? PaymentTermDays, decimal OutstandingReceivable, decimal ReservedCredit, decimal AvailableCredit);
+    decimal CreditLimit, int? PaymentTermDays, decimal OutstandingReceivable, decimal ReservedCredit, decimal AvailableCredit, PurchaseCapacity? Capacity = null);
